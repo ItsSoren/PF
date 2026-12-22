@@ -49,6 +49,17 @@ float vnoise(vec3 x) {
   );
 }
 
+float fbm2(vec3 p) {
+  float v = 0.0;
+  float a = 0.5;
+  for (int i = 0; i < 2; i++) {
+    v += (vnoise(p) * 2.0 - 1.0) * a;
+    p = p * 2.08 + vec3(9.7, -5.3, 6.1);
+    a *= 0.5;
+  }
+  return v;
+}
+
 float fbm3(vec3 p) {
   float v = 0.0;
   float a = 0.5;
@@ -206,31 +217,42 @@ float evalSubdivGrain(vec3 dir, vec3 seedOff, float closeMix, float ultraMix, fl
   return g;
 }
 
-// Natural geological relief sampler: gentle rolling fBM hills & plateaus with restrained ridges (zero pinched clay creases!)
+// Natural geological relief sampler: fast octaves on mobile so tangent finite-differences stay silky smooth
 float evalFastRelief(vec3 dir, vec3 seedOff, float biome, float massifMask, float fineMix, float isMob) {
-  float roll = fbm4(dir * 4.8 + seedOff * 1.25);
+  if (isMob > 0.5) {
+    float rollM = fbm2(dir * 4.8 + seedOff * 1.25);
+    float midM = vnoise(dir * 13.5 + seedOff * 1.7) * 2.0 - 1.0;
+    float fineM = fineMix > 0.16 ? (vnoise(dir * 36.0 - seedOff) * 2.0 - 1.0) * 0.22 * fineMix : 0.0;
+    if (biome > 1.5 && biome < 2.5) {
+      float riftM = smoothstep(0.24, 0.03, 1.0 - abs(vnoise(dir * 4.9 + seedOff * 1.3) * 2.0 - 1.0));
+      return 0.5 + rollM * 0.24 * massifMask - riftM * 0.36 + fineM;
+    }
+    float ridgeM = 1.0 - abs(vnoise(dir * 4.9 + seedOff * 1.3) * 2.0 - 1.0);
+    float softM = mix(rollM * 0.52 + 0.32, ridgeM * ridgeM * 0.72 + rollM * 0.36, 0.34) * massifMask;
+    if (biome > 2.5) {
+      float mesaM = smoothstep(-0.18, 0.48, rollM * 0.72 + midM * 0.28) * massifMask;
+      return mesaM * 0.62 + softM * 0.42 + midM * 0.22 + fineM;
+    }
+    return softM * 0.72 + midM * 0.24 + fineM;
+  }
+
+  float roll = fbm3(dir * 4.8 + seedOff * 1.25);
   float ridge = ridged4(dir * 4.9 + seedOff * 1.3);
   if (biome > 1.5 && biome < 2.5) {
     float rift = smoothstep(0.24, 0.03, ridge);
-    float fine = fineMix > 0.02 ? fbm3(dir * 38.0 - seedOff) * 0.16 * fineMix : 0.0;
+    float fine = fineMix > 0.08 ? fbm2(dir * 38.0 - seedOff) * 0.16 * fineMix : 0.0;
     return 0.5 + roll * 0.24 * massifMask - rift * 0.36 + fine;
   }
-  float mid = fbm3(dir * 13.5 + seedOff * 1.7) * (0.45 + 0.55 * massifMask);
-  float fine = fineMix > 0.02
-    ? (isMob < 0.5 ? fbm3(dir * 46.0 - seedOff) * 0.22 : fbm3(dir * 36.0 - seedOff) * 0.18) * fineMix
-    : 0.0;
-  // Subtle rounded mountain relief blended smoothly with natural rolling fBM terrain
+  float mid = fbm2(dir * 13.5 + seedOff * 1.7) * (0.45 + 0.55 * massifMask);
+  float fine = fineMix > 0.08 ? fbm2(dir * 46.0 - seedOff) * 0.22 * fineMix : 0.0;
   float softMassif = mix(roll * 0.52 + 0.32, ridge * ridge * 0.72 + roll * 0.36, 0.34) * massifMask;
   if (biome > 2.5) {
-    // Desert world: broad terraced mesas, soft wind-sculpted basins & subtle scarps instead of sharp ridges
     float mesa = smoothstep(-0.18, 0.48, roll * 0.72 + mid * 0.28) * massifMask;
     return mesa * 0.62 + softMassif * 0.42 + mid * 0.28 + fine;
   }
   if (biome > 0.5) {
-    // Rocky arid: broad cratered maria, natural undulating highlands & gentle slopes
     return softMassif * 0.68 + mid * 0.32 + fine;
   }
-  // Temperate continents & alpine peaks
   return softMassif * 0.74 + mid * 0.28 + fine;
 }
 
@@ -319,18 +341,28 @@ void main() {
     bumpStrength = 0.0;
   } else {
     // --- SOLID WORLD (Sweeping calm basins + monumental sculpted mountain massifs, crisp close-up detail) ---
-    vec3 w = dir + vec3(
-      fbm3(dir * 1.55 + seedOff),
-      fbm3(dir * 1.55 + seedOff + vec3(4.2, -3.1, 2.7)),
-      fbm3(dir * 1.55 + seedOff + vec3(-2.8, 5.4, -1.9))
-    ) * 0.20;
+    vec3 w = dir + (uIsMobile > 0.5
+      ? vec3(
+          fbm2(dir * 1.55 + seedOff),
+          fbm2(dir * 1.55 + seedOff + vec3(4.2, -3.1, 2.7)),
+          fbm2(dir * 1.55 + seedOff + vec3(-2.8, 5.4, -1.9))
+        )
+      : vec3(
+          fbm3(dir * 1.55 + seedOff),
+          fbm3(dir * 1.55 + seedOff + vec3(4.2, -3.1, 2.7)),
+          fbm3(dir * 1.55 + seedOff + vec3(-2.8, 5.4, -1.9))
+        )) * 0.20;
     warpedDir = normalize(w);
 
     float cont = uIsMobile > 0.5 ? fbm4(w * 2.15 + seedOff) : fbm6(w * 2.15 + seedOff);
-    float hills = fbm3(w * 6.4 + seedOff);
+    float hills = uIsMobile > 0.5 ? fbm2(w * 6.4 + seedOff) : fbm3(w * 6.4 + seedOff);
     float ridges = ridged4(w * 5.2 + seedOff * 1.3);
-    float macroTex = distRatio < 9.0 ? fbm3(dir * 12.5 + seedOff * 1.4) : 0.0;
-    float midTex = distRatio < 4.8 ? fbm3(dir * 26.0 + seedOff * 1.9) : 0.0;
+    float macroTex = (uIsMobile > 0.5 ? distRatio < 5.2 : distRatio < 9.0)
+      ? fbm2(dir * 12.5 + seedOff * 1.4)
+      : 0.0;
+    float midTex = (uIsMobile > 0.5 ? distRatio < 3.0 : distRatio < 4.8)
+      ? fbm2(dir * 26.0 + seedOff * 1.9)
+      : 0.0;
     // Crisp fjords, bays, islands & fine relief at orbital viewing distances on both mobile and desktop
     float coastDetail = distRatio < 5.5 ? (hills * 0.5 + macroTex * 0.38 + midTex * 0.24) : hills * 0.5;
 
@@ -573,7 +605,7 @@ void main() {
       vec2 grad = vec2(hx - h0, hy - h0) * (2.6 * slopeScale);
 
       // High-frequency subdivided rock/soil/regolith micro-normals with constant step
-      if (closeDetail > 0.06) {
+      if (uIsMobile > 0.5 ? closeDetail > 0.24 : closeDetail > 0.08) {
         float mEps = 0.00048;
         float m0 = fineGrain;
         float mx = evalSubdivGrain(normalize(dir + T * mEps), seedOff, closeDetail, ultraDetail, superClose);
@@ -626,7 +658,7 @@ void main() {
 
   // Soft planetary cloud deck shadows projected along solar ray onto continents & oceans
   float cloudShadow = 1.0;
-  if (uBiome < 3.5 && uCloudOpacity > 0.02 && distRatio < 8.5 && dayShadow > 0.01) {
+  if (uBiome < 3.5 && uCloudOpacity > 0.02 && distRatio < (uIsMobile > 0.5 ? 5.5 : 8.5) && dayShadow > 0.01) {
     vec3 cSeedOff = vec3(
       fract((uSeed + 1.34) * 0.2143) * 29.0,
       fract((uSeed + 1.34) * 0.4721) * 29.0,
@@ -634,7 +666,9 @@ void main() {
     );
     vec3 shadowDir = normalize(dir + L * 0.024);
     vec3 cp = shadowDir * 3.0 + cSeedOff + vec3(uTime * 0.0022, 0.0, -uTime * 0.0014);
-    float cMacro = uIsMobile > 0.5 ? fbm3(cp) : fbm4(cp + vec3(fbm3(cp * 1.15)) * 0.45);
+    float cMacro = uIsMobile > 0.5
+      ? (vnoise(cp) * 2.0 - 1.0) * 0.65 + (vnoise(cp * 2.15) * 2.0 - 1.0) * 0.35
+      : fbm3(cp + vec3(vnoise(cp * 1.15) * 2.0 - 1.0) * 0.45);
     float cBand = 0.76 + 0.24 * cos(shadowDir.y * 7.6);
     float cDens = cMacro * 0.72 * cBand + 0.51;
     float cMask = smoothstep(0.47, 0.78, cDens) * clamp(uCloudOpacity, 0.0, 1.0);
@@ -740,35 +774,39 @@ void main() {
   vec3 L = normalize(uSunDir);
   vec3 seedOff = uSeedOff;
 
-  // Multi-octave cyclonic domain warp + cumulus banks & cirrus filaments (lightweight octaves on mobile)
+  // Multi-octave cyclonic domain warp + cumulus banks & cirrus filaments (fast octaves on mobile)
   vec3 p = dir * 3.0 + seedOff + vec3(uTime * 0.0022, 0.0, -uTime * 0.0014);
   vec3 warp = (uIsMobile > 0.5
     ? vec3(
-        fbm3(p * 1.15),
-        fbm3(p * 1.15 + vec3(3.7, -2.1, 4.4)),
-        fbm3(p * 1.15 + vec3(-4.2, 1.9, -3.1))
+        vnoise(p * 1.15) * 2.0 - 1.0,
+        vnoise(p * 1.15 + vec3(3.7, -2.1, 4.4)) * 2.0 - 1.0,
+        vnoise(p * 1.15 + vec3(-4.2, 1.9, -3.1)) * 2.0 - 1.0
       )
     : vec3(
-        fbm4(p * 1.15),
-        fbm4(p * 1.15 + vec3(3.7, -2.1, 4.4)),
-        fbm4(p * 1.15 + vec3(-4.2, 1.9, -3.1))
+        fbm2(p * 1.15),
+        fbm2(p * 1.15 + vec3(3.7, -2.1, 4.4)),
+        fbm2(p * 1.15 + vec3(-4.2, 1.9, -3.1))
       )) * 0.56;
 
-  float macro = uIsMobile > 0.5 ? fbm4(p + warp) : fbm6(p + warp);
+  float macro = uIsMobile > 0.5 ? fbm3(p + warp) : fbm4(p + warp);
   float bandMod = 0.76 + 0.24 * cos(dir.y * 7.6);
   // Early-out clear-sky pixels before evaluating expensive high-frequency cumulus/cirrus octaves
   if ((macro * 0.56 + 0.44) * bandMod + 0.51 < 0.44) discard;
 
-  float detail = fbm3(dir * 16.0 + warp * 2.1 + seedOff * 1.7);
-  // Real fine cirrus/cumulus wisps on both mobile and desktop (only runs on cloudy pixels after early-out discard)
-  float wisps = fbm3(dir * 34.0 - warp * 1.8 - seedOff);
+  float detail = uIsMobile > 0.5 ? fbm2(dir * 16.0 + warp * 2.1 + seedOff * 1.7) : fbm3(dir * 16.0 + warp * 2.1 + seedOff * 1.7);
+  // Real fine cirrus/cumulus wisps (only runs on cloudy pixels after early-out discard)
+  float wisps = uIsMobile > 0.5
+    ? (vnoise(dir * 34.0 - warp * 1.8 - seedOff) * 2.0 - 1.0)
+    : fbm2(dir * 34.0 - warp * 1.8 - seedOff);
 
   float density = (macro * 0.50 + detail * 0.30 + wisps * 0.20) * bandMod + 0.51;
   float alpha = smoothstep(0.49, 0.71, density) * uOpacity;
   if (alpha < 0.01) discard;
 
   // Lightweight directional cloud self-shading toward the sun for crisp 3D cumulus puffs
-  float sunDens = fbm3((dir + L * 0.018) * 16.0 + warp * 2.1 + seedOff * 1.7);
+  float sunDens = uIsMobile > 0.5
+    ? (vnoise((dir + L * 0.018) * 16.0 + warp * 2.1 + seedOff * 1.7) * 2.0 - 1.0)
+    : fbm2((dir + L * 0.018) * 16.0 + warp * 2.1 + seedOff * 1.7);
   float cloudBump = clamp(1.0 + (detail - sunDens) * 0.95, 0.62, 1.24);
 
   float sunDot = dot(N, L);

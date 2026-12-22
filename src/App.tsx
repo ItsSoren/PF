@@ -9,7 +9,15 @@ import { FlightHud } from './components/FlightHud';
 import { MiniRadar } from './components/MiniRadar';
 import { MobileFlightControls } from './components/MobileFlightControls';
 import { NetworkPanel } from './components/NetworkPanel';
+import { ShipStudioModal } from './components/ShipStudioModal';
 import { SpaceMapModal } from './components/SpaceMapModal';
+import {
+  type CustomShipBlueprint,
+  decodeShipCode,
+  encodeShipCode,
+  loadLocalShipBlueprint,
+  saveLocalShipBlueprint,
+} from './engine/shipBlueprint';
 import { SpaceEngine } from './engine/spaceEngine';
 import type { FlightTelemetry, TouchFlightInput } from './engine/types';
 import { auth, googleProvider, testFirestoreConnection } from './firebase';
@@ -176,6 +184,8 @@ function AstraeaApp() {
   const [zenMode, setZenMode] = useState(false);
   const [mapOpen, setMapOpen] = useState(false);
   const [networkOpen, setNetworkOpen] = useState(false);
+  const [hangarOpen, setHangarOpen] = useState(false);
+  const [shipBlueprint, setShipBlueprint] = useState<CustomShipBlueprint>(() => loadLocalShipBlueprint());
   const [touchControlsVisible, setTouchControlsVisible] = useState<boolean>(() => detectTouchPrimary());
   const [contextLost, setContextLost] = useState(false);
 
@@ -202,8 +212,10 @@ function AstraeaApp() {
 
   const callsignRef = useRef(callsign);
   const colorIndexRef = useRef(colorIndex);
+  const shipCodeRef = useRef(encodeShipCode(shipBlueprint));
   callsignRef.current = callsign;
   colorIndexRef.current = colorIndex;
+  shipCodeRef.current = encodeShipCode(shipBlueprint);
   telemetryRef.current = telemetry;
 
   const refreshStats = useCallback(() => {
@@ -230,7 +242,12 @@ function AstraeaApp() {
       (lost) => setContextLost(lost),
     );
     engineRef.current = engine;
-    void engine.init();
+    void engine.init().then(() => {
+      const savedBp = loadLocalShipBlueprint();
+      if (savedBp.mode === 'custom') {
+        engine.setShipBlueprint(savedBp);
+      }
+    });
 
     const onKey = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
@@ -241,6 +258,7 @@ function AstraeaApp() {
       } else if (e.code === 'Escape') {
         setMapOpen(false);
         setNetworkOpen(false);
+        setHangarOpen(false);
       }
     };
     window.addEventListener('keydown', onKey);
@@ -253,8 +271,13 @@ function AstraeaApp() {
   }, []);
 
   useEffect(() => {
-    engineRef.current?.setMapOpen(mapOpen || networkOpen);
-  }, [mapOpen, networkOpen]);
+    engineRef.current?.setMapOpen(mapOpen || networkOpen || hangarOpen);
+  }, [mapOpen, networkOpen, hangarOpen]);
+
+  // Keep 3D multiplayer ally beacons synchronized with live TurboWarp state
+  useEffect(() => {
+    engineRef.current?.updateRemotePilots(remotePilots);
+  }, [remotePilots]);
 
   // Initialize TurboWarp Cloud client
   useEffect(() => {
@@ -279,6 +302,7 @@ function AstraeaApp() {
               callsign: callsignRef.current,
               colorIndex: colorIndexRef.current,
               modeCode: MODE_TO_CODE[t.mode],
+              shipCode: shipCodeRef.current,
               snap,
             }
           : null,
@@ -313,6 +337,15 @@ function AstraeaApp() {
           setColorIndex(loaded.colorIndex);
           setLocalDiscoveries((prev) => Math.max(prev, loaded.discoveredCount));
           relayRef.current?.updateIdentity(loaded.callsign);
+          if (loaded.shipCode && /^1\d{107}$/.test(loaded.shipCode)) {
+            const localBp = loadLocalShipBlueprint();
+            if (localBp.mode !== 'custom') {
+              const cloudBp = decodeShipCode(loaded.shipCode);
+              setShipBlueprint(cloudBp);
+              saveLocalShipBlueprint(cloudBp);
+              engineRef.current?.setShipBlueprint(cloudBp);
+            }
+          }
         } else {
           profileExistsRef.current = false;
           const fallbackName = sanitizeCallsign(nextUser.displayName?.split(' ')[0] ?? callsignRef.current);
@@ -339,6 +372,7 @@ function AstraeaApp() {
         discoveredCount,
         lastSystemName: t.systemName,
         lastCoordsLabel: t.coordsCompact,
+        shipCode: shipCodeRef.current,
       };
       setAuthBusy(true);
       try {
@@ -492,6 +526,30 @@ function AstraeaApp() {
     setColorIndex(nextIdx);
   }, []);
 
+  const handleTargetAlly = useCallback((ally: RemotePilot) => {
+    engineRef.current?.selectAllyTarget(ally.slot);
+    setNetworkOpen(false);
+  }, []);
+
+  const handleRendezvousAlly = useCallback((ally: RemotePilot) => {
+    engineRef.current?.selectAllyTarget(ally.slot);
+    engineRef.current?.triggerHyperspaceJump();
+    setNetworkOpen(false);
+  }, []);
+
+  const handleApplyShip = useCallback(
+    (bp: CustomShipBlueprint, code: string) => {
+      setShipBlueprint(bp);
+      saveLocalShipBlueprint(bp);
+      shipCodeRef.current = code;
+      engineRef.current?.setShipBlueprint(bp);
+      if (user && user.emailVerified) {
+        void handleSaveProfile(true);
+      }
+    },
+    [user, handleSaveProfile],
+  );
+
   const handleTouchInput = useCallback((partial: Partial<TouchFlightInput>) => {
     engineRef.current?.setTouchInput(partial);
   }, []);
@@ -514,7 +572,9 @@ function AstraeaApp() {
   }, []);
   const handleCycleTarget = useCallback(() => engineRef.current?.cycleTarget(), []);
   const handleSelectTarget = useCallback((id: string) => engineRef.current?.selectTargetById(id), []);
+  const handleSelectAlly = useCallback((slot: number) => engineRef.current?.selectAllyTarget(slot), []);
   const handleAlignTarget = useCallback(() => engineRef.current?.alignToTarget(), []);
+  const handleToggleAutoCruise = useCallback(() => engineRef.current?.toggleAutoCruiseToTarget(), []);
   const handleTriggerHyperspace = useCallback(() => engineRef.current?.triggerHyperspaceJump(), []);
   const handleJumpToTarget = useCallback((id: string) => {
     engineRef.current?.selectTargetById(id);
@@ -529,6 +589,8 @@ function AstraeaApp() {
     setNetworkOpen(true);
   }, [refreshStats]);
   const handleCloseNetwork = useCallback(() => setNetworkOpen(false), []);
+  const handleOpenHangar = useCallback(() => setHangarOpen(true), []);
+  const handleCloseHangar = useCallback(() => setHangarOpen(false), []);
   const handleGetMapSnapshot = useCallback(() => engineRef.current?.getMapSnapshot() ?? null, []);
 
   const myLocalPosMeters =
@@ -561,6 +623,7 @@ function AstraeaApp() {
           !zenMode &&
           !mapOpen &&
           !networkOpen &&
+          !hangarOpen &&
           telemetry.hyperspacePhase === 'idle'
         }
         cruiseActive={telemetry.cruiseToggle}
@@ -572,7 +635,7 @@ function AstraeaApp() {
 
       <FlightHud
         telemetry={telemetry}
-        zenMode={zenMode || mapOpen || networkOpen}
+        zenMode={zenMode || mapOpen || networkOpen || hangarOpen}
         touchControlsVisible={touchControlsVisible}
         onlineCount={onlineCount}
         relayConnected={relayStatus === 'connected'}
@@ -586,16 +649,19 @@ function AstraeaApp() {
         onToggleAudio={handleToggleAudio}
         onOpenMap={handleOpenMap}
         onOpenNetwork={handleOpenNetwork}
+        onOpenHangar={handleOpenHangar}
         onCycleTarget={handleCycleTarget}
         onSelectTarget={handleSelectTarget}
+        onSelectAlly={handleSelectAlly}
         onAlignTarget={handleAlignTarget}
+        onToggleAutoCruise={handleToggleAutoCruise}
         onTriggerHyperspace={handleTriggerHyperspace}
         onGoToLowOrbit={handleGoToLowOrbit}
         onResetOrigin={handleResetOrigin}
       />
 
       <MiniRadar
-        visible={!zenMode && !mapOpen && !networkOpen && telemetry.hyperspacePhase === 'idle'}
+        visible={!zenMode && !mapOpen && !networkOpen && !hangarOpen && telemetry.hyperspacePhase === 'idle'}
         getSnapshot={handleGetMapSnapshot}
         onOpenMap={handleOpenMap}
         remotePilots={remotePilots}
@@ -607,6 +673,14 @@ function AstraeaApp() {
         getSnapshot={handleGetMapSnapshot}
         onSelectTarget={handleSelectTarget}
         onJumpToTarget={handleJumpToTarget}
+        remotePilots={remotePilots}
+      />
+
+      <ShipStudioModal
+        open={hangarOpen}
+        initialBlueprint={shipBlueprint}
+        onClose={handleCloseHangar}
+        onApply={handleApplyShip}
       />
 
       <NetworkPanel
@@ -624,6 +698,8 @@ function AstraeaApp() {
         onChangeRoom={handleChangeRoom}
         onChangeCallsign={handleChangeCallsign}
         onChangeColor={handleChangeColor}
+        onTargetAlly={handleTargetAlly}
+        onRendezvousAlly={handleRendezvousAlly}
         user={user}
         authReady={authReady}
         authBusy={authBusy}

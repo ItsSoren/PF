@@ -3,8 +3,10 @@ import {
   BookOpen,
   Cloud,
   CloudOff,
+  Crosshair,
   LogIn,
   LogOut,
+  Navigation,
   Radio,
   RefreshCw,
   Save,
@@ -43,6 +45,8 @@ interface NetworkPanelProps {
   onChangeRoom: (room: number) => void;
   onChangeCallsign: (callsign: string) => void;
   onChangeColor: (colorIndex: number) => void;
+  onTargetAlly: (ally: RemotePilot) => void;
+  onRendezvousAlly: (ally: RemotePilot) => void;
   // Firebase Auth & persistence state
   user: User | null;
   authReady: boolean;
@@ -98,6 +102,8 @@ export function NetworkPanel({
   onChangeRoom,
   onChangeCallsign,
   onChangeColor,
+  onTargetAlly,
+  onRendezvousAlly,
   user,
   authReady,
   authBusy,
@@ -344,36 +350,73 @@ export function NetworkPanel({
                     : 'Activez le réseau pour voir jusqu’à 9 autres pilotes sur le radar.'}
                 </p>
               ) : (
-                <div className="max-h-[160px] space-y-1.5 overflow-y-auto pr-0.5">
-                  {remotePilots.map((p) => (
-                    <div
-                      key={p.slot}
-                      className="flex items-center justify-between rounded-md border border-[#E2E8F0]/8 bg-[#04070D]/60 px-2.5 py-1.5 text-[11px]"
-                    >
-                      <div className="flex min-w-0 items-center gap-2">
-                        <span
-                          className="h-2.5 w-2.5 shrink-0 rotate-45"
-                          style={{ backgroundColor: p.colorHex }}
-                        />
-                        <span className="truncate font-medium text-[#F1F5F9]">{p.callsign}</span>
-                        <span className="text-[9.5px] text-slate-400">
-                          {p.sameSystem ? 'Même système' : 'Autre système'}
-                        </span>
-                      </div>
-                      <span className="font-telemetry shrink-0 text-[10px] text-slate-300">
-                        {p.sameSystem
-                          ? formatRelDist(
-                              myLocalPosMeters.x,
-                              myLocalPosMeters.y,
-                              myLocalPosMeters.z,
-                              p.xMeters,
-                              p.yMeters,
-                              p.zMeters,
-                            )
-                          : MODE_SHORT[p.modeCode] ?? 'Vol'}
-                      </span>
-                    </div>
-                  ))}
+                <div className="max-h-[190px] space-y-1.5 overflow-y-auto pr-0.5">
+                  {[...remotePilots]
+                    .sort((a, b) => {
+                      if (a.sameSystem !== b.sameSystem) return a.sameSystem ? -1 : 1;
+                      const da = Math.hypot(
+                        a.xMeters - myLocalPosMeters.x,
+                        a.yMeters - myLocalPosMeters.y,
+                        a.zMeters - myLocalPosMeters.z,
+                      );
+                      const db = Math.hypot(
+                        b.xMeters - myLocalPosMeters.x,
+                        b.yMeters - myLocalPosMeters.y,
+                        b.zMeters - myLocalPosMeters.z,
+                      );
+                      return da - db;
+                    })
+                    .map((p) => {
+                      const canJoin = p.sameSystem || p.hasCoords;
+                      return (
+                        <div
+                          key={p.slot}
+                          className="flex items-center justify-between gap-2 rounded-md border border-[#E2E8F0]/10 bg-[#04070D]/65 px-2.5 py-2 text-[11px]"
+                        >
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span
+                              className="h-2.5 w-2.5 shrink-0 rotate-45"
+                              style={{ backgroundColor: p.colorHex }}
+                            />
+                            <div className="min-w-0">
+                              <div className="truncate font-medium text-[#F1F5F9]">{p.callsign}</div>
+                              <div className="font-telemetry text-[9.5px] text-slate-400">
+                                {p.sameSystem
+                                  ? formatRelDist(
+                                      myLocalPosMeters.x,
+                                      myLocalPosMeters.y,
+                                      myLocalPosMeters.z,
+                                      p.xMeters,
+                                      p.yMeters,
+                                      p.zMeters,
+                                    )
+                                  : `Autre système · ${MODE_SHORT[p.modeCode] ?? 'Vol'}`}
+                              </div>
+                            </div>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => onTargetAlly(p)}
+                              className="inline-flex h-8 shrink-0 items-center gap-1 rounded-md border border-emerald-400/50 bg-emerald-400/12 px-2 text-[10px] font-medium text-emerald-200 hover:bg-emerald-400/22"
+                            >
+                              <Crosshair className="h-3 w-3" aria-hidden="true" />
+                              <span>Cibler</span>
+                            </button>
+                            {canJoin && (
+                              <button
+                                type="button"
+                                onClick={() => onRendezvousAlly(p)}
+                                className="inline-flex h-8 shrink-0 items-center gap-1 rounded-md border border-[#38BDF8]/55 bg-[#38BDF8]/16 px-2 text-[10px] font-medium text-[#BAE6FD] hover:bg-[#38BDF8]/26"
+                              >
+                                <Navigation className="h-3 w-3" aria-hidden="true" />
+                                <span>Saut</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
                 </div>
               )}
             </div>

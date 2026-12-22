@@ -1,7 +1,7 @@
 import type { HierarchicalCoords, IntVec3 } from './coordinates';
 
 export type FlightMode = 'maneuver' | 'cruise' | 'brake' | 'hyperspace';
-export type TargetKind = 'planet' | 'moon' | 'star' | 'galaxy';
+export type TargetKind = 'planet' | 'moon' | 'star' | 'galaxy' | 'ally';
 export type HyperspacePhase = 'idle' | 'charge' | 'tunnel' | 'exit';
 export type CameraMode = 'chase' | 'cockpit';
 
@@ -121,6 +121,8 @@ export interface FlightTelemetry {
   targetOffscreenAngle: number;
   canHyperspace: boolean;
   autoAlignActive: boolean;
+  autoCruiseActive?: boolean;
+  targetSameSystem?: boolean;
   hyperspacePhase: HyperspacePhase;
   hyperspaceFlash: number;
   progradeOnScreen: boolean;
@@ -147,6 +149,21 @@ export interface FlightTelemetry {
   planetLod: number;
   planetPatches: number;
   destinations: DestinationItem[];
+  allyMarkers?: AllyScreenMarker[];
+}
+
+export interface AllyScreenMarker {
+  slot: number;
+  callsign: string;
+  colorHex: string;
+  distanceLabel: string;
+  onScreen: boolean;
+  screenX: number;
+  screenY: number;
+  edgeX: number;
+  edgeY: number;
+  angleDeg: number;
+  isSelected?: boolean;
 }
 
 export interface RcsInput {

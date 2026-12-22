@@ -21,7 +21,9 @@ export const PILOT_COLORS = [
 ] as const;
 
 export const MAX_SLOTS = 10;
-const SLOT_STALE_SEC = 18;
+const SLOT_STALE_SEC = 180; // wide wall-clock tolerance for drifted phone/PC clocks
+const LOCAL_STALE_MS = 22_000; // expire peers based on local silence duration
+const COORD_BIAS = 5000; // supports [-5000 .. +4999] galaxy/sector/system integer coords in 4 digits each
 const POS_BIAS_KM = 500_000_000; // ±500M km around host star at 1 km resolution
 const SEND_INTERVAL_MS = 240; // ~4.1 Hz when moving
 const HEARTBEAT_MS = 4500; // keeps slot alive while hovering
@@ -49,12 +51,19 @@ export interface RemotePilot {
   colorIndex: number;
   colorHex: string;
   lastSeenSec: number;
+  lastLocalSeenMs: number;
+  hasCoords: boolean;
+  galaxy: { x: number; y: number; z: number };
+  sector: { x: number; y: number; z: number };
+  system: { x: number; y: number; z: number };
+  shipCode: string;
 }
 
 export interface LocalPilotBroadcast {
   callsign: string;
   colorIndex: number;
   modeCode: number;
+  shipCode?: string;
   snap: MapSnapshot;
 }
 
@@ -124,6 +133,12 @@ function encodePacket(p: LocalPilotBroadcast, nowSec: number, sysHash: number): 
   const fz = (p.snap.shipForward.z + 1) * 499;
   const mode = Math.max(0, Math.min(3, p.modeCode | 0));
   const color = Math.max(0, Math.min(9, p.colorIndex | 0));
+  const g = p.snap.galaxyCoords;
+  const s = p.snap.sectorCoords;
+  const t = p.snap.systemCoords;
+
+  const safeShipCode =
+    typeof p.shipCode === 'string' && /^1\d{107}$/.test(p.shipCode) ? p.shipCode : '0';
 
   return (
     padNum(nowSec, 10) +
@@ -136,15 +151,30 @@ function encodePacket(p: LocalPilotBroadcast, nowSec: number, sysHash: number): 
     padNum(fz, 3) +
     String(mode) +
     String(color) +
-    encodeCallsign(p.callsign)
+    encodeCallsign(p.callsign) +
+    padNum(g.x + COORD_BIAS, 4) +
+    padNum(g.y + COORD_BIAS, 4) +
+    padNum(g.z + COORD_BIAS, 4) +
+    padNum(s.x + COORD_BIAS, 4) +
+    padNum(s.y + COORD_BIAS, 4) +
+    padNum(s.z + COORD_BIAS, 4) +
+    padNum(t.x + COORD_BIAS, 4) +
+    padNum(t.y + COORD_BIAS, 4) +
+    padNum(t.z + COORD_BIAS, 4) +
+    safeShipCode
   );
 }
 
-function decodePacket(slot: number, value: string, mySysHash: number): RemotePilot | null {
-  if (typeof value !== 'string' || !/^\d{56,84}$/.test(value)) return null;
+function decodePacket(
+  slot: number,
+  value: string,
+  mySysHash: number,
+  checkWallClock = true,
+): RemotePilot | null {
+  if (typeof value !== 'string' || !/^\d{56,256}$/.test(value)) return null;
   const lastSeenSec = Number(value.slice(0, 10));
   const nowSec = Math.floor(Date.now() / 1000);
-  if (!Number.isFinite(lastSeenSec) || Math.abs(nowSec - lastSeenSec) > SLOT_STALE_SEC) {
+  if (!Number.isFinite(lastSeenSec) || (checkWallClock && Math.abs(nowSec - lastSeenSec) > SLOT_STALE_SEC)) {
     return null;
   }
 
@@ -157,7 +187,28 @@ function decodePacket(slot: number, value: string, mySysHash: number): RemotePil
   const fwdZ = Number(value.slice(51, 54)) / 499 - 1;
   const modeCode = Number(value.slice(54, 55));
   const colorIndex = Math.max(0, Math.min(9, Number(value.slice(55, 56))));
-  const callsign = decodeCallsign(value.slice(56));
+  const callsign = decodeCallsign(value.slice(56, 80));
+
+  let hasCoords = false;
+  let galaxy = { x: 0, y: 0, z: 0 };
+  let sector = { x: 0, y: 0, z: 0 };
+  let system = { x: 0, y: 0, z: 0 };
+  if (value.length >= 116) {
+    const base = 80;
+    const readC = (off: number) => Number(value.slice(base + off, base + off + 4)) - COORD_BIAS;
+    galaxy = { x: readC(0), y: readC(4), z: readC(8) };
+    sector = { x: readC(12), y: readC(16), z: readC(20) };
+    system = { x: readC(24), y: readC(28), z: readC(32) };
+    hasCoords = true;
+  }
+
+  let shipCode = '0';
+  if (value.length >= 224) {
+    const candidate = value.slice(116, 224);
+    if (/^1\d{107}$/.test(candidate)) {
+      shipCode = candidate;
+    }
+  }
 
   return {
     slot,
@@ -174,6 +225,12 @@ function decodePacket(slot: number, value: string, mySysHash: number): RemotePil
     colorIndex,
     colorHex: PILOT_COLORS[colorIndex] ?? '#38BDF8',
     lastSeenSec,
+    lastLocalSeenMs: performance.now(),
+    hasCoords,
+    galaxy,
+    sector,
+    system,
+    shipCode,
   };
 }
 
@@ -311,8 +368,11 @@ export class TurboWarpCloudClient {
               if (!match) continue;
               const slot = Number(match[1]);
               if (slot === this.mySlot) continue;
+              const prevRaw = this.latestRawSlots.get(slot);
               this.latestRawSlots.set(slot, msg.value);
-              const parsed = decodePacket(slot, msg.value, this.mySysHash);
+              // Live updates arriving after connect bypass strict wall-clock checks so drifted clocks stay visible
+              const isLiveChange = prevRaw !== undefined && prevRaw !== msg.value;
+              const parsed = decodePacket(slot, msg.value, this.mySysHash, !isLiveChange);
               if (parsed) {
                 this.remotePilots.set(slot, parsed);
               } else {
@@ -388,10 +448,10 @@ export class TurboWarpCloudClient {
     const nowMs = performance.now();
     const nowSec = Math.floor(Date.now() / 1000);
 
-    // Prune expired peers locally
+    // Prune peers silent locally for > LOCAL_STALE_MS (immune to clock skew between phone/PC)
     let pruned = false;
     for (const [slot, peer] of this.remotePilots.entries()) {
-      if (Math.abs(nowSec - peer.lastSeenSec) > SLOT_STALE_SEC) {
+      if (nowMs - peer.lastLocalSeenMs > LOCAL_STALE_MS) {
         this.remotePilots.delete(slot);
         pruned = true;
       }

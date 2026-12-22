@@ -14,6 +14,7 @@ import {
   Smartphone,
   Volume2,
   VolumeX,
+  Wrench,
   X,
 } from 'lucide-react';
 import { useState } from 'react';
@@ -35,9 +36,12 @@ interface FlightHudProps {
   onToggleAudio: () => void;
   onOpenMap: () => void;
   onOpenNetwork: () => void;
+  onOpenHangar: () => void;
   onCycleTarget: () => void;
   onSelectTarget: (id: string) => void;
+  onSelectAlly: (slot: number) => void;
   onAlignTarget: () => void;
+  onToggleAutoCruise: () => void;
   onTriggerHyperspace: () => void;
   onGoToLowOrbit: () => void;
   onResetOrigin: () => void;
@@ -66,9 +70,12 @@ export function FlightHud({
   onToggleAudio,
   onOpenMap,
   onOpenNetwork,
+  onOpenHangar,
   onCycleTarget,
   onSelectTarget,
+  onSelectAlly,
   onAlignTarget,
+  onToggleAutoCruise,
   onTriggerHyperspace,
   onGoToLowOrbit,
   onResetOrigin,
@@ -83,6 +90,7 @@ export function FlightHud({
   const markerOpacity = zenMode || inHyperspace ? 0 : telemetry.activeInput ? 0.78 : 0.34;
   const isStarTarget = telemetry.targetKind === 'star';
   const isGalaxyTarget = telemetry.targetKind === 'galaxy';
+  const isAllyTarget = telemetry.targetKind === 'ally';
 
   const topRightTitle = telemetry.targetId
     ? telemetry.targetName
@@ -191,6 +199,17 @@ export function FlightHud({
                   <circle cx="14" cy="14" r="8.5" stroke="#C4B5FD" strokeWidth="1.25" strokeDasharray="3 2" />
                   <circle cx="14" cy="14" r="2.2" fill="#C4B5FD" />
                 </>
+              ) : isAllyTarget ? (
+                <>
+                  <path
+                    d="M14 2L26 14L14 26L2 14Z"
+                    stroke="#34D399"
+                    strokeWidth="1.5"
+                    fill="#34D399"
+                    fillOpacity="0.14"
+                  />
+                  <circle cx="14" cy="14" r="2.2" fill="#34D399" />
+                </>
               ) : (
                 <>
                   <path d="M4 9V4H9" stroke="#38BDF8" strokeWidth="1.25" strokeOpacity="0.9" />
@@ -269,6 +288,67 @@ export function FlightHud({
         </button>
       )}
 
+      {/* Same-system interactive multiplayer ally markers (tap to target!) */}
+      {!zenMode &&
+        !inHyperspace &&
+        telemetry.allyMarkers &&
+        telemetry.allyMarkers
+          .filter((ally) => !ally.isSelected)
+          .map((ally) => (
+            <button
+              key={ally.slot}
+              type="button"
+              onClick={() => onSelectAlly(ally.slot)}
+              aria-label={`Cibler l’allié ${ally.callsign}`}
+              className="pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 flex min-h-[44px] min-w-[44px] items-center justify-center focus-visible:outline-none"
+              style={{
+                left: `${ally.onScreen ? ally.screenX : ally.edgeX}%`,
+                top: `${ally.onScreen ? ally.screenY : ally.edgeY}%`,
+              }}
+            >
+              <div className="flex flex-col items-center gap-0.5">
+                {ally.onScreen ? (
+                  <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                    <path
+                      d="M10 2L18 10L10 18L2 10Z"
+                      stroke={ally.colorHex}
+                      strokeWidth="1.4"
+                      fill={ally.colorHex}
+                      fillOpacity="0.16"
+                    />
+                    <circle cx="10" cy="10" r="1.8" fill={ally.colorHex} />
+                  </svg>
+                ) : (
+                  <svg
+                    width="18"
+                    height="18"
+                    viewBox="0 0 20 20"
+                    fill="none"
+                    aria-hidden="true"
+                    style={{ transform: `rotate(${ally.angleDeg}deg)` }}
+                  >
+                    <path
+                      d="M5 4L14 10L5 16"
+                      stroke={ally.colorHex}
+                      strokeWidth="1.8"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                )}
+                <span
+                  className="rounded bg-[#06090F]/70 px-1 text-[9.5px] font-medium tracking-wide whitespace-nowrap"
+                  style={{ color: ally.colorHex }}
+                >
+                  {ally.callsign}
+                </span>
+                <span className="font-telemetry text-[8.5px] tracking-wide text-slate-200/90 whitespace-nowrap">
+                  {ally.distanceLabel}
+                </span>
+              </div>
+            </button>
+          ))}
+
       {/* Minimal contextual target bar: appears ONLY when an astre is selected */}
       {!zenMode && telemetry.targetId && !inHyperspace && (
         <div
@@ -279,32 +359,53 @@ export function FlightHud({
               : 'calc(60px + var(--safe-bottom))',
           }}
         >
-          <button
-            type="button"
-            onClick={onAlignTarget}
-            aria-pressed={telemetry.autoAlignActive}
-            aria-label={`Aligner le vaisseau vers ${telemetry.targetName}`}
-            className={`flex min-h-[38px] items-center gap-1.5 rounded-md border px-3 text-[11px] font-medium tracking-wide transition-colors whitespace-nowrap ${
-              telemetry.autoAlignActive
-                ? 'border-[#38BDF8]/75 bg-[#38BDF8]/22 text-[#BAE6FD]'
-                : 'border-[#E2E8F0]/18 bg-[#080C14]/72 text-slate-200 hover:text-[#38BDF8]'
-            }`}
-          >
-            <Crosshair className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>{telemetry.autoAlignActive ? 'Alignement…' : 'Cap'}</span>
-          </button>
+          {(!isAllyTarget || telemetry.targetSameSystem !== false) && (
+            <button
+              type="button"
+              onClick={onAlignTarget}
+              aria-pressed={telemetry.autoAlignActive}
+              aria-label={`Aligner le vaisseau vers ${telemetry.targetName}`}
+              className={`flex min-h-[40px] items-center gap-1.5 rounded-md border px-3 text-[11px] font-medium tracking-wide transition-colors whitespace-nowrap ${
+                telemetry.autoAlignActive && !telemetry.autoCruiseActive
+                  ? 'border-[#38BDF8]/75 bg-[#38BDF8]/22 text-[#BAE6FD]'
+                  : 'border-[#E2E8F0]/18 bg-[#080C14]/82 text-slate-200 hover:text-[#38BDF8]'
+              }`}
+            >
+              <Crosshair className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>{telemetry.autoAlignActive && !telemetry.autoCruiseActive ? 'Aligné' : 'Cap'}</span>
+            </button>
+          )}
+
+          {(!isAllyTarget || telemetry.targetSameSystem !== false) && (
+            <button
+              type="button"
+              onClick={onToggleAutoCruise}
+              aria-pressed={Boolean(telemetry.autoCruiseActive)}
+              aria-label={`Croisière automatique vers ${telemetry.targetName}`}
+              className={`flex min-h-[40px] items-center gap-1.5 rounded-md border px-3 text-[11px] font-medium tracking-wide transition-colors whitespace-nowrap ${
+                telemetry.autoCruiseActive
+                  ? 'border-emerald-400/75 bg-emerald-400/20 text-emerald-200'
+                  : 'border-[#E2E8F0]/18 bg-[#080C14]/82 text-slate-200 hover:text-emerald-300'
+              }`}
+            >
+              <Gauge className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>{telemetry.autoCruiseActive ? 'Approche…' : 'Croisière'}</span>
+            </button>
+          )}
 
           {telemetry.canHyperspace ? (
             <button
               type="button"
               onClick={onTriggerHyperspace}
               aria-label={`Saut hyperespace vers ${telemetry.targetName}`}
-              className={`flex min-h-[38px] items-center gap-1.5 rounded-md border px-3 text-[11px] font-medium tracking-wide transition-colors whitespace-nowrap ${
+              className={`flex min-h-[40px] items-center gap-1.5 rounded-md border px-3 text-[11px] font-medium tracking-wide transition-colors whitespace-nowrap ${
                 isStarTarget
-                  ? 'border-amber-200/50 bg-[#080C14]/76 text-amber-100 hover:bg-amber-300/18'
+                  ? 'border-amber-200/50 bg-[#080C14]/84 text-amber-100 hover:bg-amber-300/18'
                   : isGalaxyTarget
-                    ? 'border-violet-300/55 bg-[#080C14]/76 text-violet-200 hover:bg-violet-300/18'
-                    : 'border-[#38BDF8]/55 bg-[#080C14]/76 text-[#BAE6FD] hover:bg-[#38BDF8]/18'
+                    ? 'border-violet-300/55 bg-[#080C14]/84 text-violet-200 hover:bg-violet-300/18'
+                    : isAllyTarget
+                      ? 'border-emerald-300/60 bg-[#080C14]/84 text-emerald-200 hover:bg-emerald-400/18'
+                      : 'border-[#38BDF8]/55 bg-[#080C14]/84 text-[#BAE6FD] hover:bg-[#38BDF8]/18'
               }`}
             >
               <Navigation className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -430,6 +531,14 @@ export function FlightHud({
               <Radio className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{onlineCount}</span>
             </button>
+            <button
+              type="button"
+              onClick={onOpenHangar}
+              aria-label="Ouvrir le hangar de personnalisation 3D"
+              className="flex h-8 w-8 items-center justify-center rounded-md border border-[#F59E0B]/45 bg-[#080C14]/60 text-amber-200 hover:bg-[#F59E0B]/18 transition-colors"
+            >
+              <Wrench className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
           </div>
         )}
 
@@ -536,6 +645,14 @@ export function FlightHud({
           >
             <Radio className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Réseau{relayConnected ? ` · ${onlineCount}` : ''}</span>
+          </button>
+          <button
+            type="button"
+            onClick={onOpenHangar}
+            className="flex min-h-[34px] items-center gap-1.5 rounded-md border border-[#F59E0B]/40 bg-[#080C14]/70 px-3 text-[11px] tracking-wide text-amber-200 hover:bg-[#F59E0B]/16 transition-colors whitespace-nowrap"
+          >
+            <Wrench className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Hangar</span>
           </button>
           <button
             type="button"
@@ -696,6 +813,18 @@ export function FlightHud({
             >
               <Camera className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               <span>{telemetry.cameraMode === 'cockpit' ? 'Vue Cockpit' : 'Vue Poursuite'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                onOpenHangar();
+                setMenuOpen(false);
+              }}
+              className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-[#F59E0B]/50 bg-[#F59E0B]/12 px-2.5 text-[11px] text-amber-200 hover:bg-[#F59E0B]/20 transition-colors whitespace-nowrap"
+            >
+              <Wrench className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>Hangar 3D</span>
             </button>
 
             <button

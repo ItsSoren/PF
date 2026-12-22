@@ -43,6 +43,13 @@
           "minLength": 1,
           "maxLength": 48
         },
+        "shipCode": {
+          "type": "string",
+          "description": "Compact numeric custom 3-axis ship code ('0' for default or '1' + 107 decimal digits).",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^(0|1[0-9]{107})$"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",

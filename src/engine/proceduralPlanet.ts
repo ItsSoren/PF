@@ -656,8 +656,8 @@ export class ProceduralPlanet {
     // 2. Tier 2 Pure GPU 3D Procedural Orbital Sphere (zero CPU baking, zero VRAM bloat, infinite resolution)
     const simpGeo = new THREE.SphereGeometry(
       params.radius,
-      isMobile ? 54 : 80,
-      isMobile ? 38 : 54,
+      isMobile ? 42 : 72,
+      isMobile ? 30 : 48,
     );
     this.geometriesToDispose.push(simpGeo);
     this.orbitalMat = createOrbitalPlanetMaterial(params, sunColorHex, isMobile);
@@ -668,7 +668,7 @@ export class ProceduralPlanet {
 
     // 3. Night-side golden colony/outpost lights on oceanic habitable worlds
     if (params.biome === 'temperate-ocean') {
-      const nlGeo = new THREE.SphereGeometry(params.radius * 1.0014, 42, 28);
+      const nlGeo = new THREE.SphereGeometry(params.radius * 1.0014, isMobile ? 30 : 42, isMobile ? 20 : 28);
       this.geometriesToDispose.push(nlGeo);
       this.nightLightsMat = new THREE.ShaderMaterial({
         vertexShader: NIGHT_LIGHTS_VERT,
@@ -724,8 +724,8 @@ export class ProceduralPlanet {
       const cloudRadius = params.radius + this.cloudAltitude;
       const cloudGeo = new THREE.SphereGeometry(
         cloudRadius,
-        isMobile ? 36 : 66,
-        isMobile ? 24 : 44,
+        isMobile ? 30 : 58,
+        isMobile ? 20 : 40,
       );
       this.geometriesToDispose.push(cloudGeo);
       this.cloudMat = createCloudShaderMaterial(params, sunColorHex, isMobile);
@@ -769,8 +769,8 @@ export class ProceduralPlanet {
 
       const outerGeo = new THREE.SphereGeometry(
         params.radius * outerScale,
-        isMobile ? 30 : 56,
-        isMobile ? 20 : 38,
+        isMobile ? 24 : 48,
+        isMobile ? 16 : 32,
       );
       this.geometriesToDispose.push(outerGeo);
 
@@ -796,8 +796,8 @@ export class ProceduralPlanet {
 
       const innerGeo = new THREE.SphereGeometry(
         params.radius * 1.0055,
-        isMobile ? 30 : 56,
-        isMobile ? 20 : 38,
+        isMobile ? 24 : 48,
+        isMobile ? 16 : 32,
       );
       this.geometriesToDispose.push(innerGeo);
 

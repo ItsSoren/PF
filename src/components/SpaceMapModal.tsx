@@ -2,6 +2,7 @@ import { Compass, Crosshair, Minus, Navigation, Plus, RotateCcw, X } from 'lucid
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AU_METERS, LY_METERS } from '../engine/coordinates';
 import type { MapSnapshot } from '../engine/types';
+import type { RemotePilot } from '../multiplayer/turbowarpCloud';
 
 export type MapScalePreset = 'system' | 'heliosphere' | 'sector' | 'galaxies';
 
@@ -11,6 +12,7 @@ interface SpaceMapModalProps {
   getSnapshot: () => MapSnapshot | null;
   onSelectTarget: (id: string) => void;
   onJumpToTarget: (id: string) => void;
+  remotePilots?: RemotePilot[];
 }
 
 interface HitNode {
@@ -21,7 +23,7 @@ interface HitNode {
   sx: number;
   sy: number;
   hitR: number;
-  kind: 'star' | 'planet' | 'moon' | 'galaxy';
+  kind: 'star' | 'planet' | 'moon' | 'galaxy' | 'ally';
 }
 
 interface QuickChip {
@@ -92,6 +94,7 @@ export function SpaceMapModal({
   getSnapshot,
   onSelectTarget,
   onJumpToTarget,
+  remotePilots = [],
 }: SpaceMapModalProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const hitNodesRef = useRef<HitNode[]>([]);
@@ -121,6 +124,7 @@ export function SpaceMapModal({
     inspectedId: null as string | null,
     focusCenter: [0, 0, 0] as [number, number, number],
     focusedOnShip: false,
+    remotePilots: [] as RemotePilot[],
   });
   renderStateRef.current = {
     snapshot,
@@ -130,6 +134,7 @@ export function SpaceMapModal({
     inspectedId,
     focusCenter,
     focusedOnShip,
+    remotePilots,
   };
 
   // Sync live telemetry snapshot at battery-friendly 4 Hz while map is open (no animation state re-renders!)
@@ -900,6 +905,62 @@ export function SpaceMapModal({
     ctx.stroke();
     ctx.restore();
 
+    // 5. Render same-system multiplayer allies as clickable color-coded diamond beacons
+    if (viewSpan < 45 * LY_METERS && st.remotePilots.length > 0) {
+      for (const ally of st.remotePilots) {
+        if (!ally.sameSystem) continue;
+        const ap = project(ally.xMeters, ally.yMeters, ally.zMeters);
+        if (ap.sx < -24 || ap.sx > cw + 24 || ap.sy < -24 || ap.sy > ch + 24) continue;
+        const allyId = `ally:${ally.slot}`;
+        const isSel = activeId === allyId;
+        const distM = Math.hypot(
+          ally.xMeters - snapshot.shipLocalFromStar.x,
+          ally.yMeters - snapshot.shipLocalFromStar.y,
+          ally.zMeters - snapshot.shipLocalFromStar.z,
+        );
+        const distLabel = formatScaleBar(distM);
+
+        ctx.save();
+        ctx.translate(ap.sx, ap.sy);
+        ctx.fillStyle = ally.colorHex;
+        ctx.strokeStyle = isSel ? '#F8FAFC' : 'rgba(248,250,252,0.55)';
+        ctx.lineWidth = isSel ? 2 : 1;
+        ctx.beginPath();
+        ctx.moveTo(0, -6.5);
+        ctx.lineTo(6.5, 0);
+        ctx.lineTo(0, 6.5);
+        ctx.lineTo(-6.5, 0);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+
+        if (isSel) {
+          ctx.strokeStyle = ally.colorHex;
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          ctx.arc(ap.sx, ap.sy, 11, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+
+        ctx.font = '500 10px Inter, system-ui, sans-serif';
+        ctx.fillStyle = ally.colorHex;
+        ctx.textAlign = 'left';
+        ctx.fillText(ally.callsign, ap.sx + 9, ap.sy + 3);
+
+        hits.push({
+          id: allyId,
+          name: ally.callsign,
+          kindLabel: 'Allié',
+          distanceLabel: distLabel,
+          sx: ap.sx,
+          sy: ap.sy,
+          hitR: 22,
+          kind: 'ally',
+        });
+      }
+    }
+
     hitNodesRef.current = hits;
     ctx.restore();
     };
@@ -989,7 +1050,27 @@ export function SpaceMapModal({
   const activeBody = snapshot.systemBodies.find((b) => b.id === activeId);
   const activeStar = snapshot.neighborStars.find((s) => s.id === activeId);
   const activeGalaxy = snapshot.galaxies.find((g) => g.id === activeId);
-  const selectedSummary = activeBody
+  const activeAlly =
+    activeId && activeId.startsWith('ally:')
+      ? remotePilots.find((p) => p.slot === Number(activeId.slice(5)))
+      : undefined;
+  const selectedSummary = activeAlly
+    ? {
+        id: `ally:${activeAlly.slot}`,
+        name: activeAlly.callsign,
+        kindLabel: activeAlly.sameSystem ? 'Allié (système)' : 'Allié (distant)',
+        dist: activeAlly.sameSystem
+          ? formatScaleBar(
+              Math.hypot(
+                activeAlly.xMeters - snapshot.shipLocalFromStar.x,
+                activeAlly.yMeters - snapshot.shipLocalFromStar.y,
+                activeAlly.zMeters - snapshot.shipLocalFromStar.z,
+              ),
+            )
+          : 'Autre système',
+        meta: 'Pilote connecté en direct · Prêt pour alignement ou saut',
+      }
+    : activeBody
     ? {
         id: activeBody.id,
         name: activeBody.name,

@@ -60,6 +60,7 @@ service cloud.firestore {
           'discoveredCount',
           'lastSystemName',
           'lastCoordsLabel',
+          'shipCode',
           'createdAt',
           'updatedAt'
         ])
@@ -84,6 +85,12 @@ service cloud.firestore {
         && data.lastCoordsLabel is string
         && data.lastCoordsLabel.size() >= 1
         && data.lastCoordsLabel.size() <= 48
+        && (!('shipCode' in data) || (
+          data.shipCode is string
+          && data.shipCode.size() >= 1
+          && data.shipCode.size() <= 128
+          && data.shipCode.matches('^(0|1[0-9]{107})$')
+        ))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -153,8 +160,8 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Action: Update identity preferences
-          incoming().diff(existing()).affectedKeys().hasOnly(['callsign', 'colorIndex', 'updatedAt'])
+          // Action: Update identity or custom ship preferences
+          incoming().diff(existing()).affectedKeys().hasOnly(['callsign', 'colorIndex', 'shipCode', 'updatedAt'])
           ||
           // Action: Monotonic flight progress save
           (
@@ -167,6 +174,7 @@ service cloud.firestore {
               'discoveredCount',
               'lastSystemName',
               'lastCoordsLabel',
+              'shipCode',
               'updatedAt'
             ])
           )

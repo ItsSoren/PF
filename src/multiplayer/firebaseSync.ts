@@ -37,6 +37,7 @@ export interface PilotProfileData {
   discoveredCount: number;
   lastSystemName: string;
   lastCoordsLabel: string;
+  shipCode?: string;
 }
 
 export interface SystemDiscoveryEntry {
@@ -105,6 +106,8 @@ export async function loadPilotProfile(uid: string): Promise<PilotProfileData | 
     const snap = await getDoc(doc(db, 'pilots', uid));
     if (!snap.exists()) return null;
     const d = snap.data();
+    const rawShip = typeof d.shipCode === 'string' ? d.shipCode : '0';
+    const validShip = /^1\d{107}$/.test(rawShip) ? rawShip : '0';
     const profile: PilotProfileData = {
       uid: String(d.uid ?? uid),
       callsign: sanitizeCallsign(String(d.callsign ?? 'PILOTE')),
@@ -113,6 +116,7 @@ export async function loadPilotProfile(uid: string): Promise<PilotProfileData | 
       discoveredCount: Math.max(0, Math.trunc(Number(d.discoveredCount ?? 0))),
       lastSystemName: clampStr(String(d.lastSystemName ?? 'Hélios-01'), 40, 'Hélios-01'),
       lastCoordsLabel: clampStr(String(d.lastCoordsLabel ?? 'G 0·0·0 / S 0·0·0 / ★ 0·0·0'), 48, 'G 0·0·0'),
+      shipCode: validShip,
     };
     lastSavedSnapshotKey = JSON.stringify(profile);
     return profile;
@@ -139,6 +143,11 @@ export async function savePilotProfile(
     return { saved: false };
   }
 
+  const safeShip =
+    typeof profile.shipCode === 'string' && /^1\d{107}$/.test(profile.shipCode)
+      ? profile.shipCode
+      : '0';
+
   const sanitized: PilotProfileData = {
     uid: user.uid,
     callsign: sanitizeCallsign(profile.callsign),
@@ -147,6 +156,7 @@ export async function savePilotProfile(
     discoveredCount: Math.max(0, Math.min(100_000, Math.trunc(profile.discoveredCount))),
     lastSystemName: clampStr(profile.lastSystemName, 40, 'Hélios-01'),
     lastCoordsLabel: clampStr(profile.lastCoordsLabel, 48, 'G 0·0·0'),
+    shipCode: safeShip,
   };
 
   const snapKey = JSON.stringify(sanitized);
@@ -170,6 +180,7 @@ export async function savePilotProfile(
         discoveredCount: sanitized.discoveredCount,
         lastSystemName: sanitized.lastSystemName,
         lastCoordsLabel: sanitized.lastCoordsLabel,
+        shipCode: sanitized.shipCode,
         updatedAt: serverTimestamp(),
       });
     }

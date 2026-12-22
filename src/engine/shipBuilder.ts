@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createShipPbrSuite, type ShipPbrSuite } from './shipTextures';
 import type { RcsInput, ShipConfig } from './types';
 
@@ -207,6 +208,7 @@ export function buildSpacecraft(
   plumeTexture: THREE.Texture,
   maxAnisotropy: number,
   glowTexture?: THREE.Texture,
+  isMobile = false,
 ): SpacecraftAssembly {
   const group = new THREE.Group();
   group.name = 'PlayerSpacecraft';
@@ -227,7 +229,7 @@ export function buildSpacecraft(
 
   // Coherent calibrated PBR materials — 3-tone harmonized aerospace palette (Titanium / Slate / Carbon)
   const primaryMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       color: 0xd8e0ea,
       map: pbr.compositeHull.albedo,
       roughnessMap: pbr.compositeHull.roughness,
@@ -239,24 +241,20 @@ export function buildSpacecraft(
       emissiveIntensity: config.lightsEnabled ? 1.15 : 0.0,
       metalness: 1.0,
       roughness: 1.0,
-      clearcoat: 0.24,
-      clearcoatRoughness: 0.30,
-      envMapIntensity: 0.86,
+      envMapIntensity: 0.92,
     }),
   );
 
   // Secondary anodized slate-grey plating breaking up large white hull expanses
   const hullMidMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       color: 0x5c687a,
       roughnessMap: pbr.compositeHull.roughness,
       normalMap: pbr.compositeHull.normal,
       normalScale: new THREE.Vector2(0.75, 0.75),
-      metalness: 0.54,
-      roughness: 0.82,
-      clearcoat: 0.16,
-      clearcoatRoughness: 0.34,
-      envMapIntensity: 0.82,
+      metalness: 0.56,
+      roughness: 0.76,
+      envMapIntensity: 0.88,
     }),
   );
 
@@ -275,7 +273,7 @@ export function buildSpacecraft(
   );
 
   const engineMetalMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       color: 0xbac5d4,
       map: pbr.machinedMetal.albedo,
       roughnessMap: pbr.machinedMetal.roughness,
@@ -284,21 +282,17 @@ export function buildSpacecraft(
       normalScale: new THREE.Vector2(0.88, 0.88),
       metalness: 1.0,
       roughness: 1.0,
-      clearcoat: 0.14,
-      clearcoatRoughness: 0.34,
-      envMapIntensity: 1.02,
+      envMapIntensity: 1.08,
     }),
   );
 
   // Satin aerospace warm-amber livery trim
   const amberTrimMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       color: 0xcf8426,
-      metalness: 0.18,
-      roughness: 0.36,
-      clearcoat: 0.32,
-      clearcoatRoughness: 0.26,
-      envMapIntensity: 0.82,
+      metalness: 0.22,
+      roughness: 0.34,
+      envMapIntensity: 0.90,
     }),
   );
 
@@ -1923,18 +1917,20 @@ export function buildSpacecraft(
   createBoom(-1);
   createBoom(1);
 
-  // Calibrated ship-local fill lights (widened slightly for the new multi-branch wingspan!)
+  // Calibrated ship-local fill lights (on mobile, rely on global rimLight + hemiFill to avoid extra per-pixel light loops)
   const engineLight = new THREE.PointLight(config.thrusterColor, 1.85, 16, 2.0);
   engineLight.position.set(0, 0.15, 5.25);
   bodyRoot.add(engineLight);
 
-  const hullRimLight = new THREE.PointLight(0xb8d4f4, 1.25, 36, 1.45);
-  hullRimLight.position.set(-6.2, 6.4, 8.2);
-  bodyRoot.add(hullRimLight);
+  if (!isMobile) {
+    const hullRimLight = new THREE.PointLight(0xb8d4f4, 1.25, 36, 1.45);
+    hullRimLight.position.set(-6.2, 6.4, 8.2);
+    bodyRoot.add(hullRimLight);
 
-  const hullBounceLight = new THREE.PointLight(0x88a6cc, 0.78, 36, 1.4);
-  hullBounceLight.position.set(6.2, 2.8, 6.0);
-  bodyRoot.add(hullBounceLight);
+    const hullBounceLight = new THREE.PointLight(0x88a6cc, 0.78, 36, 1.4);
+    hullBounceLight.position.set(6.2, 2.8, 6.0);
+    bodyRoot.add(hullBounceLight);
+  }
 
   // =========================================================================
   // 6. SCULPTED RCS THRUSTER HOUSINGS & MANEUVERING JETS
@@ -1978,6 +1974,107 @@ export function buildSpacecraft(
   const rcsUpR = makeRcs(2.62, 0.48, -3.6, 0, 0, 0);
   const rcsDownL = makeRcs(-2.62, -0.46, -3.6, Math.PI, 0, 0);
   const rcsDownR = makeRcs(2.62, -0.46, -3.6, Math.PI, 0, 0);
+
+  // Batch all static hull/micro-detail meshes by material + shadow state (collapses ~300+ draw calls -> ~14!)
+  const dynamicMeshes = new Set<THREE.Object3D>([
+    ...plumesCore,
+    ...plumesOuter,
+    ...nozzleSprites,
+    strobeSprite,
+    rcsBrakeL.mesh,
+    rcsBrakeR.mesh,
+    rcsLeft.mesh,
+    rcsRight.mesh,
+    rcsUpL.mesh,
+    rcsUpR.mesh,
+    rcsDownL.mesh,
+    rcsDownR.mesh,
+  ]);
+
+  group.updateMatrixWorld(true);
+  const invRoot = new THREE.Matrix4().copy(bodyRoot.matrixWorld).invert();
+  const relMat = new THREE.Matrix4();
+
+  interface MergeBucket {
+    mat: THREE.Material;
+    castShadow: boolean;
+    receiveShadow: boolean;
+    renderOrder: number;
+    geos: THREE.BufferGeometry[];
+  }
+  const buckets = new Map<string, MergeBucket>();
+  const staticMeshesToRemove: THREE.Mesh[] = [];
+
+  bodyRoot.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh) || dynamicMeshes.has(obj)) return;
+    if (Array.isArray(obj.material)) return;
+    const mat = obj.material;
+    const srcGeo = obj.geometry;
+    if (!srcGeo || !srcGeo.attributes.position) return;
+
+    const g = srcGeo.index ? srcGeo.toNonIndexed() : srcGeo.clone();
+    // Ensure consistent attributes for mergeGeometries (position, normal, uv)
+    if (!g.attributes.normal) {
+      g.computeVertexNormals();
+    }
+    if (!g.attributes.uv) {
+      const count = g.attributes.position.count;
+      g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(count * 2), 2));
+    }
+    for (const attrName of Object.keys(g.attributes)) {
+      if (attrName !== 'position' && attrName !== 'normal' && attrName !== 'uv') {
+        g.deleteAttribute(attrName);
+      }
+    }
+
+    relMat.multiplyMatrices(invRoot, obj.matrixWorld);
+    g.applyMatrix4(relMat);
+
+    const cast = !isMobile && obj.castShadow;
+    const recv = !isMobile && obj.receiveShadow;
+    const key = `${mat.uuid}|${cast ? 1 : 0}|${recv ? 1 : 0}|${obj.renderOrder}`;
+    let bucket = buckets.get(key);
+    if (!bucket) {
+      bucket = { mat, castShadow: cast, receiveShadow: recv, renderOrder: obj.renderOrder, geos: [] };
+      buckets.set(key, bucket);
+    }
+    bucket.geos.push(g);
+    staticMeshesToRemove.push(obj);
+  });
+
+  if (staticMeshesToRemove.length > 0) {
+    const mergedStaticGroup = new THREE.Group();
+    mergedStaticGroup.name = 'MergedStaticHull';
+    let mergedOk = true;
+    const tempMerged: { geo: THREE.BufferGeometry; bucket: MergeBucket }[] = [];
+
+    for (const bucket of buckets.values()) {
+      const merged = mergeGeometries(bucket.geos, false);
+      bucket.geos.forEach((g) => g.dispose());
+      if (!merged) {
+        mergedOk = false;
+        break;
+      }
+      tempMerged.push({ geo: merged, bucket });
+    }
+
+    if (mergedOk) {
+      for (const m of staticMeshesToRemove) {
+        m.parent?.remove(m);
+      }
+      for (const { geo, bucket } of tempMerged) {
+        trackGeo(geo);
+        const mesh = new THREE.Mesh(geo, bucket.mat);
+        mesh.castShadow = bucket.castShadow;
+        mesh.receiveShadow = bucket.receiveShadow;
+        mesh.renderOrder = bucket.renderOrder;
+        mergedStaticGroup.add(mesh);
+      }
+      bodyRoot.add(mergedStaticGroup);
+    } else {
+      tempMerged.forEach((t) => t.geo.dispose());
+    }
+  }
 
   const baseThruster = new THREE.Color(config.thrusterColor);
   const cruiseThruster = new THREE.Color(config.cruiseThrusterColor);
