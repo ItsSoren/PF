@@ -63,6 +63,29 @@ function formatScaleBar(meters: number): string {
   return `${Math.round(km)} km`;
 }
 
+function formatRadiusKm(meters: number): string {
+  const km = meters / 1000;
+  if (km >= 1000) return `${Math.round(km).toLocaleString('fr-FR')} km`;
+  return `${Math.round(km)} km`;
+}
+
+function getHabitableBandMeters(spectralClass: string): [number, number] {
+  switch (spectralClass) {
+    case 'O': return [2.4e11, 3.8e11];
+    case 'B': return [1.65e11, 2.65e11];
+    case 'A': return [1.15e11, 1.85e11];
+    case 'F': return [8.2e10, 1.32e11];
+    case 'G': return [5.4e10, 9.2e10];
+    case 'K': return [3.2e10, 5.6e10];
+    default: return [1.6e10, 3.0e10];
+  }
+}
+
+function detHash(i: number, seed: number): number {
+  const x = Math.sin(i * 127.1 + seed * 311.7) * 43758.5453123;
+  return x - Math.floor(x);
+}
+
 export function SpaceMapModal({
   open,
   onClose,
@@ -72,6 +95,8 @@ export function SpaceMapModal({
 }: SpaceMapModalProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const hitNodesRef = useRef<HitNode[]>([]);
+  const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchDistRef = useRef<number | null>(null);
   const dragRef = useRef<{ active: boolean; lx: number; ly: number; moved: number }>({
     active: false,
     lx: 0,
@@ -88,7 +113,26 @@ export function SpaceMapModal({
   const [focusCenter, setFocusCenter] = useState<[number, number, number]>([0, 0, 0]);
   const [focusedOnShip, setFocusedOnShip] = useState(false);
 
-  // Sync live telemetry snapshot at battery-friendly 4 Hz while map is open
+  const renderStateRef = useRef({
+    snapshot: null as MapSnapshot | null,
+    viewSpan: 8.5e7,
+    yaw: 0.45,
+    pitch: 0.58,
+    inspectedId: null as string | null,
+    focusCenter: [0, 0, 0] as [number, number, number],
+    focusedOnShip: false,
+  });
+  renderStateRef.current = {
+    snapshot,
+    viewSpan,
+    yaw,
+    pitch,
+    inspectedId,
+    focusCenter,
+    focusedOnShip,
+  };
+
+  // Sync live telemetry snapshot at battery-friendly 4 Hz while map is open (no animation state re-renders!)
   useEffect(() => {
     if (!open) return;
     const first = getSnapshot();
@@ -97,7 +141,7 @@ export function SpaceMapModal({
       setInspectedId(first.targetId);
       const maxOrbit = first.systemBodies.reduce(
         (m, b) => Math.max(m, Math.hypot(b.xMeters, b.yMeters, b.zMeters)),
-        4.5e7,
+        6e10,
       );
       setViewSpan(maxOrbit * 1.28);
       setPreset('system');
@@ -108,7 +152,7 @@ export function SpaceMapModal({
     const timer = window.setInterval(() => {
       const next = getSnapshot();
       if (next) setSnapshot(next);
-    }, 250);
+    }, 280);
     return () => window.clearInterval(timer);
   }, [open, getSnapshot]);
 
@@ -120,15 +164,15 @@ export function SpaceMapModal({
       if (p === 'system' && snapshot) {
         const maxOrbit = snapshot.systemBodies.reduce(
           (m, b) => Math.max(m, Math.hypot(b.xMeters, b.yMeters, b.zMeters)),
-          4.5e7,
+          6e10,
         );
         setViewSpan(maxOrbit * 1.28);
       } else if (p === 'heliosphere' && snapshot) {
         const maxOrbit = snapshot.systemBodies.reduce(
           (m, b) => Math.max(m, Math.hypot(b.xMeters, b.yMeters, b.zMeters)),
-          4.5e7,
+          6e10,
         );
-        setViewSpan(Math.max(AU_METERS * 0.65, maxOrbit * 26));
+        setViewSpan(Math.max(AU_METERS * 4.5, maxOrbit * 3.2));
       } else if (p === 'sector') {
         setViewSpan(18 * LY_METERS);
       } else {
@@ -164,7 +208,10 @@ export function SpaceMapModal({
       const body = snapshot.systemBodies.find((b) => b.id === id);
       if (body) {
         if (preset === 'sector' || preset === 'galaxies') applyPreset('system');
-        setFocusCenter([body.xMeters * 0.55, body.yMeters * 0.55, body.zMeters * 0.55]);
+        setFocusCenter([body.xMeters * 0.82, body.yMeters * 0.82, body.zMeters * 0.82]);
+        if (body.kind === 'moon') {
+          setViewSpan((prev) => Math.min(prev, Math.max(2.5e8, body.radiusMeters * 320)));
+        }
         setFocusedOnShip(false);
         return;
       }
@@ -208,8 +255,8 @@ export function SpaceMapModal({
       }));
     }
     return snapshot.systemBodies
-      .filter((b) => b.kind !== 'moon' || viewSpan < 4e8)
-      .slice(0, 14)
+      .filter((b) => b.kind !== 'moon' || viewSpan < 8e9 || activeBodyIsNear(b.parentPlanetId, inspectedId, snapshot))
+      .slice(0, 16)
       .map((b) => ({
         id: b.id,
         name: b.name,
@@ -217,15 +264,34 @@ export function SpaceMapModal({
         colorHex: b.colorHex,
         kind: b.kind,
       }));
-  }, [snapshot, preset, viewSpan]);
+  }, [snapshot, preset, viewSpan, inspectedId]);
 
-  // Draw 3D-tilted Tactical Star Map
+  // Draw 3D-tilted Tactical Star Map via throttled rAF (zero idle React re-renders)
   useEffect(() => {
-    if (!open || !snapshot) return;
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const rect = canvas.getBoundingClientRect();
-    if (rect.width < 10 || rect.height < 10) return;
+    if (!open) return;
+    let rafId = 0;
+    let lastDraw = 0;
+
+    const drawFrame = (now: number) => {
+      rafId = requestAnimationFrame(drawFrame);
+      if (now - lastDraw < 33) return; // ~30 fps cap
+      lastDraw = now;
+
+      const st = renderStateRef.current;
+      const snapshot = st.snapshot;
+      if (!snapshot) return;
+      const viewSpan = st.viewSpan;
+      const yaw = st.yaw;
+      const pitch = st.pitch;
+      const inspectedId = st.inspectedId;
+      const focusCenter = st.focusCenter;
+      const focusedOnShip = st.focusedOnShip;
+      const pulsePhase = (now * 0.00075) % 1;
+
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width < 10 || rect.height < 10) return;
 
     const dpr = Math.min(1.75, window.devicePixelRatio || 1);
     const w = Math.round(rect.width * dpr);
@@ -296,15 +362,26 @@ export function SpaceMapModal({
         else ctx.lineTo(p.sx, p.sy);
       }
       ctx.stroke();
+
+      // Subtle labeled distance markers on alternating ecliptic range rings
+      if (rIdx === 1 || rIdx === 3) {
+        const lp = project(viewSpan * f, 0, 0);
+        if (lp.sx > 22 && lp.sx < cw - 28 && lp.sy > 18 && lp.sy < ch - 18) {
+          ctx.font = '500 8.5px "JetBrains Mono", monospace';
+          ctx.fillStyle = rIdx === 3 ? 'rgba(56, 189, 248, 0.56)' : 'rgba(148, 163, 184, 0.36)';
+          ctx.textAlign = 'left';
+          ctx.fillText(formatScaleBar(viewSpan * f), lp.sx + 4, lp.sy - 3);
+        }
+      }
     }
 
-    // Azimuth degree ticks on outer ecliptic ring
-    ctx.strokeStyle = 'rgba(56, 189, 248, 0.22)';
+    // Azimuth degree ticks & cardinal compass labels on outer ecliptic ring
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.24)';
     ctx.lineWidth = 1;
     ctx.beginPath();
     for (let deg = 0; deg < 360; deg += 15) {
       const a = (deg * Math.PI) / 180;
-      const len = deg % 90 === 0 ? 0.93 : 0.97;
+      const len = deg % 90 === 0 ? 0.91 : deg % 45 === 0 ? 0.94 : 0.97;
       const p1 = project(Math.cos(a) * viewSpan * len, 0, Math.sin(a) * viewSpan * len);
       const p2 = project(Math.cos(a) * viewSpan * 1.02, 0, Math.sin(a) * viewSpan * 1.02);
       ctx.moveTo(p1.sx, p1.sy);
@@ -312,18 +389,77 @@ export function SpaceMapModal({
     }
     ctx.stroke();
 
+    ctx.font = '500 9px "JetBrains Mono", monospace';
+    ctx.fillStyle = 'rgba(148, 163, 184, 0.42)';
+    ctx.textAlign = 'center';
+    const cardinals: Array<{ deg: number; label: string }> = [
+      { deg: 0, label: '000°' },
+      { deg: 90, label: '090°' },
+      { deg: 180, label: '180°' },
+      { deg: 270, label: '270°' },
+    ];
+    for (const c of cardinals) {
+      const a = (c.deg * Math.PI) / 180;
+      const cp = project(Math.cos(a) * viewSpan * 1.09, 0, Math.sin(a) * viewSpan * 1.09);
+      if (cp.sx > 14 && cp.sx < cw - 14 && cp.sy > 14 && cp.sy < ch - 14) {
+        ctx.fillText(c.label, cp.sx, cp.sy + 3);
+      }
+    }
+
     // Cross axes
     const ax1 = project(-viewSpan, 0, 0);
     const ax2 = project(viewSpan, 0, 0);
     const az1 = project(0, 0, -viewSpan);
     const az2 = project(0, 0, viewSpan);
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.07)';
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.08)';
     ctx.beginPath();
     ctx.moveTo(ax1.sx, ax1.sy);
     ctx.lineTo(ax2.sx, ax2.sy);
     ctx.moveTo(az1.sx, az1.sy);
     ctx.lineTo(az2.sx, az2.sy);
     ctx.stroke();
+
+    // Subtle deterministic habitable zone annulus & asteroid belt in system/heliosphere view
+    if (viewSpan < 45 * LY_METERS && viewSpan < AU_METERS * 35) {
+      const [hzIn, hzOut] = getHabitableBandMeters(snapshot.starSpectralClass);
+      if ((hzOut / viewSpan) * radiusPx > 14 && (hzIn / viewSpan) * radiusPx < Math.max(cw, ch) * 1.4) {
+        ctx.save();
+        ctx.beginPath();
+        const segs = 72;
+        for (let i = 0; i <= segs; i++) {
+          const a = (i / segs) * Math.PI * 2;
+          const p = project(Math.cos(a) * hzOut, 0, Math.sin(a) * hzOut);
+          if (i === 0) ctx.moveTo(p.sx, p.sy);
+          else ctx.lineTo(p.sx, p.sy);
+        }
+        for (let i = segs; i >= 0; i--) {
+          const a = (i / segs) * Math.PI * 2;
+          const p = project(Math.cos(a) * hzIn, 0, Math.sin(a) * hzIn);
+          ctx.lineTo(p.sx, p.sy);
+        }
+        ctx.closePath();
+        ctx.fillStyle = 'rgba(52, 211, 153, 0.045)';
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // Deterministic mid-system asteroid dust belt between terrestrial & gas giant orbits
+      const beltR = hzOut * 1.52;
+      const beltPx = (beltR / viewSpan) * radiusPx;
+      if (beltPx > 22 && beltPx < Math.max(cw, ch) * 1.6) {
+        const seedNum = snapshot.systemCoords.x * 13 + snapshot.systemCoords.z * 29 + 7;
+        ctx.fillStyle = 'rgba(148, 163, 184, 0.28)';
+        for (let i = 0; i < 88; i++) {
+          const ang = detHash(i, seedNum) * Math.PI * 2;
+          const rad = beltR * (0.91 + detHash(i + 100, seedNum) * 0.18);
+          const elev = (detHash(i + 200, seedNum) - 0.5) * beltR * 0.035;
+          const ap = project(Math.cos(ang) * rad, elev, Math.sin(ang) * rad);
+          if (ap.sx >= 0 && ap.sx <= cw && ap.sy >= 0 && ap.sy <= ch) {
+            ctx.fillRect(ap.sx, ap.sy, 1.3, 1.3);
+          }
+        }
+      }
+    }
 
     const hits: HitNode[] = [];
     const activeId = inspectedId ?? snapshot.targetId;
@@ -493,13 +629,14 @@ export function SpaceMapModal({
         }
       }
 
-      // 3. Host Star + Planetary Orbits + 3D Shaded Mini-Planets
+      // 3. Host Star + Planetary Orbits + Moon Sub-Orbits + 3D Shaded Mini-Planets
+      const bodyById = new Map(snapshot.systemBodies.map((b) => [b.id, b]));
       for (const body of snapshot.systemBodies) {
         if (body.kind === 'planet' && body.orbitRadiusMeters > 0) {
           const orbitPx = (body.orbitRadiusMeters / viewSpan) * radiusPx;
           if (orbitPx > 6 && orbitPx < Math.max(cw, ch) * 2.2) {
             const isSel = activeId === body.id;
-            ctx.strokeStyle = isSel ? 'rgba(56, 189, 248, 0.55)' : 'rgba(148, 163, 184, 0.16)';
+            ctx.strokeStyle = isSel ? 'rgba(56, 189, 248, 0.62)' : 'rgba(148, 163, 184, 0.16)';
             ctx.lineWidth = isSel ? 1.5 : 1;
             ctx.beginPath();
             const segs = 72;
@@ -515,6 +652,34 @@ export function SpaceMapModal({
             }
             ctx.stroke();
           }
+        } else if (body.kind === 'moon' && body.parentPlanetId && viewSpan < 2e11) {
+          const parent = bodyById.get(body.parentPlanetId);
+          if (parent) {
+            const mOrbitR = Math.hypot(
+              body.xMeters - parent.xMeters,
+              body.yMeters - parent.yMeters,
+              body.zMeters - parent.zMeters,
+            );
+            const mPx = (mOrbitR / viewSpan) * radiusPx;
+            if (mPx > 6 && mPx < Math.max(cw, ch)) {
+              ctx.strokeStyle =
+                activeId === body.id ? 'rgba(56, 189, 248, 0.55)' : 'rgba(148, 163, 184, 0.18)';
+              ctx.lineWidth = activeId === body.id ? 1.1 : 0.75;
+              ctx.beginPath();
+              const segs = 36;
+              for (let i = 0; i <= segs; i++) {
+                const a = (i / segs) * Math.PI * 2;
+                const op = project(
+                  parent.xMeters + Math.cos(a) * mOrbitR,
+                  parent.yMeters,
+                  parent.zMeters + Math.sin(a) * mOrbitR,
+                );
+                if (i === 0) ctx.moveTo(op.sx, op.sy);
+                else ctx.lineTo(op.sx, op.sy);
+              }
+              ctx.stroke();
+            }
+          }
         }
       }
 
@@ -524,7 +689,7 @@ export function SpaceMapModal({
         .sort((a, b) => a.proj.depth - b.proj.depth);
 
       for (const { body, proj } of projectedBodies) {
-        if (body.kind === 'moon' && viewSpan > 1.2e9) continue;
+        if (body.kind === 'moon' && viewSpan > 2.4e11 && activeId !== body.id) continue;
         if (proj.sx < -40 || proj.sx > cw + 40 || proj.sy < -40 || proj.sy > ch + 40) continue;
 
         const selected = activeId === body.id;
@@ -591,6 +756,15 @@ export function SpaceMapModal({
             ctx.fill();
           }
 
+          // Back half of planetary ring passes BEHIND the lit globe
+          if (body.hasRings) {
+            ctx.strokeStyle = hexToCss(body.colorHex, 0.42);
+            ctx.lineWidth = 1.6;
+            ctx.beginPath();
+            ctx.ellipse(proj.sx, proj.sy, rPx * 2.15, rPx * 0.68, -0.26, Math.PI, Math.PI * 2);
+            ctx.stroke();
+          }
+
           // 3D Lit Sphere Gradient
           const sphereGrad = ctx.createRadialGradient(hx, hy, rPx * 0.08, proj.sx, proj.sy, rPx);
           sphereGrad.addColorStop(0, shadeHex(body.colorHex, 1.38));
@@ -601,11 +775,17 @@ export function SpaceMapModal({
           ctx.arc(proj.sx, proj.sy, rPx, 0, Math.PI * 2);
           ctx.fill();
 
+          // Front half of planetary ring arcs IN FRONT of the globe
           if (body.hasRings) {
-            ctx.strokeStyle = hexToCss(body.colorHex, 0.62);
-            ctx.lineWidth = 1.4;
+            ctx.strokeStyle = hexToCss(body.colorHex, 0.78);
+            ctx.lineWidth = 1.6;
             ctx.beginPath();
-            ctx.ellipse(proj.sx, proj.sy, rPx * 2.05, rPx * 0.72, -0.26, 0, Math.PI * 2);
+            ctx.ellipse(proj.sx, proj.sy, rPx * 2.15, rPx * 0.68, -0.26, 0, Math.PI);
+            ctx.stroke();
+            ctx.strokeStyle = 'rgba(241, 245, 249, 0.28)';
+            ctx.lineWidth = 0.75;
+            ctx.beginPath();
+            ctx.ellipse(proj.sx, proj.sy, rPx * 1.72, rPx * 0.54, -0.26, 0, Math.PI);
             ctx.stroke();
           }
 
@@ -617,7 +797,7 @@ export function SpaceMapModal({
             ctx.stroke();
           }
 
-          if (viewSpan < 4e9 && (body.kind === 'planet' || selected)) {
+          if (viewSpan < 4e12 && (body.kind === 'planet' || selected || (body.kind === 'moon' && viewSpan < 3e9))) {
             ctx.font = selected ? '500 10.5px Inter, system-ui, sans-serif' : '10px Inter, system-ui, sans-serif';
             ctx.fillStyle = selected ? '#BAE6FD' : 'rgba(226, 232, 240, 0.85)';
             ctx.textAlign = 'left';
@@ -696,6 +876,14 @@ export function SpaceMapModal({
     );
     const ang = Math.atan2(spTip.sy - sp.sy, spTip.sx - sp.sx);
 
+    // Animated pulse ring around spacecraft beacon (driven smoothly by rAF timer)
+    const pulseT = pulsePhase;
+    ctx.strokeStyle = `rgba(56, 189, 248, ${(1 - pulseT) * 0.58})`;
+    ctx.lineWidth = 1.15;
+    ctx.beginPath();
+    ctx.arc(sp.sx, sp.sy, 6 + pulseT * 18, 0, Math.PI * 2);
+    ctx.stroke();
+
     ctx.save();
     ctx.translate(sp.sx, sp.sy);
     ctx.rotate(ang);
@@ -714,14 +902,39 @@ export function SpaceMapModal({
 
     hitNodesRef.current = hits;
     ctx.restore();
-  }, [open, snapshot, viewSpan, yaw, pitch, inspectedId, focusCenter, focusedOnShip]);
+    };
+
+    rafId = requestAnimationFrame(drawFrame);
+    return () => cancelAnimationFrame(rafId);
+  }, [open]);
 
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     e.currentTarget.setPointerCapture(e.pointerId);
-    dragRef.current = { active: true, lx: e.clientX, ly: e.clientY, moved: 0 };
+    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointersRef.current.size === 2) {
+      const pts = Array.from(pointersRef.current.values());
+      pinchDistRef.current = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      dragRef.current.active = false;
+    } else if (pointersRef.current.size === 1) {
+      pinchDistRef.current = null;
+      dragRef.current = { active: true, lx: e.clientX, ly: e.clientY, moved: 0 };
+    }
   };
 
   const handleCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (pointersRef.current.has(e.pointerId)) {
+      pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    }
+    if (pointersRef.current.size === 2) {
+      const pts = Array.from(pointersRef.current.values());
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      if (pinchDistRef.current && dist > 12) {
+        const scale = pinchDistRef.current / dist;
+        setViewSpan((prev) => Math.min(350 * LY_METERS, Math.max(1.5e7, prev * scale)));
+      }
+      pinchDistRef.current = dist;
+      return;
+    }
     if (!dragRef.current.active) return;
     const dx = e.clientX - dragRef.current.lx;
     const dy = e.clientY - dragRef.current.ly;
@@ -733,6 +946,8 @@ export function SpaceMapModal({
   };
 
   const handleCanvasPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    pointersRef.current.delete(e.pointerId);
+    if (pointersRef.current.size < 2) pinchDistRef.current = null;
     if (!dragRef.current.active) return;
     const moved = dragRef.current.moved;
     dragRef.current.active = false;
@@ -775,11 +990,36 @@ export function SpaceMapModal({
   const activeStar = snapshot.neighborStars.find((s) => s.id === activeId);
   const activeGalaxy = snapshot.galaxies.find((g) => g.id === activeId);
   const selectedSummary = activeBody
-    ? { id: activeBody.id, name: activeBody.name, kindLabel: activeBody.kindLabel, dist: activeBody.distanceLabel }
+    ? {
+        id: activeBody.id,
+        name: activeBody.name,
+        kindLabel: activeBody.kindLabel,
+        dist: activeBody.distanceLabel,
+        meta:
+          activeBody.kind === 'star'
+            ? `R ${formatRadiusKm(activeBody.radiusMeters)} · ${snapshot.starTempK.toLocaleString('fr-FR')} K`
+            : `R ${formatRadiusKm(activeBody.radiusMeters)}${
+                activeBody.orbitRadiusMeters > 0
+                  ? ` · Orbite ${formatScaleBar(activeBody.orbitRadiusMeters)}`
+                  : ''
+              }`,
+      }
     : activeStar
-      ? { id: activeStar.id, name: activeStar.name, kindLabel: activeStar.kindLabel, dist: activeStar.distanceLabel }
+      ? {
+          id: activeStar.id,
+          name: activeStar.name,
+          kindLabel: activeStar.kindLabel,
+          dist: activeStar.distanceLabel,
+          meta: `Système stellaire voisin · Classe ${activeStar.spectralClass}`,
+        }
       : activeGalaxy
-        ? { id: activeGalaxy.id, name: activeGalaxy.name, kindLabel: activeGalaxy.kindLabel, dist: activeGalaxy.distanceLabel }
+        ? {
+            id: activeGalaxy.id,
+            name: activeGalaxy.name,
+            kindLabel: activeGalaxy.kindLabel,
+            dist: activeGalaxy.distanceLabel,
+            meta: `Secteur extragalactique · G ${activeGalaxy.galaxy.x}·${activeGalaxy.galaxy.y}·${activeGalaxy.galaxy.z}`,
+          }
         : null;
 
   return (
@@ -802,13 +1042,13 @@ export function SpaceMapModal({
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
             {SCALE_PRESETS.map((item) => (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => applyPreset(item.id)}
-                className={`rounded-md border px-2 py-1 text-[10.5px] transition-colors sm:px-2.5 ${
+                className={`whitespace-nowrap rounded-md border px-2 py-1 text-[10.5px] transition-colors sm:px-2.5 ${
                   preset === item.id
                     ? 'border-[#38BDF8]/65 bg-[#38BDF8]/18 text-[#BAE6FD]'
                     : 'border-[#E2E8F0]/14 text-slate-300 hover:text-[#F1F5F9]'
@@ -821,7 +1061,7 @@ export function SpaceMapModal({
               type="button"
               onClick={onClose}
               aria-label="Fermer la carte"
-              className="ml-1 flex h-8 w-8 items-center justify-center rounded-md border border-[#E2E8F0]/14 text-slate-300 hover:text-[#F1F5F9]"
+              className="ml-1 flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-[#E2E8F0]/14 text-slate-300 hover:text-[#F1F5F9]"
             >
               <X className="h-4 w-4" aria-hidden="true" />
             </button>
@@ -883,7 +1123,21 @@ export function SpaceMapModal({
           </div>
 
           <div className="pointer-events-none absolute left-3 top-3 text-[10px] text-slate-400">
-            Glisser : pivoter 3D · Toucher un astre : sélectionner
+            Glisser : pivoter 3D · Pincer : zoom · Toucher : cibler
+          </div>
+
+          {/* Live Scale Ruler & Habitable Zone Legend */}
+          <div className="pointer-events-none absolute bottom-3 left-3 flex flex-col gap-1">
+            {viewSpan < 45 * LY_METERS && (
+              <div className="flex items-center gap-1.5 text-[9.5px] text-emerald-300/75">
+                <span className="inline-block h-2 w-2 border border-emerald-400/50 bg-emerald-400/20" />
+                <span>Zone habitable</span>
+              </div>
+            )}
+            <div className="flex items-center gap-2 font-telemetry text-[10px] text-slate-300/85">
+              <span className="block h-[2px] w-14 border-x border-b border-sky-300/65" />
+              <span>{formatScaleBar(viewSpan * 0.42)}</span>
+            </div>
           </div>
         </div>
 
@@ -927,6 +1181,9 @@ export function SpaceMapModal({
                 <div className="font-telemetry text-[10px] text-slate-400">
                   {selectedSummary.kindLabel} · {selectedSummary.dist}
                 </div>
+                <div className="font-telemetry text-[9.5px] text-sky-300/80">
+                  {selectedSummary.meta}
+                </div>
               </div>
               <div className="flex items-center gap-2">
                 <button
@@ -935,7 +1192,7 @@ export function SpaceMapModal({
                     onSelectTarget(selectedSummary.id);
                     onClose();
                   }}
-                  className="rounded-md border border-[#E2E8F0]/18 px-3 py-1.5 text-[11px] text-slate-200 hover:text-[#F1F5F9]"
+                  className="min-h-[40px] whitespace-nowrap rounded-md border border-[#E2E8F0]/18 px-3.5 py-2 text-[11px] text-slate-200 hover:text-[#F1F5F9]"
                 >
                   Cibler
                 </button>
@@ -945,9 +1202,9 @@ export function SpaceMapModal({
                     onJumpToTarget(selectedSummary.id);
                     onClose();
                   }}
-                  className="flex items-center gap-1.5 rounded-md border border-[#38BDF8]/55 bg-[#38BDF8]/18 px-3 py-1.5 text-[11px] font-medium text-[#BAE6FD] hover:bg-[#38BDF8]/28"
+                  className="flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-md border border-[#38BDF8]/55 bg-[#38BDF8]/18 px-3.5 py-2 text-[11px] font-medium text-[#BAE6FD] hover:bg-[#38BDF8]/28"
                 >
-                  <Navigation className="h-3.5 w-3.5" aria-hidden="true" />
+                  <Navigation className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                   <span>Saut hyperespace</span>
                 </button>
               </div>
@@ -961,4 +1218,15 @@ export function SpaceMapModal({
       </div>
     </div>
   );
+}
+
+function activeBodyIsNear(
+  parentPlanetId: string | undefined,
+  inspectedId: string | null,
+  snapshot: MapSnapshot,
+): boolean {
+  if (!parentPlanetId || !inspectedId) return false;
+  if (parentPlanetId === inspectedId) return true;
+  const sel = snapshot.systemBodies.find((b) => b.id === inspectedId);
+  return sel?.parentPlanetId === parentPlanetId;
 }

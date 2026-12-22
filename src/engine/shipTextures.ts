@@ -1,78 +1,67 @@
 import * as THREE from 'three';
-import shipCeramicUrl from '../assets/images/ship_ceramic_armor_1797894272084.jpg';
-import shipEngineUrl from '../assets/images/ship_engine_metal_1797894272643.jpg';
-import shipTitaniumUrl from '../assets/images/ship_titanium_hull_1797894270885.jpg';
+import { hashIntegers, SeededRng } from './hash';
 
-export interface DerivedPbrMaps {
-  albedo: THREE.Texture;
-  normal: THREE.CanvasTexture;
+export interface ShipMaterialMaps {
+  albedo: THREE.CanvasTexture;
   roughness: THREE.CanvasTexture;
+  metalness: THREE.CanvasTexture;
+  normal: THREE.CanvasTexture;
+  emissive?: THREE.CanvasTexture;
+}
+
+export interface ShipPbrSuite {
+  compositeHull: ShipMaterialMaps;
+  thermalArmor: ShipMaterialMaps;
+  machinedMetal: ShipMaterialMaps;
+  dispose: () => void;
 }
 
 /**
- * Derives crisp tangent-space normal and calibrated roughness maps from a loaded
- * high-resolution PBR albedo image using an offscreen 512x512 canvas.
+ * Generates a tileable tangent-space normal map from a clean geometric height canvas.
+ * Using exact vector-drawn panel slopes eliminates photographic noise & JPG compression halos.
  */
-function deriveNormalAndRoughness(
-  img: HTMLImageElement,
-  normalStrength: number,
-  roughMin: number,
-  roughMax: number,
+function buildNormalFromHeight(
+  heightCanvas: HTMLCanvasElement,
+  strength: number,
   maxAnisotropy: number,
-): { normal: THREE.CanvasTexture; roughness: THREE.CanvasTexture } {
-  const size = 512;
-  const srcCanvas = document.createElement('canvas');
-  srcCanvas.width = size;
-  srcCanvas.height = size;
-  const sctx = srcCanvas.getContext('2d')!;
-  sctx.drawImage(img, 0, 0, size, size);
-  const srcData = sctx.getImageData(0, 0, size, size).data;
-
-  // Luminance height field [0..1]
-  const lum = new Float32Array(size * size);
+): THREE.CanvasTexture {
+  const size = heightCanvas.width;
+  const ctx = heightCanvas.getContext('2d')!;
+  const src = ctx.getImageData(0, 0, size, size).data;
+  const height = new Float32Array(size * size);
   for (let i = 0; i < size * size; i++) {
-    const k = i * 4;
-    lum[i] = (srcData[k] * 0.299 + srcData[k + 1] * 0.587 + srcData[k + 2] * 0.114) / 255;
+    height[i] = src[i * 4] / 255;
   }
 
-  const normCanvas = document.createElement('canvas');
-  normCanvas.width = size;
-  normCanvas.height = size;
-  const nctx = normCanvas.getContext('2d')!;
-  const normImg = nctx.createImageData(size, size);
-  const nData = normImg.data;
+  const outCanvas = document.createElement('canvas');
+  outCanvas.width = size;
+  outCanvas.height = size;
+  const octx = outCanvas.getContext('2d')!;
+  const outImg = octx.createImageData(size, size);
+  const dst = outImg.data;
 
-  const roughCanvas = document.createElement('canvas');
-  roughCanvas.width = size;
-  roughCanvas.height = size;
-  const rctx = roughCanvas.getContext('2d')!;
-  const roughImg = rctx.createImageData(size, size);
-  const rData = roughImg.data;
-
-  const sampleLum = (x: number, y: number): number => {
+  const sample = (x: number, y: number): number => {
     const wx = ((x % size) + size) % size;
     const wy = ((y % size) + size) % size;
-    return lum[wy * size + wx];
+    return height[wy * size + wx];
   };
 
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
-      // 3x3 Sobel filter for crisp recessed panel seams, rivets & hex bevels
-      const tl = sampleLum(x - 1, y - 1);
-      const t = sampleLum(x, y - 1);
-      const tr = sampleLum(x + 1, y - 1);
-      const l = sampleLum(x - 1, y);
-      const c = sampleLum(x, y);
-      const r = sampleLum(x + 1, y);
-      const bl = sampleLum(x - 1, y + 1);
-      const b = sampleLum(x, y + 1);
-      const br = sampleLum(x + 1, y + 1);
+      const tl = sample(x - 1, y - 1);
+      const t = sample(x, y - 1);
+      const tr = sample(x + 1, y - 1);
+      const l = sample(x - 1, y);
+      const r = sample(x + 1, y);
+      const bl = sample(x - 1, y + 1);
+      const b = sample(x, y + 1);
+      const br = sample(x + 1, y + 1);
 
       const dX = (tr + 2 * r + br) - (tl + 2 * l + bl);
       const dY = (bl + 2 * b + br) - (tl + 2 * t + tr);
 
-      let nx = -dX * normalStrength;
-      let ny = -dY * normalStrength;
+      let nx = -dX * strength;
+      let ny = -dY * strength;
       let nz = 1.0;
       const invLen = 1 / Math.hypot(nx, ny, nz);
       nx *= invLen;
@@ -80,187 +69,509 @@ function deriveNormalAndRoughness(
       nz *= invLen;
 
       const idx = (y * size + x) * 4;
-      nData[idx] = Math.round((nx * 0.5 + 0.5) * 255);
-      nData[idx + 1] = Math.round((ny * 0.5 + 0.5) * 255);
-      nData[idx + 2] = Math.round((nz * 0.5 + 0.5) * 255);
-      nData[idx + 3] = 255;
-
-      // Darker seams/scorch marks are rougher; bright brushed metal panels are sleeker
-      const roughVal = roughMax - c * (roughMax - roughMin);
-      const rByte = Math.min(255, Math.max(0, Math.round(roughVal * 255)));
-      rData[idx] = rByte;
-      rData[idx + 1] = rByte;
-      rData[idx + 2] = rByte;
-      rData[idx + 3] = 255;
+      dst[idx] = Math.round((nx * 0.5 + 0.5) * 255);
+      dst[idx + 1] = Math.round((ny * 0.5 + 0.5) * 255);
+      dst[idx + 2] = Math.round((nz * 0.5 + 0.5) * 255);
+      dst[idx + 3] = 255;
     }
   }
 
-  nctx.putImageData(normImg, 0, 0);
-  rctx.putImageData(roughImg, 0, 0);
-
-  const configureDataTex = (canvas: HTMLCanvasElement): THREE.CanvasTexture => {
-    const tex = new THREE.CanvasTexture(canvas);
-    tex.colorSpace = THREE.NoColorSpace;
-    tex.wrapS = THREE.RepeatWrapping;
-    tex.wrapT = THREE.RepeatWrapping;
-    tex.generateMipmaps = true;
-    tex.minFilter = THREE.LinearMipmapLinearFilter;
-    tex.magFilter = THREE.LinearFilter;
-    tex.anisotropy = Math.min(8, maxAnisotropy);
-    tex.needsUpdate = true;
-    return tex;
-  };
-
-  return {
-    normal: configureDataTex(normCanvas),
-    roughness: configureDataTex(roughCanvas),
-  };
+  octx.putImageData(outImg, 0, 0);
+  return configureTex(outCanvas, false, maxAnisotropy);
 }
 
-function loadPbrMaterialMaps(
-  url: string,
-  normalStrength: number,
-  roughMin: number,
-  roughMax: number,
-  repeatX: number,
-  repeatY: number,
+function makeCanvas(size: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  return [c, c.getContext('2d')!];
+}
+
+function gray(v: number): string {
+  const b = Math.min(255, Math.max(0, Math.round(v * 255)));
+  return `rgb(${b},${b},${b})`;
+}
+
+function configureTex(
+  canvas: HTMLCanvasElement,
+  isColor: boolean,
   maxAnisotropy: number,
-  onReady: (maps: DerivedPbrMaps) => void,
-): () => void {
-  let cancelled = false;
-  const img = new Image();
-  img.crossOrigin = 'anonymous';
-  img.onload = () => {
-    if (cancelled) return;
-    const albedo = new THREE.Texture(img);
-    albedo.colorSpace = THREE.SRGBColorSpace;
-    albedo.wrapS = THREE.RepeatWrapping;
-    albedo.wrapT = THREE.RepeatWrapping;
-    albedo.repeat.set(repeatX, repeatY);
-    albedo.generateMipmaps = true;
-    albedo.minFilter = THREE.LinearMipmapLinearFilter;
-    albedo.magFilter = THREE.LinearFilter;
-    albedo.anisotropy = Math.min(8, maxAnisotropy);
-    albedo.needsUpdate = true;
-
-    const { normal, roughness } = deriveNormalAndRoughness(
-      img,
-      normalStrength,
-      roughMin,
-      roughMax,
-      maxAnisotropy,
-    );
-    normal.repeat.set(repeatX, repeatY);
-    roughness.repeat.set(repeatX, repeatY);
-
-    onReady({ albedo, normal, roughness });
-  };
-  img.src = url;
-
-  return () => {
-    cancelled = true;
-  };
+  repeat = 1,
+): THREE.CanvasTexture {
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(repeat, repeat);
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.anisotropy = Math.min(8, maxAnisotropy);
+  tex.needsUpdate = true;
+  return tex;
 }
 
-export interface ShipGeneratedTextureBinding {
-  dispose: () => void;
+function drawRoundedRectPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number,
+): void {
+  const rr = Math.min(r, w * 0.5, h * 0.5);
+  ctx.beginPath();
+  ctx.moveTo(x + rr, y);
+  ctx.lineTo(x + w - rr, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + rr);
+  ctx.lineTo(x + w, y + h - rr);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - rr, y + h);
+  ctx.lineTo(x + rr, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - rr);
+  ctx.lineTo(x, y + rr);
+  ctx.quadraticCurveTo(x, y, x + rr, y);
+  ctx.closePath();
+}
+
+function drawFastenerRow(
+  actx: CanvasRenderingContext2D,
+  rctx: CanvasRenderingContext2D,
+  mctx: CanvasRenderingContext2D,
+  hctx: CanvasRenderingContext2D,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  count: number,
+  radius: number,
+): void {
+  for (let i = 0; i < count; i++) {
+    const t = count === 1 ? 0.5 : i / (count - 1);
+    const x = x0 + (x1 - x0) * t;
+    const y = y0 + (y1 - y0) * t;
+
+    // Tiny brushed titanium fastener head
+    actx.fillStyle = '#9aa6b4';
+    actx.beginPath();
+    actx.arc(x, y, radius, 0, Math.PI * 2);
+    actx.fill();
+
+    rctx.fillStyle = gray(0.28);
+    rctx.beginPath();
+    rctx.arc(x, y, radius + 0.5, 0, Math.PI * 2);
+    rctx.fill();
+
+    mctx.fillStyle = gray(0.88);
+    mctx.beginPath();
+    mctx.arc(x, y, radius + 0.5, 0, Math.PI * 2);
+    mctx.fill();
+
+    // Subtle dimple rim + raised bolt center for crisp specular glint
+    hctx.fillStyle = gray(0.26);
+    hctx.beginPath();
+    hctx.arc(x, y, radius + 1.1, 0, Math.PI * 2);
+    hctx.fill();
+    hctx.fillStyle = gray(0.76);
+    hctx.beginPath();
+    hctx.arc(x, y, Math.max(1, radius * 0.7), 0, Math.PI * 2);
+    hctx.fill();
+  }
 }
 
 /**
- * Asynchronously upgrades the spacecraft PBR materials with generated brushed titanium,
- * hexagonal carbon-ceramic thermal armor, and weathered gunmetal engine maps.
- * Procedural maps stay active until images finish decoding (~15-30 ms) and serve as automatic fallback.
+ * 1. CLEAN COMPOSITE AEROSPACE HULL (1024px albedo/roughness/metalness/emissive, 512px normal)
+ * Large uninterrupted satin ceramic-composite plates, localized precision seams,
+ * service hatches, technical stencil stripes, fasteners, and micro emissive indicators.
+ * Zero baked shadows & zero uniform photographic noise.
  */
-export function bindGeneratedShipTextures(
-  targets: {
-    primaryMat: THREE.MeshPhysicalMaterial;
-    ceramicDarkMat: THREE.MeshStandardMaterial;
-    engineMetalMat: THREE.MeshPhysicalMaterial;
-  },
+function buildCompositeHullMaps(
+  seed: number,
+  wear: number,
   maxAnisotropy: number,
-): ShipGeneratedTextureBinding {
-  const createdTextures: THREE.Texture[] = [];
-  const cancels: Array<() => void> = [];
+  lightsEnabled: boolean,
+): ShipMaterialMaps {
+  const size = 1024;
+  const nSize = 512;
+  const rng = new SeededRng(hashIntegers(seed, 409));
 
-  cancels.push(
-    loadPbrMaterialMaps(
-      shipTitaniumUrl,
-      1.85,
-      0.22,
-      0.56,
-      1.0,
-      1.0,
-      maxAnisotropy,
-      (maps) => {
-        createdTextures.push(maps.albedo, maps.normal, maps.roughness);
-        targets.primaryMat.color.setHex(0xc8d2de);
-        targets.primaryMat.map = maps.albedo;
-        targets.primaryMat.normalMap = maps.normal;
-        targets.primaryMat.normalScale.set(0.82, 0.82);
-        targets.primaryMat.bumpMap = null;
-        targets.primaryMat.roughnessMap = maps.roughness;
-        targets.primaryMat.roughness = 0.84;
-        targets.primaryMat.metalness = 0.52;
-        targets.primaryMat.envMapIntensity = 0.88;
-        targets.primaryMat.needsUpdate = true;
-      },
-    ),
-  );
+  const [aCan, actx] = makeCanvas(size);
+  const [rCan, rctx] = makeCanvas(size);
+  const [mCan, mctx] = makeCanvas(size);
+  const [eCan, ectx] = makeCanvas(size);
+  const [hCan, hctx] = makeCanvas(nSize);
 
-  cancels.push(
-    loadPbrMaterialMaps(
-      shipCeramicUrl,
-      2.3,
-      0.48,
-      0.84,
-      1.5,
-      1.5,
-      maxAnisotropy,
-      (maps) => {
-        createdTextures.push(maps.albedo, maps.normal, maps.roughness);
-        targets.ceramicDarkMat.color.setHex(0xb8c3d0);
-        targets.ceramicDarkMat.map = maps.albedo;
-        targets.ceramicDarkMat.normalMap = maps.normal;
-        targets.ceramicDarkMat.normalScale.set(0.96, 0.96);
-        targets.ceramicDarkMat.bumpMap = null;
-        targets.ceramicDarkMat.roughnessMap = maps.roughness;
-        targets.ceramicDarkMat.roughness = 0.9;
-        targets.ceramicDarkMat.metalness = 0.26;
-        targets.ceramicDarkMat.envMapIntensity = 0.72;
-        targets.ceramicDarkMat.needsUpdate = true;
-      },
-    ),
-  );
+  const scaleN = nSize / size;
+  hctx.save();
+  hctx.scale(scaleN, scaleN);
 
-  cancels.push(
-    loadPbrMaterialMaps(
-      shipEngineUrl,
-      2.2,
-      0.22,
-      0.58,
-      1.0,
-      1.0,
-      maxAnisotropy,
-      (maps) => {
-        createdTextures.push(maps.albedo, maps.normal, maps.roughness);
-        targets.engineMetalMat.color.setHex(0xbcc6d4);
-        targets.engineMetalMat.map = maps.albedo;
-        targets.engineMetalMat.normalMap = maps.normal;
-        targets.engineMetalMat.normalScale.set(0.88, 0.88);
-        targets.engineMetalMat.roughnessMap = maps.roughness;
-        targets.engineMetalMat.roughness = 0.8;
-        targets.engineMetalMat.metalness = 0.68;
-        targets.engineMetalMat.envMapIntensity = 0.95;
-        targets.engineMetalMat.needsUpdate = true;
-      },
-    ),
-  );
+  // Balanced satin titanium-composite base (rich mid-light tone so highlights & bevels never clip white)
+  actx.fillStyle = '#aeb9c7';
+  actx.fillRect(0, 0, size, size);
+  rctx.fillStyle = gray(0.38); // sleek satin painted composite
+  rctx.fillRect(0, 0, size, size);
+  mctx.fillStyle = gray(0.28); // composite paint over metal frame
+  mctx.fillRect(0, 0, size, size);
+  ectx.fillStyle = '#000000';
+  ectx.fillRect(0, 0, size, size);
+  hctx.fillStyle = gray(0.5);
+  hctx.fillRect(0, 0, size, size);
+
+  // Large clean architectural armor plates (clear harmonized light/mid titanium separation)
+  const plates: Array<[number, number, number, number, string, number, number, number]> = [
+    [0, 0, 512, 340, '#b5c1cf', 0.35, 0.24, 0.51],
+    [512, 0, 512, 340, '#9eacbd', 0.41, 0.34, 0.49],
+    [0, 340, 316, 412, '#a7b4c4', 0.38, 0.28, 0.50],
+    [316, 340, 428, 412, '#bcc7d4', 0.32, 0.22, 0.52],
+    [744, 340, 280, 412, '#98a6b8', 0.44, 0.36, 0.48],
+    [0, 752, 620, 272, '#b0bccb', 0.36, 0.26, 0.51],
+    [620, 752, 404, 272, '#a2b0c1', 0.41, 0.32, 0.49],
+  ];
+
+  for (const [px, py, pw, ph, col, rVal, mVal, hVal] of plates) {
+    actx.fillStyle = col;
+    actx.fillRect(px, py, pw, ph);
+    rctx.fillStyle = gray(rVal);
+    rctx.fillRect(px, py, pw, ph);
+    mctx.fillStyle = gray(mVal);
+    mctx.fillRect(px, py, pw, ph);
+    hctx.fillStyle = gray(hVal);
+    hctx.fillRect(px, py, pw, ph);
+
+    // Crisp panel joint seam + subtle chamfer edge
+    actx.strokeStyle = 'rgba(32, 42, 56, 0.62)';
+    actx.lineWidth = 3.0;
+    actx.strokeRect(px + 1, py + 1, pw - 2, ph - 2);
+
+    rctx.strokeStyle = gray(0.62);
+    rctx.lineWidth = 4;
+    rctx.strokeRect(px + 1, py + 1, pw - 2, ph - 2);
+
+    mctx.strokeStyle = gray(0.45);
+    mctx.lineWidth = 3;
+    mctx.strokeRect(px + 1, py + 1, pw - 2, ph - 2);
+
+    // Beveled trench seam in height map (smooth edge slope via wide stroke + deep core)
+    hctx.strokeStyle = gray(0.32);
+    hctx.lineWidth = 7;
+    hctx.strokeRect(px + 1, py + 1, pw - 2, ph - 2);
+    hctx.strokeStyle = gray(0.14);
+    hctx.lineWidth = 2.8;
+    hctx.strokeRect(px + 1, py + 1, pw - 2, ph - 2);
+  }
+
+  // Exposed brushed titanium accent reinforcement strip (distinct material contrast!)
+  const tiStripY = 668;
+  const tiStripH = 54;
+  actx.fillStyle = '#a5b2c2';
+  actx.fillRect(24, tiStripY, 692, tiStripH);
+  rctx.fillStyle = gray(0.24);
+  rctx.fillRect(24, tiStripY, 692, tiStripH);
+  mctx.fillStyle = gray(0.84);
+  mctx.fillRect(24, tiStripY, 692, tiStripH);
+  hctx.fillStyle = gray(0.60);
+  hctx.fillRect(24, tiStripY, 692, tiStripH);
+  hctx.strokeStyle = gray(0.20);
+  hctx.lineWidth = 3;
+  hctx.strokeRect(24, tiStripY, 692, tiStripH);
+
+  // Subtle horizontal brushed machining streaks strictly on the titanium strip
+  for (let i = 0; i < 160; i++) {
+    const sy = tiStripY + rng.range(2, tiStripH - 2);
+    const sx = rng.range(24, 660);
+    const len = rng.range(30, 120);
+    actx.strokeStyle = `rgba(255,255,255,${rng.range(0.03, 0.09)})`;
+    actx.lineWidth = 1;
+    actx.beginPath();
+    actx.moveTo(sx, sy);
+    actx.lineTo(Math.min(716, sx + len), sy);
+    actx.stroke();
+  }
+
+  // Localized precision service hatches with rounded bevel borders & corner bolts
+  const hatches: Array<[number, number, number, number, boolean]> = [
+    [64, 72, 196, 124, false],
+    [618, 86, 210, 138, true],
+    [392, 418, 178, 152, false],
+    [796, 446, 154, 186, true],
+    [98, 822, 224, 130, false],
+  ];
+
+  for (const [hx, hy, hw, hh, isMetal] of hatches) {
+    drawRoundedRectPath(actx, hx, hy, hw, hh, 12);
+    actx.fillStyle = isMetal ? '#aebac8' : '#c0cbd8';
+    actx.fill();
+    actx.strokeStyle = 'rgba(42, 54, 68, 0.56)';
+    actx.lineWidth = 2.6;
+    actx.stroke();
+
+    drawRoundedRectPath(rctx, hx, hy, hw, hh, 12);
+    rctx.fillStyle = gray(isMetal ? 0.25 : 0.42);
+    rctx.fill();
+    rctx.strokeStyle = gray(0.68);
+    rctx.lineWidth = 4;
+    rctx.stroke();
+
+    drawRoundedRectPath(mctx, hx, hy, hw, hh, 12);
+    mctx.fillStyle = gray(isMetal ? 0.82 : 0.34);
+    mctx.fill();
+
+    drawRoundedRectPath(hctx, hx, hy, hw, hh, 12);
+    hctx.fillStyle = gray(isMetal ? 0.62 : 0.56);
+    hctx.fill();
+    hctx.strokeStyle = gray(0.16);
+    hctx.lineWidth = 4;
+    hctx.stroke();
+
+    // Recessed corner fasteners
+    drawFastenerRow(actx, rctx, mctx, hctx, hx + 18, hy + 16, hx + hw - 18, hy + 16, 3, 2.6);
+    drawFastenerRow(actx, rctx, mctx, hctx, hx + 18, hy + hh - 16, hx + hw - 18, hy + hh - 16, 3, 2.6);
+  }
+
+  // Localized precision cooling louver slots (adds realistic scale without noise)
+  const drawLouverBlock = (lx: number, ly: number, lw: number, count: number, pitch: number) => {
+    for (let i = 0; i < count; i++) {
+      const y = ly + i * pitch;
+      actx.fillStyle = '#434f5e';
+      actx.fillRect(lx, y, lw, 5);
+      rctx.fillStyle = gray(0.76);
+      rctx.fillRect(lx, y, lw, 5);
+      mctx.fillStyle = gray(0.55);
+      mctx.fillRect(lx, y, lw, 5);
+      hctx.fillStyle = gray(0.12);
+      hctx.fillRect(lx, y, lw, 5);
+      hctx.fillStyle = gray(0.66);
+      hctx.fillRect(lx, y + 5, lw, 2.5);
+    }
+  };
+  drawLouverBlock(318, 98, 124, 6, 13);
+  drawLouverBlock(678, 846, 146, 6, 13);
+
+  // Clean aerospace technical registration markings & subtle warm-amber guide line
+  actx.fillStyle = '#c98229';
+  actx.fillRect(62, 294, 152, 9);
+  actx.fillStyle = 'rgba(54, 66, 82, 0.55)';
+  actx.fillRect(62, 309, 96, 4);
+  actx.fillRect(166, 309, 28, 4);
+  // Subtle micro-chevron stencil on middle plate
+  actx.fillStyle = 'rgba(54, 66, 82, 0.42)';
+  actx.fillRect(618, 372, 64, 5);
+  actx.fillRect(618, 383, 38, 4);
+  actx.fillStyle = '#c98229';
+  actx.fillRect(664, 383, 18, 4);
+
+  // Localized sparse fastener rows along primary bulkhead edges
+  drawFastenerRow(actx, rctx, mctx, hctx, 36, 326, 476, 326, 8, 2.4);
+  drawFastenerRow(actx, rctx, mctx, hctx, 540, 326, 988, 326, 8, 2.4);
+  drawFastenerRow(actx, rctx, mctx, hctx, 36, 766, 584, 766, 9, 2.4);
+  drawFastenerRow(actx, rctx, mctx, hctx, 329, 362, 329, 730, 6, 2.2);
+
+  // Subtle localized emissive micro-indicators (panel status slits & technical marker lights)
+  if (lightsEnabled) {
+    // Cool cyan navigation/diagnostic slits
+    ectx.fillStyle = '#56ccf2';
+    ectx.fillRect(236, 295, 22, 5);
+    ectx.fillRect(266, 295, 10, 5);
+    ectx.fillRect(592, 412, 8, 16);
+    ectx.fillRect(884, 768, 24, 5);
+    // Warm amber service marker dots
+    ectx.fillStyle = '#ffab40';
+    ectx.fillRect(422, 594, 14, 5);
+    ectx.fillRect(114, 804, 12, 4);
+  }
+
+  // Extremely restrained edge wear scuffs scaled by config.wear (never messy uniform grime)
+  const scuffCount = Math.floor(8 + wear * 28);
+  for (let i = 0; i < scuffCount; i++) {
+    const sx = rng.range(16, size - 64);
+    const sy = rng.range(16, size - 16);
+    const len = rng.range(14, 48);
+    actx.strokeStyle = `rgba(60, 72, 88, ${0.06 + wear * 0.08})`;
+    actx.lineWidth = rng.range(0.8, 1.8);
+    actx.beginPath();
+    actx.moveTo(sx, sy);
+    actx.lineTo(sx + len, sy + rng.range(-2, 2));
+    actx.stroke();
+
+    rctx.strokeStyle = gray(0.58 + wear * 0.14);
+    rctx.lineWidth = rng.range(1.2, 2.4);
+    rctx.beginPath();
+    rctx.moveTo(sx, sy);
+    rctx.lineTo(sx + len, sy + rng.range(-2, 2));
+    rctx.stroke();
+  }
+
+  hctx.restore();
 
   return {
+    albedo: configureTex(aCan, true, maxAnisotropy),
+    roughness: configureTex(rCan, false, maxAnisotropy),
+    metalness: configureTex(mCan, false, maxAnisotropy),
+    normal: buildNormalFromHeight(hCan, 2.4, maxAnisotropy),
+    emissive: configureTex(eCan, true, maxAnisotropy),
+  };
+}
+
+/**
+ * 2. THERMAL CARBON-CERAMIC ARMOR (512px)
+ * Matte dark-slate structural tiles with beveled expansion joints and titanium corner bolts.
+ */
+function buildThermalArmorMaps(seed: number, maxAnisotropy: number): ShipMaterialMaps {
+  const size = 512;
+  const rng = new SeededRng(hashIntegers(seed, 521));
+
+  const [aCan, actx] = makeCanvas(size);
+  const [rCan, rctx] = makeCanvas(size);
+  const [mCan, mctx] = makeCanvas(size);
+  const [hCan, hctx] = makeCanvas(size);
+
+  actx.fillStyle = '#2d3644';
+  actx.fillRect(0, 0, size, size);
+  rctx.fillStyle = gray(0.68); // matte carbon-ceramic
+  rctx.fillRect(0, 0, size, size);
+  mctx.fillStyle = gray(0.22); // low metalness for ceramic tiles
+  mctx.fillRect(0, 0, size, size);
+  hctx.fillStyle = gray(0.52);
+  hctx.fillRect(0, 0, size, size);
+
+  const cols = 4;
+  const rows = 4;
+  const cellW = size / cols;
+  const cellH = size / rows;
+
+  for (let ry = 0; ry < rows; ry++) {
+    const offset = (ry % 2) * (cellW * 0.5);
+    for (let cx = -1; cx <= cols; cx++) {
+      const x = cx * cellW + offset;
+      const y = ry * cellH;
+      const shade = rng.int(-6, 6);
+      const r = 46 + shade;
+      const g = 55 + shade;
+      const b = 68 + shade;
+
+      drawRoundedRectPath(actx, x + 3, y + 3, cellW - 6, cellH - 6, 8);
+      actx.fillStyle = `rgb(${r},${g},${b})`;
+      actx.fill();
+      actx.strokeStyle = 'rgba(18, 23, 30, 0.72)';
+      actx.lineWidth = 2;
+      actx.stroke();
+
+      drawRoundedRectPath(rctx, x + 3, y + 3, cellW - 6, cellH - 6, 8);
+      rctx.fillStyle = gray(0.64 + rng.range(-0.05, 0.08));
+      rctx.fill();
+
+      drawRoundedRectPath(hctx, x + 3, y + 3, cellW - 6, cellH - 6, 8);
+      hctx.fillStyle = gray(0.56);
+      hctx.fill();
+      hctx.strokeStyle = gray(0.14);
+      hctx.lineWidth = 3.5;
+      hctx.stroke();
+
+      // Corner metallic tie-down bolts
+      if (x + 16 >= 0 && x + 16 < size) {
+        drawFastenerRow(actx, rctx, mctx, hctx, x + 14, y + 14, x + cellW - 14, y + 14, 2, 1.8);
+      }
+    }
+  }
+
+  return {
+    albedo: configureTex(aCan, true, maxAnisotropy, 1.4),
+    roughness: configureTex(rCan, false, maxAnisotropy, 1.4),
+    metalness: configureTex(mCan, false, maxAnisotropy, 1.4),
+    normal: buildNormalFromHeight(hCan, 2.2, maxAnisotropy),
+  };
+}
+
+/**
+ * 3. MACHINED RAW METAL (512px)
+ * Brushed gunmetal-titanium for propulsion nacelles, turbine stators, mounts, and barrels.
+ */
+function buildMachinedMetalMaps(seed: number, maxAnisotropy: number): ShipMaterialMaps {
+  const size = 512;
+  const rng = new SeededRng(hashIntegers(seed, 677));
+
+  const [aCan, actx] = makeCanvas(size);
+  const [rCan, rctx] = makeCanvas(size);
+  const [mCan, mctx] = makeCanvas(size);
+  const [hCan, hctx] = makeCanvas(size);
+
+  actx.fillStyle = '#6c7788';
+  actx.fillRect(0, 0, size, size);
+  rctx.fillStyle = gray(0.29); // crisp bare machined metal
+  rctx.fillRect(0, 0, size, size);
+  mctx.fillStyle = gray(0.88); // true conductor
+  mctx.fillRect(0, 0, size, size);
+  hctx.fillStyle = gray(0.5);
+  hctx.fillRect(0, 0, size, size);
+
+  // Fine directional lathe-brushed machining bands
+  for (let y = 0; y < size; y += 2) {
+    const v = rng.int(-9, 10);
+    actx.fillStyle = v >= 0 ? `rgba(255,255,255,${v * 0.0045})` : `rgba(12,18,28,${-v * 0.005})`;
+    actx.fillRect(0, y, size, 1.5);
+    rctx.fillStyle = gray(0.28 + v * 0.004);
+    rctx.fillRect(0, y, size, 1.5);
+  }
+
+  // Circumferential machined flange grooves + fastener bolt rings
+  for (const gy of [96, 256, 416]) {
+    actx.fillStyle = '#485261';
+    actx.fillRect(0, gy - 4, size, 8);
+    rctx.fillStyle = gray(0.56);
+    rctx.fillRect(0, gy - 4, size, 8);
+    hctx.fillStyle = gray(0.18);
+    hctx.fillRect(0, gy - 4, size, 8);
+    hctx.fillStyle = gray(0.72);
+    hctx.fillRect(0, gy + 4, size, 4);
+    hctx.fillRect(0, gy - 8, size, 4);
+    drawFastenerRow(actx, rctx, mctx, hctx, 24, gy + 16, size - 24, gy + 16, 8, 2.0);
+  }
+
+  // Subtle vertical seam lines separating turbine cowling segments
+  for (const gx of [128, 384]) {
+    actx.fillStyle = 'rgba(22, 28, 36, 0.45)';
+    actx.fillRect(gx - 1, 0, 2, size);
+    hctx.fillStyle = gray(0.24);
+    hctx.fillRect(gx - 2, 0, 4, size);
+  }
+
+  return {
+    albedo: configureTex(aCan, true, maxAnisotropy),
+    roughness: configureTex(rCan, false, maxAnisotropy),
+    metalness: configureTex(mCan, false, maxAnisotropy),
+    normal: buildNormalFromHeight(hCan, 2.1, maxAnisotropy),
+  };
+}
+
+/**
+ * Generates the full coherent PBR texture suite synchronously via Canvas2D.
+ * Zero async pop-in, zero noisy JPGs, zero Math.random().
+ */
+export function createShipPbrSuite(
+  seed: number,
+  wear: number,
+  maxAnisotropy: number,
+  lightsEnabled: boolean,
+): ShipPbrSuite {
+  const compositeHull = buildCompositeHullMaps(seed, wear, maxAnisotropy, lightsEnabled);
+  const thermalArmor = buildThermalArmorMaps(seed, maxAnisotropy);
+  const machinedMetal = buildMachinedMetalMaps(seed, maxAnisotropy);
+
+  const disposeSet = (set: ShipMaterialMaps) => {
+    set.albedo.dispose();
+    set.roughness.dispose();
+    set.metalness.dispose();
+    set.normal.dispose();
+    set.emissive?.dispose();
+  };
+
+  return {
+    compositeHull,
+    thermalArmor,
+    machinedMetal,
     dispose: () => {
-      for (const cancel of cancels) cancel();
-      for (const tex of createdTextures) tex.dispose();
-      createdTextures.length = 0;
+      disposeSet(compositeHull);
+      disposeSet(thermalArmor);
+      disposeSet(machinedMetal);
     },
   };
 }

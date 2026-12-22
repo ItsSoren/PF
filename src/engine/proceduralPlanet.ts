@@ -65,6 +65,7 @@ const _relCam = new THREE.Vector3();
 const _relShip = new THREE.Vector3();
 const _tmpDir = new THREE.Vector3();
 const _tmpNormal = new THREE.Vector3();
+const _cullSphere = new THREE.Sphere();
 
 function makeRadialRingGeometry(innerR: number, outerR: number, segments = 96): THREE.RingGeometry {
   const geo = new THREE.RingGeometry(innerR, outerR, segments, 1);
@@ -81,6 +82,158 @@ function makeRadialRingGeometry(innerR: number, outerR: number, segments = 96): 
   }
   geo.rotateX(-Math.PI / 2);
   return geo;
+}
+
+/**
+ * Deterministic 3D scalar noise for sculpting smooth organic asteroid silhouettes
+ * (zero flat-shaded crumpled triangles, zero Math.random).
+ */
+function astHash3(ix: number, iy: number, iz: number, seed: number): number {
+  let h = Math.imul(ix, 374761393) ^ Math.imul(iy, 668265263) ^ Math.imul(iz, 2147483647) ^ Math.imul(seed, 1274126177);
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
+}
+
+function astNoise3(x: number, y: number, z: number, seed: number): number {
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  const iz = Math.floor(z);
+  const fx = x - ix;
+  const fy = y - iy;
+  const fz = z - iz;
+  const ux = fx * fx * (3 - 2 * fx);
+  const uy = fy * fy * (3 - 2 * fy);
+  const uz = fz * fz * (3 - 2 * fz);
+  const c000 = astHash3(ix, iy, iz, seed);
+  const c100 = astHash3(ix + 1, iy, iz, seed);
+  const c010 = astHash3(ix, iy + 1, iz, seed);
+  const c110 = astHash3(ix + 1, iy + 1, iz, seed);
+  const c001 = astHash3(ix, iy, iz + 1, seed);
+  const c101 = astHash3(ix + 1, iy, iz + 1, seed);
+  const c011 = astHash3(ix, iy + 1, iz + 1, seed);
+  const c111 = astHash3(ix + 1, iy + 1, iz + 1, seed);
+  const x00 = c000 + (c100 - c000) * ux;
+  const x10 = c010 + (c110 - c010) * ux;
+  const x01 = c001 + (c101 - c001) * ux;
+  const x11 = c011 + (c111 - c011) * ux;
+  const y0 = x00 + (x10 - x00) * uy;
+  const y1 = x01 + (x11 - x01) * uy;
+  return (y0 + (y1 - y0) * uz) * 2 - 1;
+}
+
+/**
+ * Builds 3 distinct smooth-normal indexed asteroid archetypes:
+ * 0 = elongated fractured slab, 1 = cratered potato monolith, 2 = angular icy shard
+ */
+function createSculptedAsteroidGeo(variant: 0 | 1 | 2, seed: number, isMobile: boolean): THREE.BufferGeometry {
+  const segW = isMobile ? 14 : 18;
+  const segH = isMobile ? 10 : 14;
+  const geo = new THREE.SphereGeometry(1, segW, segH);
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  const s = seed + variant * 131 + 17;
+
+  // Deterministic cleavage planes and impact craters
+  const craters: Array<{ x: number; y: number; z: number; r: number; depth: number }> = [];
+  const crRng = new SeededRng(hashIntegers(s, 441));
+  for (let c = 0; c < 4; c++) {
+    const th = crRng.range(0, Math.PI * 2);
+    const cz = crRng.range(-0.85, 0.85);
+    const sr = Math.sqrt(1 - cz * cz);
+    craters.push({
+      x: Math.cos(th) * sr,
+      y: cz,
+      z: Math.sin(th) * sr,
+      r: crRng.range(0.32, 0.56),
+      depth: crRng.range(0.11, 0.22),
+    });
+  }
+
+  const planes: Array<{ nx: number; ny: number; nz: number; d: number }> = [];
+  const plCount = variant === 2 ? 3 : 2;
+  for (let p = 0; p < plCount; p++) {
+    const th = crRng.range(0, Math.PI * 2);
+    const nz = crRng.range(-0.8, 0.8);
+    const sr = Math.sqrt(1 - nz * nz);
+    planes.push({
+      nx: Math.cos(th) * sr,
+      ny: nz,
+      nz: Math.sin(th) * sr,
+      d: crRng.range(0.68, 0.88),
+    });
+  }
+
+  const sx = variant === 0 ? 1.42 : variant === 1 ? 1.12 : 1.24;
+  const sy = variant === 0 ? 0.68 : variant === 1 ? 0.88 : 0.72;
+  const sz = variant === 0 ? 0.94 : variant === 1 ? 0.98 : 0.66;
+
+  for (let i = 0; i < pos.count; i++) {
+    const vx = pos.getX(i);
+    const vy = pos.getY(i);
+    const vz = pos.getZ(i);
+
+    let r =
+      0.92 +
+      0.16 * astNoise3(vx * 1.45, vy * 1.45, vz * 1.45, s) +
+      0.08 * astNoise3(vx * 3.1, vy * 3.1, vz * 3.1, s + 37);
+
+    // Carve concave crater depressions
+    for (let c = 0; c < craters.length; c++) {
+      const cr = craters[c];
+      const dot = vx * cr.x + vy * cr.y + vz * cr.z;
+      const dist = Math.sqrt(Math.max(0, 2 - 2 * dot));
+      if (dist < cr.r) {
+        const t = dist / cr.r;
+        r -= cr.depth * (1 - t * t);
+      } else if (dist < cr.r * 1.22) {
+        const u = (dist - cr.r) / (cr.r * 0.22);
+        r += cr.depth * 0.16 * (1 - u) * (1 - u);
+      }
+    }
+
+    let px = vx * r;
+    let py = vy * r;
+    let pz = vz * r;
+
+    // Soft bevelled cleavage flattening (avoids inflated balloons without raw low-poly origami edges)
+    for (let p = 0; p < planes.length; p++) {
+      const pl = planes[p];
+      const proj = px * pl.nx + py * pl.ny + pz * pl.nz;
+      if (proj > pl.d) {
+        const excess = proj - pl.d;
+        const push = excess * 0.78;
+        px -= pl.nx * push;
+        py -= pl.ny * push;
+        pz -= pl.nz * push;
+      }
+    }
+
+    pos.setXYZ(i, px * sx, py * sy, pz * sz);
+  }
+
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Gap-aware radial ring coordinate matching the 2048px ring texture (B, A, sparse F; skips Cassini/Encke) */
+function sampleGapAwareRingT(rng: SeededRng): number {
+  const roll = rng.nextFloat();
+  if (roll < 0.56) {
+    // B-ring (densest band)
+    return rng.range(0.225, 0.545);
+  }
+  if (roll < 0.92) {
+    // A-ring skipping Encke (0.808) & Keeler (0.888)
+    let t = rng.range(0.675, 0.895);
+    if (Math.abs(t - 0.808) < 0.016) t = t < 0.808 ? 0.782 : 0.834;
+    if (Math.abs(t - 0.888) < 0.01) t = 0.872;
+    return t;
+  }
+  if (roll < 0.97) {
+    // Sparse C-ring dusty inner edge
+    return rng.range(0.08, 0.195);
+  }
+  // Thin braided F-ring strand
+  return rng.range(0.952, 0.974);
 }
 
 const ATMO_VERT = /* glsl */ `
@@ -111,17 +264,20 @@ void main() {
   #include <logdepthbuf_fragment>
   vec3 N = normalize(vWorldNormal);
   vec3 V = normalize(vViewDir);
-  // BackSide outer sphere: -dot(N, V) is 0 at outer silhouette and rises to uLimbEdge at planet horizon
+  vec3 L = normalize(uSunDir);
+  // BackSide outer sphere: -dot(N, V) rises smoothly from 0 at outer vacuum edge toward uLimbEdge at planet horizon
   float edge = clamp(-dot(N, V), 0.0, 1.0);
   float limb = smoothstep(0.0, uLimbEdge, edge);
-  float scatter = pow(limb, 3.1);
+  float rayleigh = pow(limb, 3.6);
+  // Exponential atmospheric scale-height softness + Mie forward sun glare on crescent limb
+  float mieGlare = pow(max(0.0, dot(-V, L)), 5.5) * 0.55;
 
-  float sunDot = dot(N, normalize(uSunDir));
-  float day = smoothstep(-0.30, 0.45, sunDot);
-  float twilight = exp(-pow((sunDot + 0.05) * 4.2, 2.0));
+  float sunDot = dot(N, L);
+  float day = smoothstep(-0.28, 0.44, sunDot);
+  float twilight = exp(-pow((sunDot + 0.04) * 4.4, 2.0));
 
-  vec3 col = mix(uColor, uSunsetColor, twilight * 0.45);
-  float alpha = scatter * (0.06 + 0.94 * day) * uIntensity;
+  vec3 col = mix(uColor, uSunsetColor, clamp(twilight * 0.52 + mieGlare * 0.35, 0.0, 1.0));
+  float alpha = rayleigh * (0.04 + 0.96 * day + mieGlare * 0.32) * uIntensity;
   gl_FragColor = vec4(col * alpha, alpha);
 }
 `;
@@ -178,6 +334,7 @@ uniform sampler2D uRingMap;
 uniform vec3 uSunDir;
 uniform float uPlanetRadius;
 uniform float uOpacity;
+uniform float uTime;
 varying vec2 vUv;
 varying vec3 vPlanetRelPos;
 varying vec3 vViewDir;
@@ -187,22 +344,130 @@ void main() {
   if (tex.a < 0.01) discard;
 
   vec3 sunDir = normalize(uSunDir);
+  vec3 viewDir = normalize(vViewDir);
+  float camDist = length(vPlanetRelPos);
+  float closeMix = 1.0 - smoothstep(uPlanetRadius * 1.4, uPlanetRadius * 5.8, camDist);
+
+  // Distance-attenuated procedural micro-ringlets & Keplerian azimuthal dust arcs (zero far moiré!)
+  float ang = atan(vPlanetRelPos.z, vPlanetRelPos.x);
+  float microRing = 0.86 + 0.14 * sin(vUv.x * 1650.0 + sin(ang * 4.0) * 0.6);
+  float fineRing = 0.90 + 0.10 * cos(vUv.x * 3800.0 - ang * 2.0 + uTime * 0.08);
+  float keplerArc = 0.91 + 0.09 * sin(ang * 19.0 + vUv.x * 240.0 + uTime * 0.25);
+  float microMod = mix(1.0, microRing * fineRing * keplerArc, 0.35 + 0.65 * closeMix);
+
+  // Analytic conical umbra + atmospheric penumbra cast by the planet onto its rings
   float proj = dot(vPlanetRelPos, sunDir);
   float distSq = dot(vPlanetRelPos, vPlanetRelPos);
   float perpDist = sqrt(max(0.0, distSq - proj * proj));
-
-  // Crisp conical umbra + soft atmospheric penumbra cast by the planet onto its rings
   float penumbra = uPlanetRadius * 0.045;
   float shadow = proj < 0.0
     ? smoothstep(uPlanetRadius - penumbra, uPlanetRadius + penumbra, perpDist)
     : 1.0;
 
-  // Subtle icy Mie forward-scatter sparkle when backlit by the star
-  float backLight = pow(max(0.0, dot(-normalize(vViewDir), sunDir)), 4.0) * 0.42;
-  float lit = mix(0.06, 1.08 + backLight, shadow);
+  // Mie forward-scatter warmth when looking toward the star through dusty ice rings
+  float viewSun = max(0.0, dot(-viewDir, sunDir));
+  float forwardMie = pow(viewSun, 5.0) * 0.42 + pow(viewSun, 16.0) * 0.32;
+  vec3 sunTint = mix(vec3(1.0), vec3(1.08, 0.96, 0.82), forwardMie * 0.55);
+  // Subtle warm planetshine reflected onto the inner edge of the shadowed ring face
+  float innerBounce = smoothstep(uPlanetRadius * 2.4, uPlanetRadius * 1.15, sqrt(distSq));
+  vec3 shadowTint = vec3(0.065, 0.085, 0.13) + vec3(0.075, 0.095, 0.14) * innerBounce * 0.85;
 
-  vec3 col = tex.rgb * lit;
-  gl_FragColor = vec4(col, tex.a * uOpacity);
+  // Smooth fade when flying almost exactly edge-on through the ring plane to avoid thin-line shimmer
+  float planeFade = smoothstep(0.0, 0.028, abs(viewDir.y) + 0.008);
+
+  vec3 col = mix(tex.rgb * shadowTint, tex.rgb * sunTint * (1.02 + forwardMie), shadow) * microMod;
+  float alpha = clamp(tex.a * uOpacity * mix(0.88, 1.12, microMod) * planeFade, 0.0, 0.94);
+  if (alpha < 0.008) discard;
+  gl_FragColor = vec4(col, alpha);
+}
+`;
+
+const RING_DUST_VERT = /* glsl */ `
+#include <common>
+#include <logdepthbuf_pars_vertex>
+attribute float aSize;
+uniform float uPixelRatio;
+uniform float uFade;
+varying vec3 vColor;
+varying float vFade;
+void main() {
+  vColor = color;
+  vFade = uFade;
+  vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+  gl_PointSize = clamp(aSize * uPixelRatio * (180000.0 / max(-mvPos.z, 12000.0)), 1.0, 4.2);
+  gl_Position = projectionMatrix * mvPos;
+  #include <logdepthbuf_vertex>
+}
+`;
+
+const RING_DUST_FRAG = /* glsl */ `
+#include <common>
+#include <logdepthbuf_pars_fragment>
+varying vec3 vColor;
+varying float vFade;
+void main() {
+  #include <logdepthbuf_fragment>
+  vec2 uv = gl_PointCoord - vec2(0.5);
+  float r2 = dot(uv, uv) * 4.0;
+  if (r2 > 1.0) discard;
+  float alpha = pow(1.0 - r2, 2.2) * vFade;
+  gl_FragColor = vec4(vColor * alpha, alpha);
+}
+`;
+
+// Dynamic shimmering polar aurora borealis/australis curtains on magnetized ocean & icy worlds
+const AURORA_VERT = /* glsl */ `
+#include <common>
+#include <logdepthbuf_pars_vertex>
+varying vec3 vDir;
+varying vec3 vWorldNormal;
+void main() {
+  vDir = normalize(position);
+  vWorldNormal = normalize(mat3(modelMatrix) * normal);
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  #include <logdepthbuf_vertex>
+}
+`;
+
+const AURORA_FRAG = /* glsl */ `
+#include <common>
+#include <logdepthbuf_pars_fragment>
+uniform vec3 uSunDir;
+uniform float uTime;
+uniform float uSeed;
+uniform float uOpacity;
+varying vec3 vDir;
+varying vec3 vWorldNormal;
+void main() {
+  #include <logdepthbuf_fragment>
+  float lat = abs(vDir.y);
+  // Restrict to auroral oval (64° .. 84°)
+  float oval = smoothstep(0.76, 0.87, lat) * smoothstep(0.985, 0.90, lat);
+  if (oval < 0.01) discard;
+
+  // Visible strictly on the night & deep twilight hemisphere
+  float sunDot = dot(normalize(vWorldNormal), normalize(uSunDir));
+  float nightMask = smoothstep(0.10, -0.26, sunDot);
+  if (nightMask < 0.01) discard;
+
+  float lon = atan(vDir.z, vDir.x);
+  float waveA = sin(lon * 5.0 + uTime * 0.42 + uSeed);
+  float waveB = sin(lon * 11.0 - uTime * 0.68 + lat * 26.0);
+  float waveC = sin(lon * 19.0 + uTime * 1.05 - lat * 18.0 + uSeed * 0.5);
+  // Crisp vertical ionized magnetic curtain rays rippling around the auroral oval
+  float rays = 0.62 + 0.38 * sin(lon * 48.0 + uTime * 1.85 + waveA * 2.2);
+  float ribbon = smoothstep(0.14, 0.90, (waveA * 0.44 + waveB * 0.34 + waveC * 0.24) * 0.5 + 0.5) * rays;
+
+  // Classic oxygen-green base transitioning to ionized nitrogen cyan/violet upper fringe
+  float heightBand = smoothstep(0.78, 0.96, lat);
+  vec3 green = vec3(0.14, 0.98, 0.62);
+  vec3 cyan = vec3(0.22, 0.80, 1.0);
+  vec3 violet = vec3(0.66, 0.30, 1.0);
+  vec3 col = mix(green, mix(cyan, violet, smoothstep(0.32, 0.95, waveB * 0.5 + 0.5)), heightBand * 0.80);
+
+  float alpha = oval * nightMask * ribbon * uOpacity * 1.12;
+  if (alpha < 0.008) discard;
+  gl_FragColor = vec4(col * 1.48 * alpha, alpha);
 }
 `;
 
@@ -258,16 +523,20 @@ void main() {
   // Cluster belts near temperate latitudes, avoiding poles
   float latMask = smoothstep(0.76, 0.35, abs(vDir.y));
   float macro = vnoise(s * 6.5);
-  float cityHub = smoothstep(0.66, 0.86, macro);
+  float cityHub = smoothstep(0.64, 0.85, macro);
   float cluster = vnoise(s * 34.0) * vnoise(s * 78.0);
   float lights = smoothstep(0.24, 0.56, cluster) * cityHub * latMask;
 
+  // Delicate glowing transit filaments linking neighboring orbital city hubs
+  float webNoise = 1.0 - abs(vnoise(s * 26.0) * 2.0 - 1.0);
+  float corridors = pow(webNoise, 10.0) * smoothstep(0.54, 0.74, macro) * latMask * 0.38;
+
   float spark = smoothstep(0.62, 0.9, vnoise(s * 140.0));
-  float intensity = (lights * 0.85 + lights * spark * 1.4) * nightMask * uOpacity;
+  float intensity = (lights * 0.88 + lights * spark * 1.45 + corridors) * nightMask * uOpacity;
   if (intensity < 0.01) discard;
 
-  vec3 warmGold = mix(vec3(1.0, 0.68, 0.32), vec3(1.0, 0.88, 0.65), spark);
-  gl_FragColor = vec4(warmGold * intensity * 1.45, intensity);
+  vec3 warmGold = mix(vec3(1.0, 0.66, 0.30), vec3(1.0, 0.88, 0.64), spark);
+  gl_FragColor = vec4(warmGold * intensity * 1.48, intensity);
 }
 `;
 
@@ -276,6 +545,8 @@ export class ProceduralPlanet {
   public readonly params: PlanetParams;
   public readonly coords: HierarchicalCoords;
   public readonly group: THREE.Group;
+  public readonly atmosphereThickness: number;
+  public readonly hasAtmosphere: boolean;
 
   private readonly isMobile: boolean;
   private readonly maxLevel: number;
@@ -306,9 +577,13 @@ export class ProceduralPlanet {
   private atmoBaseInnerIntensity = 0;
   private nightLightsMesh: THREE.Mesh | null = null;
   private nightLightsMat: THREE.ShaderMaterial | null = null;
+  private auroraMesh: THREE.Mesh | null = null;
+  private auroraMat: THREE.ShaderMaterial | null = null;
   private ringMesh: THREE.Mesh | null = null;
   private ringMat: THREE.ShaderMaterial | null = null;
-  private ringAsteroids: THREE.InstancedMesh | null = null;
+  private ringAsteroidMeshes: THREE.InstancedMesh[] = [];
+  private ringDustPoints: THREE.Points | null = null;
+  private ringDustMat: THREE.ShaderMaterial | null = null;
 
   // Tier 3: Permanent distant luminous point sprite (never disappears!)
   private pointSprite: THREE.Sprite;
@@ -320,7 +595,26 @@ export class ProceduralPlanet {
   private activePatches = 0;
   private maxActiveLod = 0;
   private lastLodEvalTime = 0;
+  private updateTick = 0;
+  private lastAltValid = false;
+  private lastAltOx = 0;
+  private lastAltOy = 0;
+  private lastAltOz = 0;
+  private lastAltLx = 0;
+  private lastAltLy = 0;
+  private lastAltLz = 0;
+  private lastAltPx = 0;
+  private lastAltPy = 0;
+  private lastAltPz = 0;
   private disposed = false;
+  private altInfo: PlanetAltitudeInfo = {
+    distanceToCenter: 0,
+    altitudeAboveSurface: 0,
+    surfaceNormal: new THREE.Vector3(0, 1, 0),
+    inAtmosphere: false,
+    activePatches: 0,
+    maxActiveLod: 0,
+  };
 
   private geometriesToDispose: THREE.BufferGeometry[] = [];
   private materialsToDispose: THREE.Material[] = [];
@@ -333,14 +627,20 @@ export class ProceduralPlanet {
     sharedTextures: PlanetTextureSet,
     workerPool: PlanetWorkerPool,
     sunColorHex = 0xfff3dd,
+    rockAlbedoTex?: THREE.Texture,
+    rockBumpTex?: THREE.Texture,
   ) {
     this.params = params;
     this.coords = coords;
     this.isMobile = isMobile;
     this.workerPool = workerPool;
-    this.maxLevel = params.isMoon ? (isMobile ? 7 : 8) : (isMobile ? 9 : 10);
-    this.patchResolution = isMobile ? 18 : 24;
-    this.maxActiveLeaves = isMobile ? 88 : 190;
+    const idealLeafChord = isMobile ? 1050 : 620;
+    const targetLevels = Math.ceil(
+      Math.log2(Math.max(1, (Math.PI * 0.5 * params.radius) / idealLeafChord)),
+    );
+    this.maxLevel = Math.min(isMobile ? 11 : 13, Math.max(params.isMoon ? 8 : 9, targetLevels));
+    this.patchResolution = isMobile ? 16 : 22;
+    this.maxActiveLeaves = isMobile ? 56 : 160;
 
     this.group = new THREE.Group();
     this.group.name = `Body_${params.id}`;
@@ -389,18 +689,46 @@ export class ProceduralPlanet {
       this.group.add(this.nightLightsMesh);
     }
 
-    // 4. Infinite-resolution GPU 3D procedural cloud layer (razor-sharp at any altitude, ZERO texture blur!)
+    // 3b. Dynamic polar aurorae on magnetized habitable ocean & icy worlds
+    if ((params.biome === 'temperate-ocean' || params.biome === 'icy-world') && !params.isMoon) {
+      const aurGeo = new THREE.SphereGeometry(
+        params.radius * 1.018,
+        isMobile ? 26 : 48,
+        isMobile ? 16 : 30,
+      );
+      this.geometriesToDispose.push(aurGeo);
+      this.auroraMat = new THREE.ShaderMaterial({
+        vertexShader: AURORA_VERT,
+        fragmentShader: AURORA_FRAG,
+        uniforms: {
+          uSunDir: { value: new THREE.Vector3(0.68, 0.24, -0.69).normalize() },
+          uTime: { value: 0 },
+          uSeed: { value: (params.seed % 313) * 0.17 },
+          uOpacity: { value: 0.72 },
+        },
+        transparent: true,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false,
+      });
+      this.materialsToDispose.push(this.auroraMat);
+      this.auroraMesh = new THREE.Mesh(aurGeo, this.auroraMat);
+      this.auroraMesh.renderOrder = 3;
+      this.group.add(this.auroraMesh);
+    }
+
+    // 4. Infinite-resolution GPU 3D procedural cloud deck (realistic tropospheric altitude 14..45 km)
     if (params.cloudOpacity > 0.02) {
-      const clearance = Math.max(params.radius * 0.024, 2300);
-      this.cloudAltitude = params.heightScale * 1.18 + clearance;
+      const clearance = Math.min(44_000, Math.max(12_000, params.radius * 0.0052));
+      this.cloudAltitude = params.heightScale * 1.2 + clearance;
       const cloudRadius = params.radius + this.cloudAltitude;
       const cloudGeo = new THREE.SphereGeometry(
         cloudRadius,
-        isMobile ? 52 : 68,
-        isMobile ? 36 : 46,
+        isMobile ? 36 : 66,
+        isMobile ? 24 : 44,
       );
       this.geometriesToDispose.push(cloudGeo);
-      this.cloudMat = createCloudShaderMaterial(params, sunColorHex);
+      this.cloudMat = createCloudShaderMaterial(params, sunColorHex, isMobile);
       this.materialsToDispose.push(this.cloudMat);
       this.cloudMesh = new THREE.Mesh(cloudGeo, this.cloudMat);
       this.cloudMesh.renderOrder = 2;
@@ -409,10 +737,19 @@ export class ProceduralPlanet {
 
     // 5. Continuous Rayleigh Fresnel atmospheric scattering tailored realistically per biome
     const hasAtmo = params.biome !== 'rocky-arid' || !params.isMoon;
+    this.hasAtmosphere = hasAtmo;
+    const isThinAtmo = params.biome === 'rocky-arid';
+    const isGasGiant = params.biome === 'gas-giant';
+    this.atmosphereThickness = !hasAtmo
+      ? 0
+      : isGasGiant
+        ? params.radius * 0.09
+        : isThinAtmo
+          ? Math.max(36_000, params.radius * 0.028)
+          : Math.max(95_000, params.radius * 0.055);
+
     if (hasAtmo) {
-      const isThinAtmo = params.biome === 'rocky-arid';
-      const isGasGiant = params.biome === 'gas-giant';
-      const outerScale = isThinAtmo ? 1.045 : isGasGiant ? 1.056 : 1.092;
+      const outerScale = 1 + this.atmosphereThickness / Math.max(1, params.radius);
       const limbEdge = Math.sqrt(Math.max(0.02, 1 - 1 / (outerScale * outerScale)));
       const atmoColor = new THREE.Color(params.atmosphereColor);
       const sunsetColor = new THREE.Color(
@@ -424,16 +761,16 @@ export class ProceduralPlanet {
               ? params.atmosphereColor
               : isThinAtmo
                 ? 0xc4b5a2
-                : 0xff9258,
+                : 0xff8d4d,
       );
 
-      this.atmoBaseOuterIntensity = isThinAtmo ? 0.18 : isGasGiant ? 0.36 : 0.72;
-      this.atmoBaseInnerIntensity = isThinAtmo ? 0.10 : isGasGiant ? 0.18 : 0.40;
+      this.atmoBaseOuterIntensity = isThinAtmo ? 0.22 : isGasGiant ? 0.40 : 0.78;
+      this.atmoBaseInnerIntensity = isThinAtmo ? 0.12 : isGasGiant ? 0.20 : 0.42;
 
       const outerGeo = new THREE.SphereGeometry(
         params.radius * outerScale,
-        isMobile ? 42 : 56,
-        isMobile ? 28 : 38,
+        isMobile ? 30 : 56,
+        isMobile ? 20 : 38,
       );
       this.geometriesToDispose.push(outerGeo);
 
@@ -458,9 +795,9 @@ export class ProceduralPlanet {
       this.group.add(this.atmoOuterMesh);
 
       const innerGeo = new THREE.SphereGeometry(
-        params.radius * 1.007,
-        isMobile ? 42 : 56,
-        isMobile ? 28 : 38,
+        params.radius * 1.0055,
+        isMobile ? 30 : 56,
+        isMobile ? 20 : 38,
       );
       this.geometriesToDispose.push(innerGeo);
 
@@ -498,6 +835,7 @@ export class ProceduralPlanet {
           uSunDir: { value: new THREE.Vector3(0.68, 0.24, -0.69).normalize() },
           uPlanetRadius: { value: params.radius },
           uOpacity: { value: 0.85 },
+          uTime: { value: 0 },
         },
         transparent: true,
         side: THREE.DoubleSide,
@@ -510,62 +848,117 @@ export class ProceduralPlanet {
       this.ringMesh.renderOrder = 3;
       this.group.add(this.ringMesh);
 
-      // Instanced icy/rocky ring boulders for tangible Star Citizen orbital scale near rings
-      const rockCount = isMobile ? 180 : 320;
-      const rockGeo = new THREE.DodecahedronGeometry(1, 1);
-      // Irregular sculpted boulder displacement
-      const rPos = rockGeo.attributes.position as THREE.BufferAttribute;
-      for (let k = 0; k < rPos.count; k++) {
-        const vx = rPos.getX(k);
-        const vy = rPos.getY(k);
-        const vz = rPos.getZ(k);
-        const jitter = 0.76 + 0.36 * Math.abs(Math.sin(vx * 5.3 + vy * 7.1 + vz * 3.7));
-        rPos.setXYZ(k, vx * jitter, vy * jitter * 0.84, vz * jitter);
-      }
-      rockGeo.computeVertexNormals();
-      this.geometriesToDispose.push(rockGeo);
-
+      // 3 distinct smooth-normal sculpted matte asteroid archetypes placed strictly inside active ring lanes
+      const totalRocks = isMobile ? 165 : 300;
+      const perVariant = Math.floor(totalRocks / 3);
       const rockMat = new THREE.MeshStandardMaterial({
         color: 0xffffff,
-        bumpMap: sharedTextures.rockDetailBump,
-        bumpScale: 0.14,
-        roughness: 0.76,
-        metalness: 0.16,
+        map: rockAlbedoTex ?? null,
+        bumpMap: rockBumpTex ?? sharedTextures.rockDetailBump,
+        bumpScale: 0.22,
+        roughness: 0.90,
+        metalness: 0.08,
+        envMapIntensity: 0.22,
       });
       this.materialsToDispose.push(rockMat);
 
-      const inst = new THREE.InstancedMesh(rockGeo, rockMat, rockCount);
       const rng = new SeededRng(hashIntegers(params.seed, 9123));
       const dummy = new THREE.Object3D();
       const tintColor = new THREE.Color();
-      const baseScale = Math.max(18, params.radius * 0.0022);
-      for (let i = 0; i < rockCount; i++) {
-        const ang = rng.range(0, Math.PI * 2);
-        const rad = rng.range(innerR * 1.04, outerR * 0.96);
-        const thick = rng.range(-params.radius * 0.018, params.radius * 0.018);
-        dummy.position.set(Math.cos(ang) * rad, thick, Math.sin(ang) * rad);
-        dummy.rotation.set(rng.range(0, 6.28), rng.range(0, 6.28), rng.range(0, 6.28));
-        const sc = baseScale * Math.pow(rng.range(0.32, 1.95), 1.45);
-        dummy.scale.set(sc * rng.range(0.8, 1.35), sc * rng.range(0.62, 1.12), sc * rng.range(0.8, 1.35));
-        dummy.updateMatrix();
-        inst.setMatrixAt(i, dummy.matrix);
+      const baseScale = Math.max(10, params.radius * 0.0014);
+      const ringSpan = outerR - innerR;
 
-        // Varied frost-ice vs carbonaceous mineral boulder albedos
-        const icy = rng.nextFloat() < 0.62;
-        if (icy) {
-          tintColor.setRGB(rng.range(0.68, 0.86), rng.range(0.74, 0.92), rng.range(0.82, 0.98));
-        } else {
-          tintColor.setRGB(rng.range(0.42, 0.58), rng.range(0.38, 0.52), rng.range(0.36, 0.48));
+      for (let v = 0; v < 3; v++) {
+        const rockGeo = createSculptedAsteroidGeo(v as 0 | 1 | 2, params.seed, isMobile);
+        this.geometriesToDispose.push(rockGeo);
+        const count = v === 2 ? totalRocks - perVariant * 2 : perVariant;
+        const inst = new THREE.InstancedMesh(rockGeo, rockMat, count);
+
+        for (let i = 0; i < count; i++) {
+          const ang = rng.range(0, Math.PI * 2);
+          const t = sampleGapAwareRingT(rng);
+          const rad = innerR + ringSpan * t;
+          // Thin physically plausible ring plane thickness
+          const thick = rng.range(-params.radius * 0.0045, params.radius * 0.0045);
+          dummy.position.set(Math.cos(ang) * rad, thick, Math.sin(ang) * rad);
+          dummy.rotation.set(rng.range(0, 6.28), rng.range(0, 6.28), rng.range(0, 6.28));
+
+          // Power-law asteroid size distribution (many small shards, rare monoliths)
+          const sizeRoll = Math.pow(rng.nextFloat(), 2.2);
+          const sc = baseScale * (0.28 + sizeRoll * 1.65);
+          dummy.scale.set(sc * rng.range(0.84, 1.24), sc * rng.range(0.72, 1.1), sc * rng.range(0.84, 1.24));
+          dummy.updateMatrix();
+          inst.setMatrixAt(i, dummy.matrix);
+
+          // Restrained natural rocky/frost albedo tints (never blown-out white!)
+          const icy = t > 0.66 ? rng.nextFloat() < 0.62 : rng.nextFloat() < 0.44;
+          if (icy) {
+            const g = rng.range(0.42, 0.64);
+            tintColor.setRGB(g * 0.94, g * 0.99, Math.min(0.72, g * 1.07));
+          } else {
+            const d = rng.range(0.24, 0.44);
+            tintColor.setRGB(d * 1.06, d * 0.96, d * 0.88);
+          }
+          inst.setColorAt(i, tintColor);
         }
-        inst.setColorAt(i, tintColor);
+
+        inst.instanceMatrix.needsUpdate = true;
+        if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+        inst.computeBoundingSphere();
+        inst.rotation.z = params.ringTiltRad;
+        inst.rotation.x = 0.14;
+        inst.visible = false;
+        this.ringAsteroidMeshes.push(inst);
+        this.group.add(inst);
       }
-      inst.instanceMatrix.needsUpdate = true;
-      if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
-      inst.rotation.z = params.ringTiltRad;
-      inst.rotation.x = 0.14;
-      inst.visible = false;
-      this.ringAsteroids = inst;
-      this.group.add(inst);
+
+      // Single-draw-call fine icy dust shimmer layer across ring lanes
+      const dustCount = isMobile ? 650 : 1200;
+      const dPos = new Float32Array(dustCount * 3);
+      const dCol = new Float32Array(dustCount * 3);
+      const dSize = new Float32Array(dustCount);
+      for (let i = 0; i < dustCount; i++) {
+        const ang = rng.range(0, Math.PI * 2);
+        const t = sampleGapAwareRingT(rng);
+        const rad = innerR + ringSpan * t;
+        const thick = rng.range(-params.radius * 0.006, params.radius * 0.006);
+        dPos[i * 3] = Math.cos(ang) * rad;
+        dPos[i * 3 + 1] = thick;
+        dPos[i * 3 + 2] = Math.sin(ang) * rad;
+
+        const warm = t < 0.56 ? 0.88 : 0.72;
+        const lum = rng.range(0.45, 0.82);
+        dCol[i * 3] = lum * (0.9 + warm * 0.12);
+        dCol[i * 3 + 1] = lum * 0.92;
+        dCol[i * 3 + 2] = lum * (t < 0.56 ? 0.82 : 1.02);
+        dSize[i] = rng.range(0.85, 2.25);
+      }
+      const dustGeo = new THREE.BufferGeometry();
+      dustGeo.setAttribute('position', new THREE.BufferAttribute(dPos, 3));
+      dustGeo.setAttribute('color', new THREE.BufferAttribute(dCol, 3));
+      dustGeo.setAttribute('aSize', new THREE.BufferAttribute(dSize, 1));
+      dustGeo.computeBoundingSphere();
+      this.geometriesToDispose.push(dustGeo);
+
+      this.ringDustMat = new THREE.ShaderMaterial({
+        vertexShader: RING_DUST_VERT,
+        fragmentShader: RING_DUST_FRAG,
+        uniforms: {
+          uPixelRatio: { value: Math.min(2, window.devicePixelRatio || 1) },
+          uFade: { value: 0.48 },
+        },
+        vertexColors: true,
+        transparent: true,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      });
+      this.materialsToDispose.push(this.ringDustMat);
+      this.ringDustPoints = new THREE.Points(dustGeo, this.ringDustMat);
+      this.ringDustPoints.rotation.z = params.ringTiltRad;
+      this.ringDustPoints.rotation.x = 0.14;
+      this.ringDustPoints.renderOrder = 3;
+      this.ringDustPoints.visible = false;
+      this.group.add(this.ringDustPoints);
     }
 
     // 7. Tier 3 Distant Luminous Point Sprite (guarantees the planet NEVER disappears)
@@ -759,14 +1152,17 @@ export class ProceduralPlanet {
     elapsed: number,
     allowQuadtreeLod: boolean,
     sunDir: THREE.Vector3,
+    frustum?: THREE.Frustum,
   ): number {
+    this.updateTick = (this.updateTick + 1) | 0;
     diffMeters(this.coords, origin, _diff);
     const realDist = Math.hypot(_diff.x, _diff.y, _diff.z);
 
     let renderDist = realDist;
+    let shellScale = 1;
     if (realDist > FAR_SHELL_RADIUS) {
-      const inv = FAR_SHELL_RADIUS / realDist;
-      this.group.position.set(_diff.x * inv, _diff.y * inv, _diff.z * inv);
+      shellScale = FAR_SHELL_RADIUS / realDist;
+      this.group.position.set(_diff.x * shellScale, _diff.y * shellScale, _diff.z * shellScale);
       renderDist = FAR_SHELL_RADIUS;
     } else {
       this.group.position.set(_diff.x, _diff.y, _diff.z);
@@ -781,6 +1177,55 @@ export class ProceduralPlanet {
     const usePointOnly = realDist > r * 145;
     const showPointGlow = realDist > r * 42;
     const showBodyGlobe = !usePointOnly;
+
+    // Early fast exit for distant point-only planets (zero extra uniform updates or LOD checks)
+    if (usePointOnly) {
+      if (this.lodInitialized) this.releaseLod();
+      this.group.scale.setScalar(1);
+      this.terrainGroup.visible = false;
+      this.simplifiedMesh.visible = false;
+      if (this.cloudMesh) this.cloudMesh.visible = false;
+      if (this.atmoOuterMesh) this.atmoOuterMesh.visible = false;
+      if (this.atmoInnerMesh) this.atmoInnerMesh.visible = false;
+      if (this.ringMesh) this.ringMesh.visible = false;
+      for (let i = 0; i < this.ringAsteroidMeshes.length; i++) {
+        this.ringAsteroidMeshes[i].visible = false;
+      }
+      if (this.ringDustPoints) this.ringDustPoints.visible = false;
+      if (this.nightLightsMesh) this.nightLightsMesh.visible = false;
+      if (this.auroraMesh) this.auroraMesh.visible = false;
+
+      this.pointSprite.visible = true;
+      const spriteSize = renderDist * (this.params.isMoon ? 0.0065 : 0.0115);
+      this.pointSprite.scale.setScalar(spriteSize);
+      this.pointMat.opacity = this.params.isMoon ? 0.72 : 0.92;
+      return realDist;
+    }
+
+    // Frustum culling for off-screen planets/moons beyond immediate near clearance
+    if (frustum && !useQuadtree && realDist > r * 2.5) {
+      const boundR = (this.params.hasRings ? r * this.params.ringOuterRatio : r * 1.15) * shellScale;
+      _cullSphere.center.copy(this.group.position);
+      _cullSphere.radius = boundR;
+      if (!frustum.intersectsSphere(_cullSphere)) {
+        this.simplifiedMesh.visible = false;
+        this.terrainGroup.visible = false;
+        if (this.cloudMesh) this.cloudMesh.visible = false;
+        if (this.atmoOuterMesh) this.atmoOuterMesh.visible = false;
+        if (this.atmoInnerMesh) this.atmoInnerMesh.visible = false;
+        if (this.ringMesh) this.ringMesh.visible = false;
+        for (let i = 0; i < this.ringAsteroidMeshes.length; i++) {
+          this.ringAsteroidMeshes[i].visible = false;
+        }
+        if (this.ringDustPoints) this.ringDustPoints.visible = false;
+        if (this.nightLightsMesh) this.nightLightsMesh.visible = false;
+        if (this.auroraMesh) this.auroraMesh.visible = false;
+        this.pointSprite.visible = false;
+        return realDist;
+      }
+    }
+
+    this.group.scale.setScalar(shellScale);
 
     if (useQuadtree) {
       this.ensureLodInitialized();
@@ -797,9 +1242,12 @@ export class ProceduralPlanet {
       this.simplifiedMesh.visible = showBodyGlobe;
     }
 
+    // Throttle non-critical distant uniform/animation churn (zero visual difference beyond 12 R)
+    const syncHeavy = realDist < r * 12 || (this.updateTick & 3) === 0;
+
     // Keep continuous planet center, sun lighting, and ocean shimmer synced across BOTH Tier 1 & Tier 2 shaders
     this.planetCenterUniform.value.copy(this.group.position);
-    if (this.simplifiedMesh.visible) {
+    if (this.simplifiedMesh.visible && syncHeavy) {
       (this.orbitalMat.uniforms.uSunDir.value as THREE.Vector3).copy(sunDir);
       this.orbitalMat.uniforms.uTime.value = elapsed;
     }
@@ -808,42 +1256,66 @@ export class ProceduralPlanet {
       this.terrainMat.uniforms.uTime.value = elapsed;
     }
 
-    // Tier 3 luminous point sprite (always legible across thousands of km)
+    // Tier 3 luminous point sprite (always legible across millions of km, compensating for shellScale)
     this.pointSprite.visible = showPointGlow;
     if (showPointGlow) {
       const pointT = THREE.MathUtils.clamp((realDist - r * 42) / (r * 90), 0, 1);
       const spriteSize = renderDist * (this.params.isMoon ? 0.0065 : 0.0115);
-      this.pointSprite.scale.setScalar(spriteSize);
+      this.pointSprite.scale.setScalar(spriteSize / shellScale);
       this.pointMat.opacity = (this.params.isMoon ? 0.72 : 0.92) * (0.35 + 0.65 * pointT);
     }
 
     // Subtle rotation for gas giants, shadowed rings, and night lights
-    if (this.params.biome === 'gas-giant' && showBodyGlobe) {
+    if (this.params.biome === 'gas-giant' && showBodyGlobe && syncHeavy) {
       this.simplifiedMesh.rotation.y = elapsed * 0.004;
     }
     if (this.ringMesh && this.ringMat) {
       this.ringMesh.visible = showBodyGlobe;
-      if (showBodyGlobe) {
+      if (showBodyGlobe && syncHeavy) {
         (this.ringMat.uniforms.uSunDir.value as THREE.Vector3).copy(sunDir);
+        this.ringMat.uniforms.uTime.value = elapsed;
       }
     }
-    if (this.ringAsteroids) {
-      this.ringAsteroids.visible = showBodyGlobe && realDist < r * 6.5;
-      if (this.ringAsteroids.visible) {
-        this.ringAsteroids.rotation.y = elapsed * 0.0022;
+    const showRocks = showBodyGlobe && realDist < r * 6.5;
+    if (this.ringAsteroidMeshes.length > 0) {
+      for (let i = 0; i < this.ringAsteroidMeshes.length; i++) {
+        const inst = this.ringAsteroidMeshes[i];
+        inst.visible = showRocks;
+        if (showRocks) {
+          inst.rotation.y = elapsed * (0.002 + i * 0.00025);
+        }
+      }
+    }
+    if (this.ringDustPoints && this.ringDustMat) {
+      const showDust = showBodyGlobe && realDist < r * 9.0;
+      this.ringDustPoints.visible = showDust;
+      if (showDust) {
+        this.ringDustPoints.rotation.y = elapsed * 0.0018;
+        this.ringDustMat.uniforms.uFade.value =
+          0.52 * THREE.MathUtils.clamp((r * 9.0 - realDist) / (r * 3.2), 0, 1);
       }
     }
     if (this.nightLightsMesh && this.nightLightsMat) {
       const nlVisible = showBodyGlobe && realDist > r * 1.18 && realDist < r * 90;
       this.nightLightsMesh.visible = nlVisible;
-      if (nlVisible) {
+      if (nlVisible && syncHeavy) {
         (this.nightLightsMat.uniforms.uSunDir.value as THREE.Vector3).copy(sunDir);
         const fade = THREE.MathUtils.clamp((realDist - r * 1.18) / (r * 0.45), 0, 1);
         this.nightLightsMat.uniforms.uOpacity.value = 0.85 * fade;
       }
     }
+    if (this.auroraMesh && this.auroraMat) {
+      const aurVisible = showBodyGlobe && realDist > r * 1.06 && realDist < r * 95;
+      this.auroraMesh.visible = aurVisible;
+      if (aurVisible && syncHeavy) {
+        (this.auroraMat.uniforms.uSunDir.value as THREE.Vector3).copy(sunDir);
+        this.auroraMat.uniforms.uTime.value = elapsed;
+        const fade = THREE.MathUtils.clamp((realDist - r * 1.06) / (r * 0.3), 0, 1);
+        this.auroraMat.uniforms.uOpacity.value = 0.72 * fade;
+      }
+    }
 
-    // Relative camera altitude for smooth cloud fade, gas dive dissolve, and atmosphere fade
+    // Relative camera altitude for smooth cloud fade, gas dive dissolve, and atmosphere handoff
     _relCam.set(
       cameraLocalPos.x - _diff.x,
       cameraLocalPos.y - _diff.y,
@@ -859,39 +1331,40 @@ export class ProceduralPlanet {
       this.simplifiedMesh.visible = showBodyGlobe && diveFade > 0.015;
     }
 
-    // Smooth GPU 3D cloud deck fade + real sun lighting (zero hard clipping edges)
+    // Smooth GPU 3D cloud deck fade (dissolves cleanly before camera enters deck during rapid descent)
     if (this.cloudMat && this.cloudMesh) {
-      const fadeOut = THREE.MathUtils.clamp(
-        (camAlt - this.cloudAltitude * 0.85) / (this.cloudAltitude * 0.65),
+      const fadeBand = Math.max(18000, this.cloudAltitude * 0.85);
+      const approachFade = THREE.MathUtils.clamp(
+        (camAlt - this.cloudAltitude * 1.15) / fadeBand,
         0,
         1,
       );
-      this.cloudMesh.visible = showBodyGlobe && fadeOut > 0.015;
+      this.cloudMesh.visible = showBodyGlobe && approachFade > 0.02;
       if (this.cloudMesh.visible) {
         this.cloudMesh.rotation.y = elapsed * 0.0045;
         (this.cloudMat.uniforms.uSunDir.value as THREE.Vector3).copy(sunDir);
         this.cloudMat.uniforms.uTime.value = elapsed;
-        this.cloudMat.uniforms.uOpacity.value = this.params.cloudOpacity * fadeOut;
+        this.cloudMat.uniforms.uOpacity.value = this.params.cloudOpacity * approachFade;
       }
     }
 
-    // Update continuous Rayleigh Fresnel atmospheric scattering uniforms
+    // Update continuous Rayleigh Fresnel atmospheric scattering (handoffs smoothly to sky dome inside atmosphere!)
     const distFade = showBodyGlobe
       ? THREE.MathUtils.clamp((r * 145 - realDist) / (r * 32), 0, 1)
       : 0;
-    const altFade = THREE.MathUtils.clamp((camAlt - this.params.heightScale * 0.35) / (r * 0.08), 0.18, 1.0);
+    const atmoH = Math.max(1, this.atmosphereThickness);
+    const outerAltFade = THREE.MathUtils.clamp((camAlt - atmoH * 0.45) / (atmoH * 0.65), 0, 1);
 
     if (this.atmoOuterMesh && this.atmoOuterMat) {
-      this.atmoOuterMesh.visible = showBodyGlobe && distFade > 0.01;
+      this.atmoOuterMesh.visible = showBodyGlobe && distFade > 0.01 && outerAltFade > 0.01;
       if (this.atmoOuterMesh.visible) {
         (this.atmoOuterMat.uniforms.uSunDir.value as THREE.Vector3).copy(sunDir);
-        this.atmoOuterMat.uniforms.uIntensity.value = this.atmoBaseOuterIntensity * distFade * altFade;
+        this.atmoOuterMat.uniforms.uIntensity.value = this.atmoBaseOuterIntensity * distFade * outerAltFade;
       }
     }
     if (this.atmoInnerMesh && this.atmoInnerMat) {
-      // Hide front-side inner shell once inside the upper atmosphere so view stays crystal clear
-      const innerAltFade = THREE.MathUtils.clamp((camAlt - r * 0.04) / (r * 0.14), 0, 1);
-      this.atmoInnerMesh.visible = showBodyGlobe && distFade > 0.01 && innerAltFade > 0.02;
+      const innerAltFade = THREE.MathUtils.clamp((camAlt - atmoH * 0.55) / (atmoH * 0.75), 0, 1);
+      this.atmoInnerMesh.visible = showBodyGlobe && distFade > 0.01 && innerAltFade > 0.01;
       if (this.atmoInnerMesh.visible) {
         (this.atmoInnerMat.uniforms.uSunDir.value as THREE.Vector3).copy(sunDir);
         this.atmoInnerMat.uniforms.uIntensity.value =
@@ -903,7 +1376,8 @@ export class ProceduralPlanet {
     if (!useQuadtree) return realDist;
 
     const now = performance.now();
-    if (now - this.lastLodEvalTime < 70) return realDist;
+    const evalInterval = this.isMobile ? 220 : 95;
+    if (now - this.lastLodEvalTime < evalInterval) return realDist;
     this.lastLodEvalTime = now;
 
     _relShip.set(
@@ -1018,6 +1492,28 @@ export class ProceduralPlanet {
   }
 
   public getAltitudeInfo(origin: HierarchicalCoords, shipLocalPos: THREE.Vector3): PlanetAltitudeInfo {
+    // Reuse cached height-noise sample when origin is unchanged and query point moved negligibly
+    if (
+      this.lastAltValid &&
+      this.lastAltOx === origin.system.x &&
+      this.lastAltOy === origin.system.y &&
+      this.lastAltOz === origin.system.z &&
+      this.lastAltLx === origin.local.x &&
+      this.lastAltLy === origin.local.y &&
+      this.lastAltLz === origin.local.z
+    ) {
+      const dpx = shipLocalPos.x - this.lastAltPx;
+      const dpy = shipLocalPos.y - this.lastAltPy;
+      const dpz = shipLocalPos.z - this.lastAltPz;
+      const moveSq = dpx * dpx + dpy * dpy + dpz * dpz;
+      const thresh = this.altInfo.altitudeAboveSurface > 1200 ? 64 : 2.25;
+      if (moveSq <= thresh) {
+        this.altInfo.activePatches = this.activePatches;
+        this.altInfo.maxActiveLod = this.maxActiveLod;
+        return this.altInfo;
+      }
+    }
+
     diffMeters(this.coords, origin, _diff);
     const rx = shipLocalPos.x - _diff.x;
     const ry = shipLocalPos.y - _diff.y;
@@ -1028,8 +1524,9 @@ export class ProceduralPlanet {
     const nz = rz / dist;
     _tmpNormal.set(nx, ny, nz);
 
+    const terrainCheckLimit = this.params.radius + this.params.heightScale * 2.5 + 8000;
     const groundH =
-      dist < this.params.radius * 3
+      dist < terrainCheckLimit
         ? sampleSurfaceHeightOnly(
             nx,
             ny,
@@ -1040,16 +1537,26 @@ export class ProceduralPlanet {
           )
         : 0;
     const alt = dist - (this.params.radius + groundH);
-    const inAtmosphere = alt < this.params.radius * 0.22;
+    const inAtmosphere = this.hasAtmosphere && alt < this.atmosphereThickness;
 
-    return {
-      distanceToCenter: dist,
-      altitudeAboveSurface: alt,
-      surfaceNormal: _tmpNormal,
-      inAtmosphere,
-      activePatches: this.activePatches,
-      maxActiveLod: this.maxActiveLod,
-    };
+    this.altInfo.distanceToCenter = dist;
+    this.altInfo.altitudeAboveSurface = alt;
+    this.altInfo.surfaceNormal.copy(_tmpNormal);
+    this.altInfo.inAtmosphere = inAtmosphere;
+    this.altInfo.activePatches = this.activePatches;
+    this.altInfo.maxActiveLod = this.maxActiveLod;
+
+    this.lastAltValid = true;
+    this.lastAltOx = origin.system.x;
+    this.lastAltOy = origin.system.y;
+    this.lastAltOz = origin.system.z;
+    this.lastAltLx = origin.local.x;
+    this.lastAltLy = origin.local.y;
+    this.lastAltLz = origin.local.z;
+    this.lastAltPx = shipLocalPos.x;
+    this.lastAltPy = shipLocalPos.y;
+    this.lastAltPz = shipLocalPos.z;
+    return this.altInfo;
   }
 
   public getArrivalPose(
@@ -1066,7 +1573,7 @@ export class ProceduralPlanet {
         .addScaledVector(side, 0.8)
         .addScaledVector(north, 0.22)
         .normalize();
-      const distFactor = this.params.hasRings ? 3.35 : 2.8;
+      const distFactor = this.params.hasRings ? 3.25 : 2.65;
       const offsetFromPlanet = vantageDir.clone().multiplyScalar(this.params.radius * distFactor);
       const lookDir = vantageDir.clone().negate().normalize();
       const mat = new THREE.Matrix4().lookAt(new THREE.Vector3(0, 0, 0), lookDir, north);
@@ -1103,7 +1610,7 @@ export class ProceduralPlanet {
       }
     }
 
-    const altitudeAboveLocal = Math.max(520, Math.min(1800, this.params.radius * 0.012));
+    const altitudeAboveLocal = Math.max(1200, Math.min(8500, this.params.radius * 0.0028));
     const offsetFromPlanet = bestDir
       .clone()
       .multiplyScalar(this.params.radius + bestHeight + altitudeAboveLocal);

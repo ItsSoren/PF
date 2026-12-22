@@ -11,6 +11,7 @@ export interface HullTextureSet {
 export interface SpaceTextureSet {
   starCorona: THREE.CanvasTexture;
   starPoint: THREE.CanvasTexture;
+  nozzleGlow: THREE.CanvasTexture;
   nebulaDome: THREE.CanvasTexture;
   thrusterPlume: THREE.CanvasTexture;
   rockAlbedo: THREE.CanvasTexture;
@@ -214,6 +215,27 @@ export function createSpaceTextures(seed: number, maxAnisotropy: number): SpaceT
   const starCorona = new THREE.CanvasTexture(coronaCanvas);
   starCorona.colorSpace = THREE.SRGBColorSpace;
 
+  // 2b. High-res silky radial glow strictly for spacecraft thruster nozzles (prevents 64x64 pixelation on mobile!)
+  const ngSize = 256;
+  const ngCanvas = document.createElement('canvas');
+  ngCanvas.width = ngSize;
+  ngCanvas.height = ngSize;
+  const ngCtx = ngCanvas.getContext('2d')!;
+  const ngHalf = ngSize / 2;
+  const ngGrad = ngCtx.createRadialGradient(ngHalf, ngHalf, 0, ngHalf, ngHalf, ngHalf);
+  ngGrad.addColorStop(0.0, 'rgba(255, 255, 255, 1.0)');
+  ngGrad.addColorStop(0.14, 'rgba(255, 255, 255, 0.88)');
+  ngGrad.addColorStop(0.32, 'rgba(230, 244, 255, 0.42)');
+  ngGrad.addColorStop(0.58, 'rgba(180, 220, 255, 0.11)');
+  ngGrad.addColorStop(0.82, 'rgba(120, 180, 255, 0.02)');
+  ngGrad.addColorStop(1.0, 'rgba(0, 0, 0, 0.0)');
+  ngCtx.fillStyle = ngGrad;
+  ngCtx.fillRect(0, 0, ngSize, ngSize);
+  const nozzleGlow = new THREE.CanvasTexture(ngCanvas);
+  nozzleGlow.colorSpace = THREE.SRGBColorSpace;
+  nozzleGlow.minFilter = THREE.LinearMipmapLinearFilter;
+  nozzleGlow.magFilter = THREE.LinearFilter;
+
   // 3. Lightweight placeholder (actual Milky Way, nebulae & distant galaxies render via GPU shader in spaceEnvironment.ts)
   const skyCanvas = document.createElement('canvas');
   skyCanvas.width = 4;
@@ -230,18 +252,18 @@ export function createSpaceTextures(seed: number, maxAnisotropy: number): SpaceT
   for (let y = 0; y < 256; y++) {
     // v = 0 nozzle root (bottom y=255) -> v = 1 tip (top y=0)
     const v = 1 - y / 255;
-    const lenFade = Math.pow(Math.max(0, 1 - v), 1.85) * Math.min(1, v * 14.0 + 0.35);
+    const lenFade = Math.pow(Math.max(0, 1 - v), 2.15) * Math.min(1, v * 12.0 + 0.18);
     for (let x = 0; x < 128; x++) {
-      const u = (x / 127) * 2 - 1;
-      // Soft radial core intensity around cone seam
-      const edgeFade = Math.pow(Math.max(0, 1 - Math.abs(Math.sin(u * Math.PI)) * 0.42), 1.1);
+      const u = x / 127;
+      // Seamless cylindrical cosine feather
+      const edgeFade = Math.pow(0.5 + 0.5 * Math.cos((u - 0.5) * Math.PI * 2), 0.75);
       const a = Math.max(0, Math.min(1, lenFade * edgeFade));
       const idx = (y * 128 + x) * 4;
-      const heat = Math.pow(Math.max(0, 1 - v), 1.3);
+      const heat = Math.pow(Math.max(0, 1 - v), 1.4);
       pData.data[idx] = 255;
-      pData.data[idx + 1] = Math.floor(205 + heat * 50);
-      pData.data[idx + 2] = Math.floor(145 + heat * 110);
-      pData.data[idx + 3] = Math.floor(a * 235);
+      pData.data[idx + 1] = Math.floor(215 + heat * 40);
+      pData.data[idx + 2] = Math.floor(170 + heat * 85);
+      pData.data[idx + 3] = Math.floor(a * 225);
     }
   }
   pctx.putImageData(pData, 0, 0);
@@ -249,7 +271,7 @@ export function createSpaceTextures(seed: number, maxAnisotropy: number): SpaceT
   const thrusterPlume = new THREE.CanvasTexture(pCanvas);
   thrusterPlume.colorSpace = THREE.SRGBColorSpace;
 
-  // 5. Asteroid basalt maps
+  // 5. Realistic dark carbonaceous/silicate asteroid maps (stratified grain + micro-pit craters)
   const rSize = 256;
   const rAlbedoCanvas = document.createElement('canvas');
   rAlbedoCanvas.width = rSize;
@@ -263,25 +285,66 @@ export function createSpaceTextures(seed: number, maxAnisotropy: number): SpaceT
   const raData = ractx.createImageData(rSize, rSize);
   const rbData = rbctx.createImageData(rSize, rSize);
   const rSeed = hashIntegers(seed, 555);
+  const rngCrater = new SeededRng(hashIntegers(seed, 881));
+  const craters: Array<{ u: number; v: number; r: number; d: number }> = [];
+  for (let c = 0; c < 18; c++) {
+    craters.push({
+      u: rngCrater.range(0, 1),
+      v: rngCrater.range(0, 1),
+      r: rngCrater.range(0.035, 0.115),
+      d: rngCrater.range(0.28, 0.62),
+    });
+  }
 
   for (let y = 0; y < rSize; y++) {
+    const vn = y / rSize;
+    const vAng = vn * Math.PI * 2;
+    const cv = Math.cos(vAng);
+    const sv = Math.sin(vAng);
     for (let x = 0; x < rSize; x++) {
-      const u = (x / rSize) * Math.PI * 2;
-      const v = (y / rSize) * Math.PI * 2;
-      const sx = Math.cos(u) * 1.4;
-      const sy = Math.sin(u) * 1.4;
-      const sz = Math.cos(v) * 1.4;
-      const n1 = hashNoise3(sx * 2.5, sy * 2.5, sz * 2.5, rSeed);
-      const n2 = hashNoise3(sx * 6.0, sy * 6.0, sz * 6.0, rSeed + 19);
-      const val = n1 * 0.65 + n2 * 0.35;
+      const un = x / rSize;
+      const uAng = un * Math.PI * 2;
+      const sx = Math.cos(uAng) * 1.4;
+      const sy = Math.sin(uAng) * 1.4;
+      const sz = cv * 1.4;
+      const sw = sv * 1.4;
+      const n1 = hashNoise3(sx * 1.9 + sw * 0.4, sy * 1.9, sz * 1.9, rSeed);
+      const n2 = hashNoise3(sx * 4.8 - sw * 0.9, sy * 4.8 + sz * 0.6, sw * 4.8, rSeed + 19);
+      const n3 = hashNoise3(sx * 11.2, sy * 11.2 + sw * 1.2, sz * 11.2, rSeed + 47);
+      const strata = 0.5 + 0.5 * Math.sin(sz * 4.6 + n1 * 3.8);
+
+      let craterDip = 0;
+      let craterRim = 0;
+      for (let c = 0; c < craters.length; c++) {
+        const cr = craters[c];
+        let du = Math.abs(un - cr.u);
+        if (du > 0.5) du = 1 - du;
+        let dv = Math.abs(vn - cr.v);
+        if (dv > 0.5) dv = 1 - dv;
+        const d = Math.hypot(du, dv) / cr.r;
+        if (d < 1.35) {
+          if (d < 0.85) {
+            craterDip += (1 - (d / 0.85) * (d / 0.85)) * cr.d;
+          } else {
+            const rimT = 1 - Math.abs(d - 1.0) / 0.35;
+            if (rimT > 0) craterRim += rimT * cr.d * 0.32;
+          }
+        }
+      }
+
+      const rawH = n1 * 0.44 + n2 * 0.28 + n3 * 0.14 + strata * 0.14 - craterDip * 0.48 + craterRim * 0.4;
+      const h = Math.max(0, Math.min(1, rawH));
+
+      // Authentic dark carbonaceous/regolith tonal range (dusty dark bowls, mineral-lit ridges)
+      const base = 74 + h * 118 - craterDip * 44 + craterRim * 26;
+      const warm = (n1 - 0.5) * 16 + strata * 8;
       const idx = (y * rSize + x) * 4;
-      const base = 60 + val * 58;
-      raData.data[idx] = base + 4;
-      raData.data[idx + 1] = base + 2;
-      raData.data[idx + 2] = base;
+      raData.data[idx] = Math.min(255, Math.max(0, Math.round(base + warm)));
+      raData.data[idx + 1] = Math.min(255, Math.max(0, Math.round(base + warm * 0.45)));
+      raData.data[idx + 2] = Math.min(255, Math.max(0, Math.round(base - warm * 0.28 + 3)));
       raData.data[idx + 3] = 255;
 
-      const bVal = Math.min(255, Math.max(0, val * 255));
+      const bVal = Math.min(255, Math.max(0, Math.round(h * 255)));
       rbData.data[idx] = bVal;
       rbData.data[idx + 1] = bVal;
       rbData.data[idx + 2] = bVal;
@@ -295,7 +358,7 @@ export function createSpaceTextures(seed: number, maxAnisotropy: number): SpaceT
   rockAlbedo.colorSpace = THREE.SRGBColorSpace;
   rockAlbedo.wrapS = THREE.RepeatWrapping;
   rockAlbedo.wrapT = THREE.RepeatWrapping;
-  rockAlbedo.anisotropy = Math.min(4, maxAnisotropy);
+  rockAlbedo.anisotropy = Math.min(8, maxAnisotropy);
 
   const rockBump = new THREE.CanvasTexture(rBumpCanvas);
   rockBump.colorSpace = THREE.NoColorSpace;
@@ -305,6 +368,7 @@ export function createSpaceTextures(seed: number, maxAnisotropy: number): SpaceT
   return {
     starCorona,
     starPoint,
+    nozzleGlow,
     nebulaDome,
     thrusterPlume,
     rockAlbedo,
@@ -312,6 +376,7 @@ export function createSpaceTextures(seed: number, maxAnisotropy: number): SpaceT
     dispose: () => {
       starCorona.dispose();
       starPoint.dispose();
+      nozzleGlow.dispose();
       nebulaDome.dispose();
       thrusterPlume.dispose();
       rockAlbedo.dispose();

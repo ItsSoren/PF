@@ -23,6 +23,7 @@ uniform float uTime;
 uniform float uIntensity;
 uniform float uWarpSpeed;
 uniform float uLayer;
+uniform float uDoppler;
 
 varying vec2 vUv;
 
@@ -80,6 +81,8 @@ void main() {
 
   vec3 col = mix(deepIndigo, quantumCyan, streak);
   col += warmArc * coreFil * 0.75;
+  // Subtle relativistic Doppler blue-shift at peak warp / superluminal boost
+  col = mix(col, col * vec3(0.84, 1.05, 1.32) + vec3(0.08, 0.22, 0.42) * streak, uDoppler);
 
   float alpha = clamp((streak * 0.62 + coreFil * 0.46) * axialFade * uIntensity, 0.0, 0.92);
   if (alpha < 0.008) discard;
@@ -121,7 +124,7 @@ export class HyperspaceEffect {
     this.group.visible = false;
 
     const rng = new SeededRng(hashIntegers(seed, 8881));
-    this.streakCount = isMobile ? 160 : 240;
+    this.streakCount = isMobile ? 112 : 240;
 
     // 4 verts per tapered ribbon quad, 2 triangles (6 indices)
     this.streaksPos = new Float32Array(this.streakCount * 4 * 3);
@@ -178,7 +181,7 @@ export class HyperspaceEffect {
     this.group.add(ribbonMesh);
 
     // Inner fast quantum plasma vortex cylinder
-    this.tunnelGeo = new THREE.CylinderGeometry(18, 30, 340, 32, 1, true);
+    this.tunnelGeo = new THREE.CylinderGeometry(18, 30, 340, isMobile ? 20 : 32, 1, true);
     this.tunnelGeo.rotateX(Math.PI / 2);
     this.tunnelMat = new THREE.ShaderMaterial({
       vertexShader: QUANTUM_TUNNEL_VERT,
@@ -188,6 +191,7 @@ export class HyperspaceEffect {
         uIntensity: { value: 0 },
         uWarpSpeed: { value: 3.4 },
         uLayer: { value: 0.0 },
+        uDoppler: { value: 0.0 },
       },
       side: THREE.BackSide,
       transparent: true,
@@ -202,7 +206,7 @@ export class HyperspaceEffect {
     this.group.add(this.tunnelMesh);
 
     // Outer deep violet-indigo depth sheath counter-rotating around the slipstream
-    this.outerTunnelGeo = new THREE.CylinderGeometry(28, 42, 360, 28, 1, true);
+    this.outerTunnelGeo = new THREE.CylinderGeometry(28, 42, 360, isMobile ? 18 : 28, 1, true);
     this.outerTunnelGeo.rotateX(Math.PI / 2);
     this.outerTunnelMat = this.tunnelMat.clone();
     this.outerTunnelMat.uniforms = {
@@ -210,6 +214,7 @@ export class HyperspaceEffect {
       uIntensity: { value: 0 },
       uWarpSpeed: { value: 2.6 },
       uLayer: { value: 1.0 },
+      uDoppler: { value: 0.0 },
     };
     this.outerTunnelMesh = new THREE.Mesh(this.outerTunnelGeo, this.outerTunnelMat);
     this.outerTunnelMesh.position.set(0, 0, -135);
@@ -223,6 +228,7 @@ export class HyperspaceEffect {
     shipPos: THREE.Vector3,
     shipQuat: THREE.Quaternion,
     dt: number,
+    dopplerBoost = 0,
   ): void {
     if (phase === 'idle') {
       this.group.visible = false;
@@ -238,35 +244,43 @@ export class HyperspaceEffect {
     let speedZ = 180;
     let streakLen = 14;
     let warpSpeed = 2.6;
+    let doppler = Math.min(1, Math.max(0, dopplerBoost));
 
     if (phase === 'charge') {
       intensity = Math.pow(phaseProgress, 1.4) * 0.65;
       speedZ = 120 + phaseProgress * 380;
       streakLen = 10 + phaseProgress * 44;
       warpSpeed = 1.6 + phaseProgress * 2.4;
+      doppler = Math.max(doppler, phaseProgress * 0.45);
     } else if (phase === 'tunnel') {
       intensity = 1.0;
       speedZ = 760;
       streakLen = 74;
       warpSpeed = 4.8;
+      doppler = Math.max(doppler, 0.92);
     } else if (phase === 'exit') {
       intensity = Math.max(0, 1 - Math.pow(phaseProgress, 0.75));
       speedZ = 520 * (1 - phaseProgress * 0.75);
       streakLen = 62 * (1 - phaseProgress * 0.85);
       warpSpeed = 3.2 * (1 - phaseProgress * 0.5);
+      doppler = Math.max(doppler, (1 - phaseProgress) * 0.55);
     }
+    streakLen *= 1 + doppler * 0.35;
 
     this.streaksMat.opacity = Math.min(0.84, intensity * 0.84);
     this.tunnelMat.uniforms.uTime.value = this.shaderTime;
     this.tunnelMat.uniforms.uIntensity.value = phase === 'charge' ? intensity * 0.55 : intensity * 0.82;
     this.tunnelMat.uniforms.uWarpSpeed.value = warpSpeed;
+    this.tunnelMat.uniforms.uDoppler.value = doppler;
     this.tunnelMesh.rotation.z += dt * (phase === 'tunnel' ? 0.55 : 0.24);
 
     this.outerTunnelMat.uniforms.uTime.value = this.shaderTime;
     this.outerTunnelMat.uniforms.uIntensity.value = phase === 'charge' ? intensity * 0.42 : intensity * 0.65;
     this.outerTunnelMat.uniforms.uWarpSpeed.value = warpSpeed * 0.85;
+    this.outerTunnelMat.uniforms.uDoppler.value = doppler * 0.75;
     this.outerTunnelMesh.rotation.z -= dt * (phase === 'tunnel' ? 0.34 : 0.14);
 
+    if (intensity <= 0.002) return;
     const posAttr = this.streaksGeo.attributes.position as THREE.BufferAttribute;
     for (let i = 0; i < this.streakCount; i++) {
       let z = this.streakZ[i] + speedZ * dt;

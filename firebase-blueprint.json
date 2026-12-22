@@ -1,0 +1,149 @@
+{
+  "entities": {
+    "PilotProfile": {
+      "title": "PilotProfile",
+      "description": "Compact persistent pilot progression record stored strictly per authenticated user (no PII such as email).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "callsign": {
+          "type": "string",
+          "description": "Public pilot display callsign.",
+          "minLength": 2,
+          "maxLength": 16,
+          "pattern": "^[a-zA-Z0-9 _\\-]+$"
+        },
+        "colorIndex": {
+          "type": "integer",
+          "description": "Pilot radar/beacon palette index (0 to 9)."
+        },
+        "jumps": {
+          "type": "integer",
+          "description": "Cumulative hyperspace jumps completed."
+        },
+        "discoveredCount": {
+          "type": "integer",
+          "description": "Cumulative new star systems recorded."
+        },
+        "lastSystemName": {
+          "type": "string",
+          "description": "Name of the last visited star system.",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "lastCoordsLabel": {
+          "type": "string",
+          "description": "Compact hierarchical coordinate string of the last visited system.",
+          "minLength": 1,
+          "maxLength": 48
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was first created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last save."
+        }
+      },
+      "required": [
+        "uid",
+        "callsign",
+        "colorIndex",
+        "jumps",
+        "discoveredCount",
+        "lastSystemName",
+        "lastCoordsLabel",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SystemDiscovery": {
+      "title": "SystemDiscovery",
+      "description": "Immutable first-discovery log entry for a star system (low write frequency, shared read).",
+      "type": "object",
+      "properties": {
+        "discoveryId": {
+          "type": "string",
+          "description": "Deterministic safe system key.",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "systemName": {
+          "type": "string",
+          "description": "Star system display name.",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "starType": {
+          "type": "string",
+          "description": "Spectral class label.",
+          "minLength": 1,
+          "maxLength": 24
+        },
+        "coordsLabel": {
+          "type": "string",
+          "description": "Compact coordinate string.",
+          "minLength": 1,
+          "maxLength": 48
+        },
+        "planetCount": {
+          "type": "integer",
+          "description": "Number of planets in the system (0 to 32)."
+        },
+        "discovererUid": {
+          "type": "string",
+          "description": "UID of the first verified pilot to record this system.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "discovererCallsign": {
+          "type": "string",
+          "description": "Public callsign of the discoverer.",
+          "minLength": 2,
+          "maxLength": 16,
+          "pattern": "^[a-zA-Z0-9 _\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the discovery."
+        }
+      },
+      "required": [
+        "discoveryId",
+        "systemName",
+        "starType",
+        "coordsLabel",
+        "planetCount",
+        "discovererUid",
+        "discovererCallsign",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/pilots/{pilotId}": {
+      "schema": {
+        "$ref": "#/entities/PilotProfile"
+      },
+      "description": "Owner-only pilot progression record (zero email/PII stored)."
+    },
+    "/discoveries/{discoveryId}": {
+      "schema": {
+        "$ref": "#/entities/SystemDiscovery"
+      },
+      "description": "Immutable shared logbook of first-discovered star systems."
+    }
+  }
+}

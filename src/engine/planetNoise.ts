@@ -259,18 +259,20 @@ export function samplePlanetTerrain(
   }
 
   if (biome === 'desert-world') {
-    const canyon = smoothstep(0.16, 0.50, ridges);
-    const rawH = clamp01(0.32 + cont * 0.28 + canyon * 0.48 + micro);
-    const terrace = Math.floor(rawH * 6.0) / 6.0;
-    const hNorm = clamp01(lerp(rawH, terrace, 0.26 * canyon));
-    return { height: hNorm * heightScale * 0.98, norm: hNorm, r: 0.65, g: 0.42, b: 0.24, isOcean: false };
+    // Smooth tectonic ridges + wind-carved dune plains + gentle sedimentary strata (no hard floor() steps!)
+    const basin = smoothstep(-0.35, 0.45, cont);
+    const softRidge = ridges * ridges * 0.52 + Math.max(0, hills) * 0.18;
+    const rawH = clamp01(0.20 + basin * 0.40 + softRidge * (0.35 + 0.65 * basin) + micro);
+    const softStrata = Math.sin(rawH * Math.PI * 10.0) * 0.014 * (1 - Math.abs(rawH - 0.5));
+    const hNorm = clamp01(rawH + softStrata);
+    return { height: hNorm * heightScale * 0.94, norm: hNorm, r: 0.65, g: 0.42, b: 0.24, isOcean: false };
   }
 
   // Rocky arid / cratered moon
   const c1 = craterField(dx * 3.9 + sOffX, dy * 3.9 + sOffY, dz * 3.9 + sOffZ);
-  const c2 = craterField(dx * 9.5 + sOffX * 1.7, dy * 9.5 + sOffY * 1.7, dz * 9.5 + sOffZ * 1.7) * 0.45;
-  const rockNorm = clamp01(0.45 + cont * 0.28 + ridges * 0.26 + (c1 + c2) * 0.46 + micro);
-  return { height: rockNorm * heightScale, norm: rockNorm, r: 0.42, g: 0.39, b: 0.37, isOcean: false };
+  const c2 = craterField(dx * 9.5 + sOffX * 1.7, dy * 9.5 + sOffY * 1.7, dz * 9.5 + sOffZ * 1.7) * 0.42;
+  const rockNorm = clamp01(0.44 + cont * 0.26 + ridges * 0.22 + (c1 + c2) * 0.42 + micro);
+  return { height: rockNorm * heightScale * 0.95, norm: rockNorm, r: 0.42, g: 0.39, b: 0.37, isOcean: false };
 }
 
 /**

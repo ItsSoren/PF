@@ -8,6 +8,7 @@ import {
   Map as MapIcon,
   MousePointer2,
   Navigation,
+  Radio,
   RotateCcw,
   SlidersHorizontal,
   Smartphone,
@@ -22,6 +23,8 @@ interface FlightHudProps {
   telemetry: FlightTelemetry;
   zenMode: boolean;
   touchControlsVisible: boolean;
+  onlineCount: number;
+  relayConnected: boolean;
   onToggleTouchControls: () => void;
   onToggleGyro: () => void;
   onToggleZen: () => void;
@@ -31,8 +34,10 @@ interface FlightHudProps {
   onToggleCameraMode: () => void;
   onToggleAudio: () => void;
   onOpenMap: () => void;
+  onOpenNetwork: () => void;
   onCycleTarget: () => void;
   onSelectTarget: (id: string) => void;
+  onAlignTarget: () => void;
   onTriggerHyperspace: () => void;
   onGoToLowOrbit: () => void;
   onResetOrigin: () => void;
@@ -49,6 +54,8 @@ export function FlightHud({
   telemetry,
   zenMode,
   touchControlsVisible,
+  onlineCount,
+  relayConnected,
   onToggleTouchControls,
   onToggleGyro,
   onToggleZen,
@@ -58,8 +65,10 @@ export function FlightHud({
   onToggleCameraMode,
   onToggleAudio,
   onOpenMap,
+  onOpenNetwork,
   onCycleTarget,
   onSelectTarget,
+  onAlignTarget,
   onTriggerHyperspace,
   onGoToLowOrbit,
   onResetOrigin,
@@ -152,14 +161,17 @@ export function FlightHud({
         </div>
       )}
 
-      {/* Projected celestial target reticle (planet, moon, or neighboring star) */}
+      {/* Projected celestial target reticle (tap directly to smoothly align ship nose) */}
       {!zenMode && !inHyperspace && telemetry.targetId && telemetry.targetOnScreen && (
-        <div
-          className="absolute -translate-x-1/2 -translate-y-1/2 transition-opacity duration-300"
+        <button
+          type="button"
+          onClick={onAlignTarget}
+          aria-label={`Aligner le cap sur ${telemetry.targetName}`}
+          className="pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 transition-opacity duration-300 focus-visible:outline-none"
           style={{
             left: `${telemetry.targetScreenX}%`,
             top: `${telemetry.targetScreenY}%`,
-            opacity: Math.max(0.62, markerOpacity),
+            opacity: Math.max(0.68, markerOpacity),
           }}
         >
           <div className="flex flex-col items-center gap-1">
@@ -169,14 +181,14 @@ export function FlightHud({
                   <path
                     d="M14 2L26 14L14 26L2 14Z"
                     stroke="#FDE68A"
-                    strokeWidth="1.2"
-                    strokeOpacity="0.88"
+                    strokeWidth="1.25"
+                    strokeOpacity={telemetry.autoAlignActive ? '1' : '0.88'}
                   />
-                  <circle cx="14" cy="14" r="2" fill="#FDE68A" fillOpacity="0.9" />
+                  <circle cx="14" cy="14" r="2" fill="#FDE68A" fillOpacity="0.92" />
                 </>
               ) : isGalaxyTarget ? (
                 <>
-                  <circle cx="14" cy="14" r="8.5" stroke="#C4B5FD" strokeWidth="1.2" strokeDasharray="3 2" />
+                  <circle cx="14" cy="14" r="8.5" stroke="#C4B5FD" strokeWidth="1.25" strokeDasharray="3 2" />
                   <circle cx="14" cy="14" r="2.2" fill="#C4B5FD" />
                 </>
               ) : (
@@ -185,7 +197,7 @@ export function FlightHud({
                   <path d="M19 4H24V9" stroke="#38BDF8" strokeWidth="1.25" strokeOpacity="0.9" />
                   <path d="M24 19V24H19" stroke="#38BDF8" strokeWidth="1.25" strokeOpacity="0.9" />
                   <path d="M9 24H4V19" stroke="#38BDF8" strokeWidth="1.25" strokeOpacity="0.9" />
-                  <circle cx="14" cy="14" r="1.6" fill="#38BDF8" fillOpacity="0.85" />
+                  <circle cx="14" cy="14" r="1.6" fill="#38BDF8" fillOpacity="0.88" />
                 </>
               )}
             </svg>
@@ -202,21 +214,24 @@ export function FlightHud({
                 {telemetry.targetName}
               </span>
               <span className="font-telemetry text-[9px] tracking-wide text-slate-300/85 whitespace-nowrap">
-                {telemetry.targetKindLabel} · {telemetry.targetDistance}
+                {telemetry.targetDistance}
               </span>
             </div>
           </div>
-        </div>
+        </button>
       )}
 
-      {/* Off-screen celestial target directional edge chevron */}
+      {/* Off-screen celestial target directional edge chevron (tap to auto-turn toward target!) */}
       {!zenMode && !inHyperspace && telemetry.targetId && !telemetry.targetOnScreen && (
-        <div
-          className="absolute -translate-x-1/2 -translate-y-1/2 transition-opacity duration-300"
+        <button
+          type="button"
+          onClick={onAlignTarget}
+          aria-label={`Pivoter vers ${telemetry.targetName}`}
+          className="pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 transition-opacity duration-300 focus-visible:outline-none"
           style={{
             left: `${telemetry.targetEdgeX}%`,
             top: `${telemetry.targetEdgeY}%`,
-            opacity: Math.max(0.68, markerOpacity),
+            opacity: Math.max(0.72, markerOpacity),
           }}
         >
           <div className="flex flex-col items-center gap-0.5">
@@ -251,38 +266,63 @@ export function FlightHud({
               {telemetry.targetDistance}
             </span>
           </div>
-        </div>
+        </button>
       )}
 
-      {/* Discreet contextual Hyperspace Jump button whenever a star, galaxy, or planet is targeted */}
-      {!zenMode && telemetry.canHyperspace && !inHyperspace && (
+      {/* Minimal contextual target bar: appears ONLY when an astre is selected */}
+      {!zenMode && telemetry.targetId && !inHyperspace && (
         <div
-          className="pointer-events-auto fixed left-1/2 -translate-x-1/2 transition-opacity duration-300"
+          className="pointer-events-auto fixed left-1/2 -translate-x-1/2 flex items-center gap-1.5 transition-opacity duration-300"
           style={{
             bottom: touchControlsVisible
-              ? 'calc(62px + var(--safe-bottom))'
-              : 'calc(62px + var(--safe-bottom))',
+              ? 'calc(60px + var(--safe-bottom))'
+              : 'calc(60px + var(--safe-bottom))',
           }}
         >
           <button
             type="button"
-            onClick={onTriggerHyperspace}
-            aria-label={`Saut hyperespace vers ${telemetry.targetName}`}
-            className="flex min-h-[44px] items-center justify-center px-1"
+            onClick={onAlignTarget}
+            aria-pressed={telemetry.autoAlignActive}
+            aria-label={`Aligner le vaisseau vers ${telemetry.targetName}`}
+            className={`flex min-h-[38px] items-center gap-1.5 rounded-md border px-3 text-[11px] font-medium tracking-wide transition-colors whitespace-nowrap ${
+              telemetry.autoAlignActive
+                ? 'border-[#38BDF8]/75 bg-[#38BDF8]/22 text-[#BAE6FD]'
+                : 'border-[#E2E8F0]/18 bg-[#080C14]/72 text-slate-200 hover:text-[#38BDF8]'
+            }`}
           >
-            <span
-              className={`flex h-9 items-center gap-1.5 rounded-md border px-3 text-[11px] font-medium tracking-wide transition-colors whitespace-nowrap ${
+            <Crosshair className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>{telemetry.autoAlignActive ? 'Alignement…' : 'Cap'}</span>
+          </button>
+
+          {telemetry.canHyperspace ? (
+            <button
+              type="button"
+              onClick={onTriggerHyperspace}
+              aria-label={`Saut hyperespace vers ${telemetry.targetName}`}
+              className={`flex min-h-[38px] items-center gap-1.5 rounded-md border px-3 text-[11px] font-medium tracking-wide transition-colors whitespace-nowrap ${
                 isStarTarget
-                  ? 'border-amber-200/45 bg-[#080C14]/65 text-amber-100 hover:bg-amber-300/18'
+                  ? 'border-amber-200/50 bg-[#080C14]/76 text-amber-100 hover:bg-amber-300/18'
                   : isGalaxyTarget
-                    ? 'border-violet-300/50 bg-[#080C14]/65 text-violet-200 hover:bg-violet-300/18'
-                    : 'border-[#38BDF8]/50 bg-[#080C14]/65 text-[#BAE6FD] hover:bg-[#38BDF8]/18'
+                    ? 'border-violet-300/55 bg-[#080C14]/76 text-violet-200 hover:bg-violet-300/18'
+                    : 'border-[#38BDF8]/55 bg-[#080C14]/76 text-[#BAE6FD] hover:bg-[#38BDF8]/18'
               }`}
             >
               <Navigation className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               <span>Saut · {telemetry.targetName}</span>
-            </span>
-          </button>
+            </button>
+          ) : (
+            telemetry.targetKind === 'planet' && (
+              <button
+                type="button"
+                onClick={onGoToLowOrbit}
+                aria-label="Rejoindre l’orbite basse"
+                className="flex min-h-[38px] items-center gap-1.5 rounded-md border border-[#38BDF8]/45 bg-[#080C14]/76 px-3 text-[11px] font-medium tracking-wide text-[#BAE6FD] hover:bg-[#38BDF8]/18 transition-colors whitespace-nowrap"
+              >
+                <Globe className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>Orbite</span>
+              </button>
+            )
+          )}
         </div>
       )}
 
@@ -297,8 +337,8 @@ export function FlightHud({
       >
         {/* Left: wordmark + compact speed readout on mobile */}
         <div
-          className="min-w-0 shrink-0 transition-opacity duration-700"
-          style={{ opacity: cornerOpacity * 0.88 }}
+          className="min-w-0 shrink-0 rounded-md border border-[#E2E8F0]/12 bg-[#06090F]/55 px-2.5 py-1.5 transition-opacity duration-700"
+          style={{ opacity: zenMode ? 0 : Math.max(0.72, cornerOpacity * 0.96) }}
         >
           <span className="block text-[11px] sm:text-[13px] font-medium tracking-[0.22em] sm:tracking-[0.26em] text-[#F1F5F9]">
             ASTRAEA
@@ -331,32 +371,45 @@ export function FlightHud({
               {altPrefix} {telemetry.planetAltitude} · {telemetry.planetName}
             </div>
           )}
+          {(telemetry.planetInAtmosphere || telemetry.localGravityG >= 0.08 || telemetry.inEclipse) && (
+            <div className="mt-0.5 font-telemetry text-[8.5px] tracking-wider text-slate-300/80 flex items-center gap-1.5">
+              {telemetry.localGravityG >= 0.05 && (
+                <span>{telemetry.localGravityG.toFixed(2)} g</span>
+              )}
+              {telemetry.atmoPressureAtm >= 0.01 && (
+                <>
+                  {telemetry.localGravityG >= 0.05 && <span className="text-slate-500">·</span>}
+                  <span>{telemetry.atmoPressureAtm.toFixed(2)} atm</span>
+                </>
+              )}
+              {telemetry.inEclipse && (
+                <>
+                  {(telemetry.localGravityG >= 0.05 || telemetry.atmoPressureAtm >= 0.01) && (
+                    <span className="text-slate-500">·</span>
+                  )}
+                  <span className="text-amber-300/90">Éclipse</span>
+                </>
+              )}
+            </div>
+          )}
         </div>
 
-        {/* Center: compact semi-transparent Menu & Map toggles on mobile */}
+        {/* Center: minimalist Menu + Network pill on mobile (MiniRadar opens Map) */}
         {touchControlsVisible && !inHyperspace && (
           <div
             className="pointer-events-auto flex items-center gap-1.5 shrink-0 pt-0.5 transition-opacity duration-500"
             style={{
-              opacity: zenMode ? 0 : menuOpen ? 0.94 : hudHover || telemetry.activeInput ? 0.68 : 0.16,
+              opacity: zenMode ? 0 : menuOpen ? 0.94 : hudHover || telemetry.activeInput ? 0.8 : 0.22,
             }}
             onMouseEnter={() => setHudHover(true)}
             onMouseLeave={() => setHudHover(false)}
           >
             <button
               type="button"
-              onClick={onOpenMap}
-              aria-label="Ouvrir la carte spatiale"
-              className="flex h-8 w-8 items-center justify-center rounded-md border border-[#E2E8F0]/14 bg-[#080C14]/38 text-slate-200 hover:text-[#38BDF8] transition-colors"
-            >
-              <MapIcon className="h-3.5 w-3.5" aria-hidden="true" />
-            </button>
-            <button
-              type="button"
               onClick={() => setMenuOpen((prev) => !prev)}
               aria-expanded={menuOpen}
               aria-label={menuOpen ? 'Fermer le menu' : 'Ouvrir le menu'}
-              className="flex h-8 w-8 items-center justify-center rounded-md border border-[#E2E8F0]/14 bg-[#080C14]/38 text-slate-200 hover:text-[#F1F5F9] transition-colors"
+              className="flex h-8 w-8 items-center justify-center rounded-md border border-[#E2E8F0]/14 bg-[#080C14]/55 text-slate-200 hover:text-[#F1F5F9] transition-colors"
             >
               {menuOpen ? (
                 <X className="h-3.5 w-3.5" aria-hidden="true" />
@@ -364,13 +417,26 @@ export function FlightHud({
                 <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
               )}
             </button>
+            <button
+              type="button"
+              onClick={onOpenNetwork}
+              aria-label="Ouvrir le panneau pilote et réseau"
+              className={`flex h-8 items-center gap-1 rounded-md border px-2 text-[10px] font-telemetry transition-colors ${
+                relayConnected
+                  ? 'border-emerald-400/45 bg-[#080C14]/60 text-emerald-300'
+                  : 'border-[#E2E8F0]/14 bg-[#080C14]/55 text-slate-300 hover:text-[#F1F5F9]'
+              }`}
+            >
+              <Radio className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{onlineCount}</span>
+            </button>
           </div>
         )}
 
         {/* Right: active system / target + hierarchical coordinates */}
         <div
-          className="pointer-events-auto min-w-0 text-right transition-opacity duration-700"
-          style={{ opacity: cornerOpacity }}
+          className="pointer-events-auto min-w-0 rounded-md border border-[#E2E8F0]/12 bg-[#06090F]/55 px-2.5 py-1 text-right transition-opacity duration-700"
+          style={{ opacity: zenMode ? 0 : Math.max(0.72, cornerOpacity) }}
           onMouseEnter={() => setHudHover(true)}
           onMouseLeave={() => setHudHover(false)}
         >
@@ -401,11 +467,11 @@ export function FlightHud({
       {/* Bottom-left: speed readout (desktop / when touch controls are hidden) */}
       {!touchControlsVisible && (
         <div
-          className="fixed transition-opacity duration-700"
+          className="fixed rounded-md border border-[#E2E8F0]/12 bg-[#06090F]/55 px-2.5 py-1.5 transition-opacity duration-700"
           style={{
             left: 'calc(20px + var(--safe-left))',
             bottom: 'calc(20px + var(--safe-bottom))',
-            opacity: cornerOpacity,
+            opacity: zenMode ? 0 : Math.max(0.72, cornerOpacity),
           }}
         >
           <div className="flex items-baseline gap-1.5">
@@ -458,6 +524,18 @@ export function FlightHud({
           >
             <MapIcon className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Carte</span>
+          </button>
+          <button
+            type="button"
+            onClick={onOpenNetwork}
+            className={`flex min-h-[34px] items-center gap-1.5 rounded-md border px-3 text-[11px] tracking-wide transition-colors whitespace-nowrap ${
+              relayConnected
+                ? 'border-emerald-400/45 bg-[#080C14]/70 text-emerald-300 hover:text-emerald-200'
+                : 'border-[#E2E8F0]/16 bg-[#080C14]/65 text-slate-200 hover:text-[#38BDF8]'
+            }`}
+          >
+            <Radio className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Réseau{relayConnected ? ` · ${onlineCount}` : ''}</span>
           </button>
           <button
             type="button"
@@ -623,18 +701,6 @@ export function FlightHud({
             <button
               type="button"
               onClick={() => {
-                onOpenMap();
-                setMenuOpen(false);
-              }}
-              className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-[#38BDF8]/45 bg-[#38BDF8]/14 px-2.5 text-[11px] text-[#38BDF8] hover:bg-[#38BDF8]/22 transition-colors whitespace-nowrap"
-            >
-              <MapIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span>Carte</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
                 onToggleZen();
                 setMenuOpen(false);
               }}
@@ -713,10 +779,10 @@ export function FlightHud({
 
           <div className="mt-3 space-y-1 border-t border-[#E2E8F0]/10 pt-2.5 text-center text-[10px] text-slate-400">
             <p className="sm:hidden">
-              Toucher un astre dans le ciel ou ci-dessus puis appuyer sur Saut · Glisser pour orienter
+              Double-toucher un astre : saut · Toucher le radar : carte · Glisser : orienter
             </p>
             <p className="hidden sm:block">
-              Cliquer un astre (ou Tab) : cibler · M : carte · J / Entrée : saut · ZQSD : poussée · Maj : croisière
+              Double-clic : saut · T : aligner · Tab : cibler · M : carte · ZQSD : vol · Maj : croisière
             </p>
           </div>
         </div>

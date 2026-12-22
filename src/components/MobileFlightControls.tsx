@@ -5,8 +5,9 @@ import {
   OctagonX,
   RotateCcw,
   RotateCw,
+  Sliders,
 } from 'lucide-react';
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { TouchFlightInput } from '../engine/types';
 
 interface MobileFlightControlsProps {
@@ -14,10 +15,14 @@ interface MobileFlightControlsProps {
   cruiseActive: boolean;
   activeInput: boolean;
   onInput: (partial: Partial<TouchFlightInput>) => void;
+  onTapCanvas?: (clientX: number, clientY: number, isTouch: boolean) => void;
   onToggleCruise: () => void;
 }
 
-const STICK_RADIUS = 34;
+const STICK_RADIUS = 36;
+const STICK_EDGE_MARGIN = 48;
+const TAP_MAX_DIST = 14;
+const TAP_MAX_MS = 360;
 
 interface StickState {
   active: boolean;
@@ -26,6 +31,8 @@ interface StickState {
   originY: number;
   dx: number;
   dy: number;
+  downTime: number;
+  maxDist: number;
 }
 
 const EMPTY_STICK: StickState = {
@@ -35,13 +42,25 @@ const EMPTY_STICK: StickState = {
   originY: 0,
   dx: 0,
   dy: 0,
+  downTime: 0,
+  maxDist: 0,
 };
+
+function clampOrigin(x: number, y: number): { ox: number; oy: number } {
+  const w = typeof window !== 'undefined' ? window.innerWidth : 1024;
+  const h = typeof window !== 'undefined' ? window.innerHeight : 768;
+  return {
+    ox: Math.min(Math.max(x, STICK_EDGE_MARGIN), Math.max(STICK_EDGE_MARGIN, w - STICK_EDGE_MARGIN)),
+    oy: Math.min(Math.max(y, STICK_EDGE_MARGIN), Math.max(STICK_EDGE_MARGIN, h - STICK_EDGE_MARGIN)),
+  };
+}
 
 export function MobileFlightControls({
   visible,
   cruiseActive,
   activeInput,
   onInput,
+  onTapCanvas,
   onToggleCruise,
 }: MobileFlightControlsProps) {
   const [moveStick, setMoveStick] = useState<StickState>(EMPTY_STICK);
@@ -51,9 +70,30 @@ export function MobileFlightControls({
   const [downHeld, setDownHeld] = useState(false);
   const [rollLHeld, setRollLHeld] = useState(false);
   const [rollRHeld, setRollRHeld] = useState(false);
+  const [show6Dof, setShow6Dof] = useState(false);
 
   const moveStickRef = useRef<StickState>(EMPTY_STICK);
   const steerStickRef = useRef<StickState>(EMPTY_STICK);
+
+  // Release any active stick cleanly if controls become hidden (map, menu, hyperspace)
+  useEffect(() => {
+    if (visible) return;
+    if (moveStickRef.current.active) {
+      moveStickRef.current = EMPTY_STICK;
+      setMoveStick(EMPTY_STICK);
+      onInput({ moveX: 0, moveY: 0 });
+    }
+    if (steerStickRef.current.active) {
+      steerStickRef.current = EMPTY_STICK;
+      setSteerStick(EMPTY_STICK);
+      onInput({ steerYaw: 0, steerPitch: 0 });
+    }
+    setBrakeHeld(false);
+    setUpHeld(false);
+    setDownHeld(false);
+    setRollLHeld(false);
+    setRollRHeld(false);
+  }, [visible, onInput]);
 
   const anyHeld =
     moveStick.active ||
@@ -64,9 +104,8 @@ export function MobileFlightControls({
     rollLHeld ||
     rollRHeld;
 
-  // Completely hidden at rest (opacity: 0), wakes cleanly to subtle semi-transparency on touch
   const controlsAwake = activeInput || anyHeld;
-  const visualOpacity = controlsAwake ? 0.78 : 0;
+  const barOpacity = controlsAwake ? 0.85 : 0;
 
   const shapeAxis = useCallback((v: number, deadzone: number, exponent: number): number => {
     const abs = Math.abs(v);
@@ -81,7 +120,7 @@ export function MobileFlightControls({
       originY: number,
       clientX: number,
       clientY: number,
-    ): { dx: number; dy: number; nx: number; ny: number } => {
+    ): { dx: number; dy: number; nx: number; ny: number; dist: number } => {
       const rx = clientX - originX;
       const ry = clientY - originY;
       const dist = Math.hypot(rx, ry);
@@ -94,22 +133,32 @@ export function MobileFlightControls({
         dy,
         nx: dx / STICK_RADIUS,
         ny: dy / STICK_RADIUS,
+        dist,
       };
     },
     [],
   );
 
-  // --- Left dynamic thumbstick: thrust + strafe ---
+  // --- Left dynamic floating thumbstick: spawns exactly where clicked/touched on lower-left half ---
   const onMoveDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    if (moveStickRef.current.active) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
     e.stopPropagation();
-    e.currentTarget.setPointerCapture(e.pointerId);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore if pointer capture is unavailable
+    }
+    const { ox, oy } = clampOrigin(e.clientX, e.clientY);
     const next: StickState = {
       active: true,
       pointerId: e.pointerId,
-      originX: e.clientX,
-      originY: e.clientY,
+      originX: ox,
+      originY: oy,
       dx: 0,
       dy: 0,
+      downTime: performance.now(),
+      maxDist: 0,
     };
     moveStickRef.current = next;
     setMoveStick(next);
@@ -120,8 +169,8 @@ export function MobileFlightControls({
       const cur = moveStickRef.current;
       if (!cur.active || cur.pointerId !== e.pointerId) return;
       e.stopPropagation();
-      const { dx, dy, nx, ny } = updateStickDelta(cur.originX, cur.originY, e.clientX, e.clientY);
-      const next = { ...cur, dx, dy };
+      const { dx, dy, nx, ny, dist } = updateStickDelta(cur.originX, cur.originY, e.clientX, e.clientY);
+      const next: StickState = { ...cur, dx, dy, maxDist: Math.max(cur.maxDist, dist) };
       moveStickRef.current = next;
       setMoveStick(next);
       onInput({
@@ -137,47 +186,52 @@ export function MobileFlightControls({
       const cur = moveStickRef.current;
       if (cur.pointerId !== e.pointerId) return;
       e.stopPropagation();
+      const wasTap =
+        e.type === 'pointerup' &&
+        cur.maxDist < TAP_MAX_DIST &&
+        performance.now() - cur.downTime < TAP_MAX_MS;
       moveStickRef.current = EMPTY_STICK;
       setMoveStick(EMPTY_STICK);
       onInput({ moveX: 0, moveY: 0 });
+      if (wasTap && onTapCanvas) {
+        onTapCanvas(e.clientX, e.clientY, e.pointerType === 'touch');
+      }
     },
-    [onInput],
+    [onInput, onTapCanvas],
   );
 
-  // --- Right virtual steering stick (gentle exponential curve for fine celestial aiming) ---
-  const onSteerDown = useCallback(
-    (e: React.PointerEvent<HTMLDivElement>) => {
-      e.stopPropagation();
+  // --- Right dynamic floating steering stick: spawns exactly where clicked/touched on lower-right half ---
+  const onSteerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    if (steerStickRef.current.active) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    e.stopPropagation();
+    try {
       e.currentTarget.setPointerCapture(e.pointerId);
-      const rect = e.currentTarget.getBoundingClientRect();
-      const ox = rect.left + rect.width * 0.5;
-      const oy = rect.top + rect.height * 0.5;
-      const { dx, dy, nx, ny } = updateStickDelta(ox, oy, e.clientX, e.clientY);
-      const next: StickState = {
-        active: true,
-        pointerId: e.pointerId,
-        originX: ox,
-        originY: oy,
-        dx,
-        dy,
-      };
-      steerStickRef.current = next;
-      setSteerStick(next);
-      onInput({
-        steerYaw: shapeAxis(-nx, 0.08, 1.8),
-        steerPitch: shapeAxis(-ny, 0.08, 1.8),
-      });
-    },
-    [onInput, shapeAxis, updateStickDelta],
-  );
+    } catch {
+      // Ignore if pointer capture is unavailable
+    }
+    const { ox, oy } = clampOrigin(e.clientX, e.clientY);
+    const next: StickState = {
+      active: true,
+      pointerId: e.pointerId,
+      originX: ox,
+      originY: oy,
+      dx: 0,
+      dy: 0,
+      downTime: performance.now(),
+      maxDist: 0,
+    };
+    steerStickRef.current = next;
+    setSteerStick(next);
+  }, []);
 
   const onSteerMove = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       const cur = steerStickRef.current;
       if (!cur.active || cur.pointerId !== e.pointerId) return;
       e.stopPropagation();
-      const { dx, dy, nx, ny } = updateStickDelta(cur.originX, cur.originY, e.clientX, e.clientY);
-      const next = { ...cur, dx, dy };
+      const { dx, dy, nx, ny, dist } = updateStickDelta(cur.originX, cur.originY, e.clientX, e.clientY);
+      const next: StickState = { ...cur, dx, dy, maxDist: Math.max(cur.maxDist, dist) };
       steerStickRef.current = next;
       setSteerStick(next);
       onInput({
@@ -193,11 +247,18 @@ export function MobileFlightControls({
       const cur = steerStickRef.current;
       if (cur.pointerId !== e.pointerId) return;
       e.stopPropagation();
+      const wasTap =
+        e.type === 'pointerup' &&
+        cur.maxDist < TAP_MAX_DIST &&
+        performance.now() - cur.downTime < TAP_MAX_MS;
       steerStickRef.current = EMPTY_STICK;
       setSteerStick(EMPTY_STICK);
       onInput({ steerYaw: 0, steerPitch: 0 });
+      if (wasTap && onTapCanvas) {
+        onTapCanvas(e.clientX, e.clientY, e.pointerType === 'touch');
+      }
     },
-    [onInput],
+    [onInput, onTapCanvas],
   );
 
   // --- Hold buttons (capture touch pointer so micro-drift never drops Brake/Roll/Vert) ---
@@ -261,184 +322,172 @@ export function MobileFlightControls({
   const fadeClass = controlsAwake ? 'transition-opacity duration-150' : 'transition-opacity duration-500';
 
   return (
-    <div
-      className={`pointer-events-none fixed inset-0 z-10 ${fadeClass}`}
-      style={{ opacity: visualOpacity }}
-    >
-      {/* Left flank: compact Roll Left / Roll Right (34px visual inside 44px touch target) */}
-      <div
-        className="pointer-events-auto fixed flex flex-col gap-0.5"
-        style={{
-          left: 'calc(6px + var(--safe-left))',
-          bottom: 'calc(112px + var(--safe-bottom))',
-        }}
-      >
-        <button
-          type="button"
-          aria-label="Roulis gauche"
-          onPointerDown={handleRoll(1, true)}
-          onPointerUp={handleRoll(1, false)}
-          onPointerCancel={handleRoll(1, false)}
-          onPointerLeave={handleRoll(1, false, true)}
-          className="flex h-11 w-11 touch-none items-center justify-center"
-        >
-          <span
-            className={`flex h-8 w-8 items-center justify-center rounded-full border transition-colors ${
-              rollLHeld
-                ? 'border-[#38BDF8]/70 bg-[#38BDF8]/22 text-[#38BDF8]'
-                : 'border-[#E2E8F0]/14 bg-[#080C14]/26 text-slate-300/85'
-            }`}
-          >
-            <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-          </span>
-        </button>
-        <button
-          type="button"
-          aria-label="Roulis droite"
-          onPointerDown={handleRoll(-1, true)}
-          onPointerUp={handleRoll(-1, false)}
-          onPointerCancel={handleRoll(-1, false)}
-          onPointerLeave={handleRoll(-1, false, true)}
-          className="flex h-11 w-11 touch-none items-center justify-center"
-        >
-          <span
-            className={`flex h-8 w-8 items-center justify-center rounded-full border transition-colors ${
-              rollRHeld
-                ? 'border-[#38BDF8]/70 bg-[#38BDF8]/22 text-[#38BDF8]'
-                : 'border-[#E2E8F0]/14 bg-[#080C14]/26 text-slate-300/85'
-            }`}
-          >
-            <RotateCw className="h-3.5 w-3.5" aria-hidden="true" />
-          </span>
-        </button>
-      </div>
-
-      {/* Left Floating Thumbstick Hit Zone (Thrust + Strafe) */}
+    <div className="pointer-events-none fixed inset-0 z-10">
+      {/* Left Floating Hit Zone — click/touch anywhere in lower-left half to spawn Thrust stick */}
       <div
         onPointerDown={onMoveDown}
         onPointerMove={onMoveMove}
         onPointerUp={onMoveEnd}
         onPointerCancel={onMoveEnd}
-        aria-label="Joystick de poussée"
-        className="pointer-events-auto fixed bottom-0 left-0 h-[25vh] w-[28vw] max-w-[140px] touch-none"
-      >
-        {moveStick.active ? (
-          <div
-            className="pointer-events-none fixed flex h-[82px] w-[82px] -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-[#E2E8F0]/26 bg-[#080C14]/28"
-            style={{ left: moveStick.originX, top: moveStick.originY }}
-          >
-            <div className="absolute h-[38px] w-[38px] rounded-full border border-[#E2E8F0]/10" />
-            <div
-              className="h-7 w-7 rounded-full border border-[#38BDF8]/70 bg-[#38BDF8]/22"
-              style={{
-                transform: `translate(${moveStick.dx}px, ${moveStick.dy}px)`,
-              }}
-            />
-          </div>
-        ) : (
-          <div
-            className="pointer-events-none absolute flex h-[70px] w-[70px] items-center justify-center rounded-full border border-[#E2E8F0]/14 bg-[#080C14]/20"
-            style={{
-              left: 'calc(12px + var(--safe-left))',
-              bottom: 'calc(24px + var(--safe-bottom))',
-            }}
-          >
-            <div className="h-5 w-5 rounded-full border border-[#E2E8F0]/24 bg-[#F1F5F9]/8" />
-            <span className="absolute -bottom-4 text-[8.5px] tracking-wider text-slate-400/70 whitespace-nowrap">
-              Poussée
-            </span>
-          </div>
-        )}
-      </div>
+        aria-label="Zone du joystick de poussée"
+        className="pointer-events-auto fixed bottom-0 left-0 h-[52vh] w-1/2 touch-none"
+      />
 
-      {/* Right flank: compact Vertical Up / Down (34px visual inside 44px touch target) */}
+      {/* Right Floating Hit Zone — click/touch anywhere in lower-right half to spawn Steering stick */}
       <div
-        className="pointer-events-auto fixed flex flex-col gap-0.5"
-        style={{
-          right: 'calc(6px + var(--safe-right))',
-          bottom: 'calc(112px + var(--safe-bottom))',
-        }}
-      >
-        <button
-          type="button"
-          aria-label="Monter"
-          onPointerDown={handleVert(1, true)}
-          onPointerUp={handleVert(1, false)}
-          onPointerCancel={handleVert(1, false)}
-          onPointerLeave={handleVert(1, false, true)}
-          className="flex h-11 w-11 touch-none items-center justify-center"
-        >
-          <span
-            className={`flex h-8 w-8 items-center justify-center rounded-full border transition-colors ${
-              upHeld
-                ? 'border-[#38BDF8]/70 bg-[#38BDF8]/22 text-[#38BDF8]'
-                : 'border-[#E2E8F0]/14 bg-[#080C14]/26 text-slate-300/85'
-            }`}
-          >
-            <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
-          </span>
-        </button>
-        <button
-          type="button"
-          aria-label="Descendre"
-          onPointerDown={handleVert(-1, true)}
-          onPointerUp={handleVert(-1, false)}
-          onPointerCancel={handleVert(-1, false)}
-          onPointerLeave={handleVert(-1, false, true)}
-          className="flex h-11 w-11 touch-none items-center justify-center"
-        >
-          <span
-            className={`flex h-8 w-8 items-center justify-center rounded-full border transition-colors ${
-              downHeld
-                ? 'border-[#38BDF8]/70 bg-[#38BDF8]/22 text-[#38BDF8]'
-                : 'border-[#E2E8F0]/14 bg-[#080C14]/26 text-slate-300/85'
-            }`}
-          >
-            <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
-          </span>
-        </button>
-      </div>
+        onPointerDown={onSteerDown}
+        onPointerMove={onSteerMove}
+        onPointerUp={onSteerEnd}
+        onPointerCancel={onSteerEnd}
+        aria-label="Zone du joystick de direction"
+        className="pointer-events-auto fixed bottom-0 right-0 h-[52vh] w-1/2 touch-none"
+      />
 
-      {/* Right Virtual Steering Stick */}
-      <div
-        className="pointer-events-none fixed"
-        style={{
-          right: 'calc(12px + var(--safe-right))',
-          bottom: 'calc(24px + var(--safe-bottom))',
-        }}
-      >
+      {/* Spawned Left Thrust/Strafe Joystick (only rendered while pressed) */}
+      {moveStick.active && (
         <div
-          onPointerDown={onSteerDown}
-          onPointerMove={onSteerMove}
-          onPointerUp={onSteerEnd}
-          onPointerCancel={onSteerEnd}
-          aria-label="Joystick de direction"
-          className="pointer-events-auto relative flex h-[70px] w-[70px] touch-none items-center justify-center rounded-full border border-[#E2E8F0]/16 bg-[#080C14]/22"
+          className="pointer-events-none fixed flex h-[86px] w-[86px] -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-[#E2E8F0]/28 bg-[#080C14]/38"
+          style={{ left: moveStick.originX, top: moveStick.originY }}
         >
-          <div className="pointer-events-none absolute h-[36px] w-[36px] rounded-full border border-[#E2E8F0]/10" />
+          <div className="absolute h-[40px] w-[40px] rounded-full border border-[#E2E8F0]/12" />
           <div
-            className={`pointer-events-none h-6 w-6 rounded-full border ${
-              steerStick.active
-                ? 'border-[#38BDF8]/75 bg-[#38BDF8]/24'
-                : 'border-[#E2E8F0]/26 bg-[#F1F5F9]/8'
-            }`}
+            className="h-7 w-7 rounded-full border border-[#38BDF8]/80 bg-[#38BDF8]/26"
             style={{
-              transform: `translate(${steerStick.dx}px, ${steerStick.dy}px)`,
-              transition: steerStick.active
-                ? 'none'
-                : 'transform 140ms cubic-bezier(0.16, 1, 0.3, 1)',
+              transform: `translate(${moveStick.dx}px, ${moveStick.dy}px)`,
             }}
           />
-          <span className="pointer-events-none absolute -bottom-4 text-[8.5px] tracking-wider text-slate-400/70 whitespace-nowrap">
+          <span className="absolute -bottom-5 rounded bg-[#06090F]/60 px-1.5 py-0.5 text-[9px] tracking-wider text-slate-200 whitespace-nowrap">
+            Poussée
+          </span>
+        </div>
+      )}
+
+      {/* Spawned Right Steering Joystick (only rendered while pressed) */}
+      {steerStick.active && (
+        <div
+          className="pointer-events-none fixed flex h-[86px] w-[86px] -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-[#E2E8F0]/28 bg-[#080C14]/38"
+          style={{ left: steerStick.originX, top: steerStick.originY }}
+        >
+          <div className="absolute h-[40px] w-[40px] rounded-full border border-[#E2E8F0]/12" />
+          <div
+            className="h-7 w-7 rounded-full border border-[#38BDF8]/80 bg-[#38BDF8]/26"
+            style={{
+              transform: `translate(${steerStick.dx}px, ${steerStick.dy}px)`,
+            }}
+          />
+          <span className="absolute -bottom-5 rounded bg-[#06090F]/60 px-1.5 py-0.5 text-[9px] tracking-wider text-slate-200 whitespace-nowrap">
             Cap
           </span>
         </div>
-      </div>
+      )}
 
-      {/* Bottom-center compact Brake (hold) + Cruise (toggle) */}
+      {/* Left flank: optional Roll Left / Roll Right */}
+      {show6Dof && (
+        <div
+          className={`pointer-events-auto fixed flex flex-col gap-0.5 ${fadeClass}`}
+          style={{
+            opacity: barOpacity,
+            left: 'calc(6px + var(--safe-left))',
+            bottom: 'calc(112px + var(--safe-bottom))',
+          }}
+        >
+          <button
+            type="button"
+            aria-label="Roulis gauche"
+            onPointerDown={handleRoll(1, true)}
+            onPointerUp={handleRoll(1, false)}
+            onPointerCancel={handleRoll(1, false)}
+            onPointerLeave={handleRoll(1, false, true)}
+            className="flex h-11 w-11 touch-none items-center justify-center"
+          >
+            <span
+              className={`flex h-8 w-8 items-center justify-center rounded-full border transition-colors ${
+                rollLHeld
+                  ? 'border-[#38BDF8]/70 bg-[#38BDF8]/22 text-[#38BDF8]'
+                  : 'border-[#E2E8F0]/14 bg-[#080C14]/42 text-slate-200'
+              }`}
+            >
+              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+            </span>
+          </button>
+          <button
+            type="button"
+            aria-label="Roulis droite"
+            onPointerDown={handleRoll(-1, true)}
+            onPointerUp={handleRoll(-1, false)}
+            onPointerCancel={handleRoll(-1, false)}
+            onPointerLeave={handleRoll(-1, false, true)}
+            className="flex h-11 w-11 touch-none items-center justify-center"
+          >
+            <span
+              className={`flex h-8 w-8 items-center justify-center rounded-full border transition-colors ${
+                rollRHeld
+                  ? 'border-[#38BDF8]/70 bg-[#38BDF8]/22 text-[#38BDF8]'
+                  : 'border-[#E2E8F0]/14 bg-[#080C14]/42 text-slate-200'
+              }`}
+            >
+              <RotateCw className="h-3.5 w-3.5" aria-hidden="true" />
+            </span>
+          </button>
+        </div>
+      )}
+
+      {/* Right flank: optional Vertical Up / Down */}
+      {show6Dof && (
+        <div
+          className={`pointer-events-auto fixed flex flex-col gap-0.5 ${fadeClass}`}
+          style={{
+            opacity: barOpacity,
+            right: 'calc(6px + var(--safe-right))',
+            bottom: 'calc(112px + var(--safe-bottom))',
+          }}
+        >
+          <button
+            type="button"
+            aria-label="Monter"
+            onPointerDown={handleVert(1, true)}
+            onPointerUp={handleVert(1, false)}
+            onPointerCancel={handleVert(1, false)}
+            onPointerLeave={handleVert(1, false, true)}
+            className="flex h-11 w-11 touch-none items-center justify-center"
+          >
+            <span
+              className={`flex h-8 w-8 items-center justify-center rounded-full border transition-colors ${
+                upHeld
+                  ? 'border-[#38BDF8]/70 bg-[#38BDF8]/22 text-[#38BDF8]'
+                  : 'border-[#E2E8F0]/14 bg-[#080C14]/42 text-slate-200'
+              }`}
+            >
+              <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
+            </span>
+          </button>
+          <button
+            type="button"
+            aria-label="Descendre"
+            onPointerDown={handleVert(-1, true)}
+            onPointerUp={handleVert(-1, false)}
+            onPointerCancel={handleVert(-1, false)}
+            onPointerLeave={handleVert(-1, false, true)}
+            className="flex h-11 w-11 touch-none items-center justify-center"
+          >
+            <span
+              className={`flex h-8 w-8 items-center justify-center rounded-full border transition-colors ${
+                downHeld
+                  ? 'border-[#38BDF8]/70 bg-[#38BDF8]/22 text-[#38BDF8]'
+                  : 'border-[#E2E8F0]/14 bg-[#080C14]/42 text-slate-200'
+              }`}
+            >
+              <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
+            </span>
+          </button>
+        </div>
+      )}
+
+      {/* Bottom-center compact Brake (hold) + Cruise (toggle) + 6D */}
       <div
-        className="pointer-events-auto fixed left-1/2 -translate-x-1/2 flex items-center gap-1"
+        className={`pointer-events-auto fixed left-1/2 -translate-x-1/2 flex items-center gap-1 ${fadeClass}`}
         style={{
+          opacity: barOpacity,
           bottom: 'calc(10px + var(--safe-bottom))',
         }}
       >
@@ -454,8 +503,8 @@ export function MobileFlightControls({
           <span
             className={`flex h-8 items-center justify-center gap-1 rounded-md border px-2 text-[9.5px] font-medium transition-colors whitespace-nowrap ${
               brakeHeld
-                ? 'border-[#F59E0B]/75 bg-[#F59E0B]/22 text-[#F59E0B]'
-                : 'border-[#E2E8F0]/14 bg-[#080C14]/30 text-slate-200/85'
+                ? 'border-[#F59E0B]/75 bg-[#F59E0B]/24 text-[#F59E0B]'
+                : 'border-[#E2E8F0]/18 bg-[#06090F]/58 text-slate-100'
             }`}
           >
             <OctagonX className="h-3 w-3 shrink-0" aria-hidden="true" />
@@ -465,18 +514,38 @@ export function MobileFlightControls({
         <button
           type="button"
           aria-label="Basculer mode croisière"
+          onPointerDown={(e) => e.stopPropagation()}
           onClick={onToggleCruise}
           className="flex min-h-[44px] touch-none items-center justify-center px-0.5"
         >
           <span
             className={`flex h-8 items-center justify-center gap-1 rounded-md border px-2 text-[9.5px] font-medium transition-colors whitespace-nowrap ${
               cruiseActive
-                ? 'border-[#38BDF8]/75 bg-[#38BDF8]/22 text-[#38BDF8]'
-                : 'border-[#E2E8F0]/14 bg-[#080C14]/30 text-slate-200/85'
+                ? 'border-[#38BDF8]/75 bg-[#06090F]/66 text-[#7DD3FC]'
+                : 'border-[#E2E8F0]/18 bg-[#06090F]/58 text-slate-100'
             }`}
           >
             <Gauge className="h-3 w-3 shrink-0" aria-hidden="true" />
             <span>Croisière</span>
+          </span>
+        </button>
+        <button
+          type="button"
+          aria-label="Basculer contrôles 6 axes"
+          aria-pressed={show6Dof}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={() => setShow6Dof((prev) => !prev)}
+          className="flex min-h-[44px] touch-none items-center justify-center px-0.5"
+        >
+          <span
+            className={`flex h-8 items-center justify-center gap-1 rounded-md border px-2 text-[9.5px] font-medium transition-colors whitespace-nowrap ${
+              show6Dof
+                ? 'border-[#38BDF8]/75 bg-[#06090F]/66 text-[#7DD3FC]'
+                : 'border-[#E2E8F0]/18 bg-[#06090F]/58 text-slate-200'
+            }`}
+          >
+            <Sliders className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span>6D</span>
           </span>
         </button>
       </div>

@@ -117,22 +117,24 @@ void main() {
   float cloudFine = fbm5(gDir * 7.8 - warp * 1.4 + uSeedOff * 1.4);
   float softGas = smoothstep(0.32, 0.84, cloudMacro * 0.6 + cloudFine * 0.4);
 
-  float riftNoise = smoothstep(0.36, 0.68, cloudFine * 0.65 + cloudMacro * 0.35);
-  float dustExtinction = 1.0 - exp(-lat * lat * 120.0) * riftNoise * 0.86;
+  float riftNoise = smoothstep(0.32, 0.70, cloudFine * 0.65 + cloudMacro * 0.35);
+  float bokGlobule = smoothstep(0.62, 0.88, vnoise(gDir * 22.0 + warp * 2.4)) * exp(-lat * lat * 95.0);
+  float dustExtinction = 1.0 - clamp(exp(-lat * lat * 120.0) * riftNoise * 0.88 + bokGlobule * 0.42, 0.0, 0.94);
 
-  float microDust = pow(clamp(vnoise(gDir * 210.0 + warp * 5.0), 0.0, 1.0), 3.8);
-  float bulge = pow(max(0.0, gDir.z), 4.8) * exp(-lat * lat * 16.0);
-  float bulgeWide = pow(max(0.0, gDir.z), 2.2) * bandMid;
+  float microDust = pow(clamp(vnoise(gDir * 220.0 + warp * 5.0), 0.0, 1.0), 3.6);
+  float bulge = pow(max(0.0, gDir.z), 4.6) * exp(-lat * lat * 15.0);
+  float bulgeWide = pow(max(0.0, gDir.z), 2.1) * bandMid;
 
   // Deep pitch-black cosmic void across ~75% of the sky
-  vec3 col = vec3(0.0025, 0.004, 0.0085);
+  vec3 col = vec3(0.0022, 0.0038, 0.0082);
 
-  vec3 armMist = vec3(0.042, 0.075, 0.155) * bandMid * smoothstep(0.36, 0.82, cloudMacro);
-  vec3 coreGlow = vec3(0.32, 0.20, 0.11) * bulge + vec3(0.11, 0.095, 0.14) * bulgeWide;
-  vec3 starMist = mix(vec3(0.065, 0.105, 0.19), vec3(0.26, 0.20, 0.15), bulge * 0.75)
-                * bandNarrow * (0.28 + 0.62 * cloudMacro + microDust * 0.75);
+  vec3 armMist = vec3(0.046, 0.082, 0.168) * bandMid * smoothstep(0.34, 0.82, cloudMacro);
+  vec3 coreGlow = vec3(0.36, 0.22, 0.12) * bulge + vec3(0.12, 0.10, 0.16) * bulgeWide;
+  vec3 goldFilament = vec3(0.28, 0.17, 0.08) * bandNarrow * smoothstep(0.45, 0.82, cloudFine) * (1.0 - dustExtinction) * 0.85;
+  vec3 starMist = mix(vec3(0.072, 0.115, 0.21), vec3(0.28, 0.22, 0.16), bulge * 0.75)
+                * bandNarrow * (0.28 + 0.64 * cloudMacro + microDust * 0.85);
 
-  col += (armMist + coreGlow + starMist) * dustExtinction;
+  col += (armMist + coreGlow + starMist) * dustExtinction + goldFilament;
 
   // Tightly localized emission & reflection nebulae
   float n1Prox = smoothstep(0.84, 0.985, dot(dir, normalize(vec3(-0.56, 0.24, -0.79))));
@@ -147,12 +149,15 @@ void main() {
   float n3Mask = smoothstep(0.44, 0.86, cloudFine * 0.7 + cloudMacro * 0.3);
   col += mix(vec3(0.10, 0.045, 0.19), vec3(0.21, 0.08, 0.16), softGas) * n3Prox * n3Mask;
 
-  // Distant spiral & elliptical galaxies
+  // Distant spiral & edge-on galaxies (deep-field cosmic depth)
   col += evalDistantGalaxy(dir, normalize(vec3(0.42, 0.72, 0.55)), vec3(1.0, 0.0, 0.0), 0.062, 2.35, 0.48, vec3(0.95, 0.80, 0.58), vec3(0.42, 0.64, 0.96), cloudFine);
   col += evalDistantGalaxy(dir, normalize(vec3(-0.74, -0.52, 0.42)), vec3(0.0, 1.0, 0.0), 0.044, 1.75, -0.62, vec3(0.92, 0.76, 0.52), vec3(0.55, 0.72, 0.98), cloudMacro);
   col += evalDistantGalaxy(dir, normalize(vec3(-0.28, -0.78, -0.56)), vec3(0.0, 0.0, 1.0), 0.036, 2.90, 1.05, vec3(0.95, 0.84, 0.68), vec3(0.68, 0.56, 0.90), cloudFine);
   col += evalDistantGalaxy(dir, normalize(vec3(0.84, 0.36, -0.40)), vec3(0.0, 1.0, 0.0), 0.032, 1.35, 0.15, vec3(0.96, 0.86, 0.72), vec3(0.75, 0.82, 0.95), cloudMacro);
   col += evalDistantGalaxy(dir, normalize(vec3(-0.46, 0.68, 0.56)), vec3(1.0, 0.0, 0.0), 0.028, 2.15, -1.12, vec3(0.90, 0.74, 0.56), vec3(0.46, 0.68, 0.94), cloudFine);
+  col += evalDistantGalaxy(dir, normalize(vec3(0.18, -0.44, 0.88)), vec3(1.0, 0.0, 0.0), 0.040, 3.80, 0.32, vec3(0.98, 0.84, 0.60), vec3(0.58, 0.74, 0.96), cloudFine);
+  col += evalDistantGalaxy(dir, normalize(vec3(-0.90, 0.28, -0.34)), vec3(0.0, 1.0, 0.0), 0.026, 1.65, 0.86, vec3(0.94, 0.78, 0.54), vec3(0.72, 0.54, 0.92), cloudMacro);
+  col += evalDistantGalaxy(dir, normalize(vec3(0.58, -0.70, -0.42)), vec3(0.0, 0.0, 1.0), 0.030, 3.10, -0.45, vec3(0.96, 0.88, 0.72), vec3(0.44, 0.78, 0.92), cloudFine);
 
   gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
 }
@@ -268,7 +273,7 @@ export function buildSpaceEnvironment(
   skyGroup.add(domeMesh);
 
   // Subtle floating-origin space dust streaks around spacecraft (suppressed during Boost)
-  const dustCount = isMobile ? 160 : 320;
+  const dustCount = isMobile ? 96 : 320;
   const dustBox = 240;
   const dustRng = new SeededRng(hashIntegers(seed, 4201));
   const dustBase = new Float32Array(dustCount * 3);
@@ -335,19 +340,25 @@ export function buildSpaceEnvironment(
     const dirZ = velocity.z * invSpeed;
     const streakLen = Math.min(20, 0.3 + speed * 0.045);
 
-    const wrap = (v: number) => {
-      let r = ((v + dustBox) % (dustBox * 2));
-      if (r < 0) r += dustBox * 2;
-      return r - dustBox;
-    };
+    const span = dustBox * 2;
+    const dx = velocity.x * dt;
+    const dy = velocity.y * dt;
+    const dz = velocity.z * dt;
 
     for (let i = 0; i < dustCount; i++) {
-      let x = wrap(dustBase[i * 3] - velocity.x * dt);
-      let y = wrap(dustBase[i * 3 + 1] - velocity.y * dt);
-      let z = wrap(dustBase[i * 3 + 2] - velocity.z * dt);
-      dustBase[i * 3] = x;
-      dustBase[i * 3 + 1] = y;
-      dustBase[i * 3 + 2] = z;
+      const base = i * 3;
+      let x = dustBase[base] - dx;
+      let y = dustBase[base + 1] - dy;
+      let z = dustBase[base + 2] - dz;
+      if (x > dustBox) x -= span;
+      else if (x < -dustBox) x += span;
+      if (y > dustBox) y -= span;
+      else if (y < -dustBox) y += span;
+      if (z > dustBox) z -= span;
+      else if (z < -dustBox) z += span;
+      dustBase[base] = x;
+      dustBase[base + 1] = y;
+      dustBase[base + 2] = z;
 
       const idx = i * 2;
       posAttr.setXYZ(idx, x, y, z);

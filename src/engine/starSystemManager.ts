@@ -190,6 +190,11 @@ const _sunDir = new THREE.Vector3(0.68, 0.24, -0.69).normalize();
 const _pickProj = new THREE.Vector3();
 const _pickDir = new THREE.Vector3();
 const _pickWorld = new THREE.Vector3();
+const _zeroVec = new THREE.Vector3();
+const _hostTargetPosScratch = new THREE.Vector3();
+const _starTargetPosScratch = new THREE.Vector3();
+const _galaxyTargetPosScratch = new THREE.Vector3();
+const _planetTargetPosScratch = new THREE.Vector3();
 
 const GALACTIC_STAR_VERT = /* glsl */ `
 #include <common>
@@ -197,13 +202,19 @@ const GALACTIC_STAR_VERT = /* glsl */ `
 
 attribute float aSize;
 uniform float uPixelRatio;
+uniform float uTime;
 
 varying vec3 vColor;
+varying float vTwinkle;
+varying float vBright;
 
 void main() {
   vColor = color;
+  float phase = fract(dot(position.xyz, vec3(0.00017, 0.00031, 0.00023))) * 6.283185;
+  vTwinkle = 0.86 + 0.14 * sin(uTime * (1.2 + fract(phase) * 2.1) + phase);
+  vBright = smoothstep(2.6, 4.1, aSize);
   vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
-  gl_PointSize = clamp(aSize * uPixelRatio, 1.5, 9.5);
+  gl_PointSize = clamp(aSize * uPixelRatio * (1.0 + vBright * 0.45), 1.5, 13.5);
   gl_Position = projectionMatrix * mvPosition;
   #include <logdepthbuf_vertex>
 }
@@ -214,6 +225,8 @@ const GALACTIC_STAR_FRAG = /* glsl */ `
 #include <logdepthbuf_pars_fragment>
 
 varying vec3 vColor;
+varying float vTwinkle;
+varying float vBright;
 
 void main() {
   #include <logdepthbuf_fragment>
@@ -221,10 +234,15 @@ void main() {
   float r2 = dot(uv, uv) * 4.0;
   if (r2 > 1.0) discard;
 
-  float halo = exp(-r2 * 4.2);
+  float halo = exp(-r2 * 4.4);
   float core = exp(-r2 * 18.0);
-  vec3 col = vColor * halo * 0.85 + vec3(1.0) * core * 0.72;
-  float alpha = clamp(halo * 0.92 + core * 0.5, 0.0, 1.0);
+  // Subtle telescopic cross diffraction spikes strictly on the brightest neighbor stars
+  float spikeX = exp(-abs(uv.y) * 28.0) * exp(-abs(uv.x) * 4.8);
+  float spikeY = exp(-abs(uv.x) * 28.0) * exp(-abs(uv.y) * 4.8);
+  float spikes = (spikeX + spikeY) * vBright * 0.55;
+
+  vec3 col = vColor * (halo * 0.86 + spikes) + vec3(1.0) * core * 0.78;
+  float alpha = clamp((halo * 0.92 + core * 0.52 + spikes * 0.85) * vTwinkle, 0.0, 1.0);
   gl_FragColor = vec4(col * alpha, alpha);
 }
 `;
@@ -249,6 +267,7 @@ const STAR_FRAG = /* glsl */ `
 #include <common>
 #include <logdepthbuf_pars_fragment>
 uniform float uTime;
+uniform float uIsMobile;
 uniform vec3 uCoreColor;
 uniform vec3 uEdgeColor;
 varying vec3 vObjPos;
@@ -281,22 +300,33 @@ float snoise(vec3 x) {
   );
 }
 
-// 3D Voronoi cellular hydrogen convection granules (boiling plasma cells)
+// Staggered 2x2x2 (8-cell) Voronoi cellular convection granules (~3.4x faster with zero seams)
 float plasmaCells(vec3 p) {
-  vec3 i = floor(p);
-  vec3 f = fract(p);
+  vec3 base = floor(p - 0.5);
+  vec3 f = p - base;
   float minD = 2.0;
-  for (int dz = -1; dz <= 1; dz++) {
-    for (int dy = -1; dy <= 1; dy++) {
-      for (int dx = -1; dx <= 1; dx++) {
+  for (int dz = 0; dz <= 1; dz++) {
+    for (int dy = 0; dy <= 1; dy++) {
+      for (int dx = 0; dx <= 1; dx++) {
         vec3 off = vec3(float(dx), float(dy), float(dz));
-        vec3 rnd = hash33(i + off);
-        vec3 diff = off + 0.5 + 0.38 * sin(uTime * 0.45 + 6.2831 * rnd) - f;
+        vec3 rnd = hash33(base + off);
+        vec3 diff = off + 0.5 + 0.34 * sin(uTime * 0.45 + 6.2831 * rnd) - f;
         minD = min(minD, dot(diff, diff));
       }
     }
   }
   return sqrt(minD);
+}
+
+float fbm3(vec3 p) {
+  float v = 0.0;
+  float a = 0.5;
+  for (int i = 0; i < 3; i++) {
+    v += a * snoise(p);
+    p = p * 2.15 + vec3(13.7, -7.2, 5.4);
+    a *= 0.5;
+  }
+  return v;
 }
 
 float fbm(vec3 p) {
@@ -315,19 +345,26 @@ void main() {
   vec3 p = vObjPos;
   float t = uTime * 0.065;
 
-  // Gentle convective turbulence + fine boiling solar granulation (tight cells, no muddy blotches)
-  vec3 warp = vec3(
-    fbm(p * 4.2 + vec3(t, -t * 0.35, 0.0)),
-    fbm(p * 4.2 + vec3(0.0, t * 0.5, -t * 0.4) + 4.1),
-    fbm(p * 4.2 + vec3(-t * 0.4, 0.0, t * 0.6) + 8.3)
-  ) * 0.14;
+  vec3 warp = (uIsMobile > 0.5
+    ? vec3(
+        fbm3(p * 4.2 + vec3(t, -t * 0.35, 0.0)),
+        fbm3(p * 4.2 + vec3(0.0, t * 0.5, -t * 0.4) + 4.1),
+        fbm3(p * 4.2 + vec3(-t * 0.4, 0.0, t * 0.6) + 8.3)
+      )
+    : vec3(
+        fbm(p * 4.2 + vec3(t, -t * 0.35, 0.0)),
+        fbm(p * 4.2 + vec3(0.0, t * 0.5, -t * 0.4) + 4.1),
+        fbm(p * 4.2 + vec3(-t * 0.4, 0.0, t * 0.6) + 8.3)
+      )) * 0.14;
 
-  float macroBrightness = fbm((p + warp) * 5.8 + vec3(t * 0.3));
+  float macroBrightness = fbm3((p + warp) * 5.8 + vec3(t * 0.3));
   float granules = 1.0 - smoothstep(0.04, 0.78, plasmaCells((p + warp * 0.5) * 26.0));
-  float fineCells = 1.0 - smoothstep(0.05, 0.74, plasmaCells(p * 56.0 + vec3(t * 0.85)));
+  float fineCells = uIsMobile > 0.5
+    ? 0.5 + 0.5 * snoise(p * 56.0 + vec3(t * 0.85))
+    : 1.0 - smoothstep(0.05, 0.74, plasmaCells(p * 56.0 + vec3(t * 0.85)));
 
   // Rare, compact realistic sunspot pores (~2-3% disc coverage) with bright faculae rims
-  float spotNoise = fbm(p * 8.5 - warp * 1.1) * 0.65 + snoise(p * 17.5 + warp) * 0.35;
+  float spotNoise = fbm3(p * 8.5 - warp * 1.1) * 0.65 + snoise(p * 17.5 + warp) * 0.35;
   float umbra = smoothstep(0.185, 0.125, spotNoise);
   float penumbra = smoothstep(0.225, 0.175, spotNoise) * (1.0 - umbra);
   float faculae = smoothstep(0.22, 0.255, spotNoise) * (1.0 - smoothstep(0.255, 0.31, spotNoise));
@@ -335,20 +372,21 @@ void main() {
   float ndv = clamp(dot(normalize(vWorldNormal), normalize(vViewDir)), 0.0, 1.0);
   float limb = pow(ndv, 0.44);
 
-  // Blazing HDR incandescent photosphere (white-hot center -> golden fiery limb darkening)
-  vec3 whiteHot = mix(uCoreColor, vec3(1.0, 0.99, 0.94), 0.76) * 1.78;
-  vec3 warmCell = mix(uEdgeColor, uCoreColor, 0.55) * 1.12;
-  float cellMix = clamp(granules * 0.65 + fineCells * 0.35, 0.0, 1.0);
-  vec3 photosphere = mix(warmCell, whiteHot, 0.36 + 0.64 * cellMix);
-  photosphere *= mix(0.92, 1.14, macroBrightness);
+  // Blazing HDR incandescent photosphere (rich convective contrast + golden fiery limb darkening)
+  vec3 whiteHot = mix(uCoreColor, vec3(1.0, 0.99, 0.94), 0.80) * 1.92;
+  vec3 warmCell = mix(uEdgeColor, uCoreColor, 0.45) * 1.04;
+  float cellMix = clamp(pow(granules, 1.15) * 0.68 + fineCells * 0.32, 0.0, 1.0);
+  vec3 photosphere = mix(warmCell, whiteHot, 0.30 + 0.70 * cellMix);
+  photosphere *= mix(0.88, 1.18, macroBrightness);
 
-  vec3 col = mix(uEdgeColor * 1.05, photosphere, 0.42 + 0.58 * limb);
-  col = mix(col, uEdgeColor * 0.28, penumbra * 0.55);
-  col = mix(col, vec3(0.08, 0.025, 0.008), umbra * 0.88);
-  col += (uCoreColor + vec3(0.45)) * faculae * 0.45;
+  vec3 col = mix(uEdgeColor * 1.02, photosphere, 0.38 + 0.62 * limb);
+  col = mix(col, uEdgeColor * 0.24, penumbra * 0.58);
+  col = mix(col, vec3(0.06, 0.018, 0.006), umbra * 0.90);
+  col += (uCoreColor + vec3(0.48)) * faculae * 0.58;
 
-  // Blinding chromosphere rim scatter
-  col += mix(uEdgeColor, vec3(1.0, 0.95, 0.82), 0.45) * pow(1.0 - ndv, 3.0) * 0.75;
+  // Blinding chromosphere rim scatter with subtle magnetic flare surge
+  float rimSurge = 0.85 + 0.25 * snoise(p * 11.0 + vec3(t * 2.2, -t * 1.4, t * 1.8));
+  col += mix(uEdgeColor, vec3(1.0, 0.95, 0.82), 0.48) * pow(1.0 - ndv, 2.8) * 0.92 * rimSurge;
 
   gl_FragColor = vec4(col, 1.0);
 }
@@ -421,11 +459,11 @@ void main() {
                       * snoise(windDir * 19.0 - vec3(t * 0.7));
   windStreamers = pow(clamp(windStreamers * 1.45, 0.0, 1.0), 1.6);
 
-  float alpha = clamp(innerLimb * (0.42 + prominences * 0.95) + outerWindFade * windStreamers * 0.85, 0.0, 0.95);
+  float alpha = clamp(innerLimb * (0.48 + prominences * 1.08) + outerWindFade * windStreamers * 0.95, 0.0, 0.96);
   if (alpha < 0.01) discard;
 
-  vec3 col = mix(uEdgeColor, mix(uCoreColor, vec3(1.0, 0.98, 0.92), 0.55), prominences * 0.65 + windStreamers * 0.35);
-  col *= 1.15 + prominences * 0.9 + windStreamers * 0.55;
+  vec3 col = mix(uEdgeColor, mix(uCoreColor, vec3(1.0, 0.98, 0.92), 0.58), prominences * 0.68 + windStreamers * 0.36);
+  col *= 1.24 + prominences * 1.05 + windStreamers * 0.65;
   gl_FragColor = vec4(col * alpha, alpha);
 }
 `;
@@ -487,6 +525,7 @@ export class StarSystemManager {
 
   private neighborGroup: THREE.Group;
   private galacticPoints: THREE.Points | null = null;
+  private galacticStarMat: THREE.ShaderMaterial | null = null;
   private neighborEntries: Array<{
     spec: NeighborStarSpec;
     dir: THREE.Vector3;
@@ -497,6 +536,14 @@ export class StarSystemManager {
 
   private transientGeos: THREE.BufferGeometry[] = [];
   private transientMats: THREE.Material[] = [];
+  private updateResult: SystemUpdateResult = {
+    sunDirection: _sunDir,
+    closestBody: null,
+    closestSurfaceDist: Infinity,
+    closestAltInfo: null,
+    activeLod: 0,
+    activePatches: 0,
+  };
 
   constructor(
     universeSeed: number,
@@ -544,6 +591,7 @@ export class StarSystemManager {
     if (this.galacticPoints) {
       this.neighborGroup.remove(this.galacticPoints);
       this.galacticPoints = null;
+      this.galacticStarMat = null;
     }
     this.neighborEntries.length = 0;
     this.featuredMenuNeighbors.length = 0;
@@ -573,13 +621,18 @@ export class StarSystemManager {
     const starGroup = new THREE.Group();
     starGroup.name = `HostStar_${spec.star.name}`;
 
-    const discGeo = new THREE.SphereGeometry(spec.star.radius, 80, 56);
+    const discGeo = new THREE.SphereGeometry(
+      spec.star.radius,
+      this.isMobile ? 44 : 80,
+      this.isMobile ? 32 : 56,
+    );
     this.transientGeos.push(discGeo);
     const discMat = new THREE.ShaderMaterial({
       vertexShader: STAR_VERT,
       fragmentShader: STAR_FRAG,
       uniforms: {
         uTime: { value: 0 },
+        uIsMobile: { value: this.isMobile ? 1.0 : 0.0 },
         uCoreColor: { value: new THREE.Color(spec.star.colorHex) },
         uEdgeColor: { value: new THREE.Color(spec.star.coronaHex) },
       },
@@ -592,7 +645,11 @@ export class StarSystemManager {
     starGroup.add(discMesh);
 
     // 3D animated hydrogen plasma prominence & radial solar wind corona shell
-    const flareGeo = new THREE.SphereGeometry(spec.star.radius * 1.34, 64, 44);
+    const flareGeo = new THREE.SphereGeometry(
+      spec.star.radius * 1.34,
+      this.isMobile ? 36 : 64,
+      this.isMobile ? 26 : 44,
+    );
     this.transientGeos.push(flareGeo);
     const flareMat = new THREE.ShaderMaterial({
       vertexShader: STAR_FLARE_SHELL_VERT,
@@ -676,6 +733,8 @@ export class StarSystemManager {
         this.sharedPlanetTextures,
         this.workerPool,
         spec.star.lightHex,
+        this.spaceTextures.rockAlbedo,
+        this.spaceTextures.rockBump,
       );
       this.planets.push(body);
       this.systemContainer.add(body.group);
@@ -735,6 +794,7 @@ export class StarSystemManager {
       fragmentShader: GALACTIC_STAR_FRAG,
       uniforms: {
         uPixelRatio: { value: dpr },
+        uTime: { value: 0 },
       },
       vertexColors: true,
       transparent: true,
@@ -745,6 +805,7 @@ export class StarSystemManager {
       toneMapped: false,
     });
     this.transientMats.push(starMat);
+    this.galacticStarMat = starMat;
 
     const starPoints = new THREE.Points(starGeo, starMat);
     starPoints.frustumCulled = false;
@@ -782,6 +843,7 @@ export class StarSystemManager {
     cameraLocalPos: THREE.Vector3,
     shipLocalPos: THREE.Vector3,
     elapsed: number,
+    frustum?: THREE.Frustum,
   ): SystemUpdateResult {
     // 1. Update host star position & real sunDirection vector for planetary + ship lighting
     if (this.hostStarGroup) {
@@ -791,32 +853,36 @@ export class StarSystemManager {
 
       _sunDir.set(_diff.x / dist, _diff.y / dist, _diff.z / dist);
 
+      let inv = 1;
       if (dist > HOST_STAR_SHELL) {
-        const inv = HOST_STAR_SHELL / dist;
+        inv = HOST_STAR_SHELL / dist;
         this.hostStarRenderPos.set(_diff.x * inv, _diff.y * inv, _diff.z * inv);
       } else {
         this.hostStarRenderPos.set(_diff.x, _diff.y, _diff.z);
       }
       this.hostStarGroup.position.copy(this.hostStarRenderPos);
+      this.hostStarGroup.scale.setScalar(inv);
 
-      // Strictly clamp solar corona angular radius so camera NEVER enters the sprite!
-      const renderDist = Math.max(this.currentSpec.star.radius * 1.4, this.hostStarRenderPos.length());
+      const starR = this.currentSpec.star.radius;
       if (this.hostStarMat) {
         this.hostStarMat.uniforms.uTime.value = elapsed;
       }
       if (this.hostStarFlareMat) {
         this.hostStarFlareMat.uniforms.uTime.value = elapsed;
       }
+      if (this.galacticStarMat) {
+        this.galacticStarMat.uniforms.uTime.value = elapsed;
+      }
       if (this.hostStarCoronaInner) {
-        const s = Math.min(renderDist * 0.16, Math.max(this.currentSpec.star.radius * 2.5, renderDist * 0.052));
+        const s = Math.min(dist * 0.14, Math.max(starR * 2.5, dist * 0.032));
         this.hostStarCoronaInner.scale.setScalar(s);
       }
       if (this.hostStarCoronaOuter) {
-        const s = Math.min(renderDist * 0.28, Math.max(this.currentSpec.star.radius * 4.2, renderDist * 0.092));
+        const s = Math.min(dist * 0.24, Math.max(starR * 4.3, dist * 0.068));
         this.hostStarCoronaOuter.scale.setScalar(s);
       }
       if (this.hostStarAnamorphic) {
-        const w = Math.min(renderDist * 0.56, Math.max(this.currentSpec.star.radius * 9.5, renderDist * 0.18));
+        const w = Math.min(dist * 0.45, Math.max(starR * 9.5, dist * 0.14));
         const h = w * 0.095;
         this.hostStarAnamorphic.scale.set(w, h, 1);
       }
@@ -851,11 +917,11 @@ export class StarSystemManager {
       }
     }
 
-    // 3. Update every planet & moon (3-tier continuous transitions + real sunDir Fresnel atmosphere)
+    // 3. Update every planet & moon (3-tier continuous transitions + real sunDir Fresnel atmosphere + frustum culling)
     for (let i = 0; i < this.planets.length; i++) {
       const p = this.planets[i];
       const allowLod = p === closestSolidForLod;
-      p.update(origin, cameraLocalPos, shipLocalPos, elapsed, allowLod, _sunDir);
+      p.update(origin, cameraLocalPos, shipLocalPos, elapsed, allowLod, _sunDir, frustum);
     }
 
     let closestAltInfo: PlanetAltitudeInfo | null = null;
@@ -866,24 +932,30 @@ export class StarSystemManager {
     // 4. Keep entire galactic catalog centered on camera shell (planets & ship properly occlude stars via depthTest: true)
     this.neighborGroup.position.copy(cameraLocalPos);
 
-    return {
-      sunDirection: _sunDir,
-      closestBody,
-      closestSurfaceDist,
-      closestAltInfo,
-      activeLod: closestAltInfo?.maxActiveLod ?? 0,
-      activePatches: closestAltInfo?.activePatches ?? 0,
-    };
+    this.updateResult.sunDirection = _sunDir;
+    this.updateResult.closestBody = closestBody;
+    this.updateResult.closestSurfaceDist = closestSurfaceDist;
+    this.updateResult.closestAltInfo = closestAltInfo;
+    this.updateResult.activeLod = closestAltInfo?.maxActiveLod ?? 0;
+    this.updateResult.activePatches = closestAltInfo?.activePatches ?? 0;
+    return this.updateResult;
   }
 
   private buildStarTarget(
     spec: NeighborStarSpec,
     origin: HierarchicalCoords,
     cameraLocalPos: THREE.Vector3,
+    reuseScratch = false,
   ): SelectableCelestialTarget {
     diffMeters(spec.coords, origin, _diff);
     const realDist = Math.hypot(_diff.x, _diff.y, _diff.z) || 1;
     const inv = NEIGHBOR_STAR_SHELL / realDist;
+    const rx = cameraLocalPos.x + _diff.x * inv;
+    const ry = cameraLocalPos.y + _diff.y * inv;
+    const rz = cameraLocalPos.z + _diff.z * inv;
+    const renderPos = reuseScratch
+      ? _starTargetPosScratch.set(rx, ry, rz)
+      : new THREE.Vector3(rx, ry, rz);
     return {
       id: spec.id,
       kind: 'star',
@@ -891,21 +963,23 @@ export class StarSystemManager {
       kindLabel: `Étoile classe ${spec.spectralClass}`,
       coords: spec.coords,
       radius: 0,
-      renderPos: new THREE.Vector3(
-        cameraLocalPos.x + _diff.x * inv,
-        cameraLocalPos.y + _diff.y * inv,
-        cameraLocalPos.z + _diff.z * inv,
-      ),
+      renderPos,
       realDist,
       neighborRef: spec,
     };
   }
 
-  private buildHostStarTarget(origin: HierarchicalCoords): SelectableCelestialTarget {
+  private buildHostStarTarget(
+    origin: HierarchicalCoords,
+    reuseScratch = false,
+  ): SelectableCelestialTarget {
     const star = this.currentSpec.star;
     diffMeters(star.coords, origin, _diff);
     const realDist = Math.hypot(_diff.x, _diff.y, _diff.z) || 1;
     const tempK = getSpectralTempK(star.spectralClass);
+    const renderPos = reuseScratch
+      ? _hostTargetPosScratch.copy(this.hostStarRenderPos)
+      : this.hostStarRenderPos.clone();
     return {
       id: `host-star:${this.currentSpec.key}`,
       kind: 'star',
@@ -913,7 +987,7 @@ export class StarSystemManager {
       kindLabel: `Étoile ${star.spectralClass} · Fusion H · ${tempK.toLocaleString('fr-FR')} K`,
       coords: star.coords,
       radius: star.radius,
-      renderPos: this.hostStarRenderPos.clone(),
+      renderPos,
       realDist,
       isHostStar: true,
     };
@@ -923,6 +997,7 @@ export class StarSystemManager {
     gSpec: DistantGalaxySpec,
     origin: HierarchicalCoords,
     cameraLocalPos: THREE.Vector3,
+    reuseScratch = false,
   ): SelectableCelestialTarget {
     const gCoords = {
       galaxy: { ...gSpec.galaxy },
@@ -936,6 +1011,12 @@ export class StarSystemManager {
     const ux = gSpec.dir[0] / lenDir;
     const uy = gSpec.dir[1] / lenDir;
     const uz = gSpec.dir[2] / lenDir;
+    const rx = cameraLocalPos.x + ux * NEIGHBOR_STAR_SHELL;
+    const ry = cameraLocalPos.y + uy * NEIGHBOR_STAR_SHELL;
+    const rz = cameraLocalPos.z + uz * NEIGHBOR_STAR_SHELL;
+    const renderPos = reuseScratch
+      ? _galaxyTargetPosScratch.set(rx, ry, rz)
+      : new THREE.Vector3(rx, ry, rz);
     return {
       id: gSpec.id,
       kind: 'galaxy',
@@ -943,11 +1024,7 @@ export class StarSystemManager {
       kindLabel: gSpec.kindLabel,
       coords: gCoords,
       radius: 0,
-      renderPos: new THREE.Vector3(
-        cameraLocalPos.x + ux * NEIGHBOR_STAR_SHELL,
-        cameraLocalPos.y + uy * NEIGHBOR_STAR_SHELL,
-        cameraLocalPos.z + uz * NEIGHBOR_STAR_SHELL,
-      ),
+      renderPos,
       realDist,
       galaxyRef: gSpec,
     };
@@ -958,18 +1035,22 @@ export class StarSystemManager {
     origin: HierarchicalCoords,
     cameraLocalPos: THREE.Vector3,
     id: string | null,
+    reuseScratch = false,
   ): SelectableCelestialTarget | null {
     if (!id) return null;
     if (id === `host-star:${this.currentSpec.key}`) {
-      return this.buildHostStarTarget(origin);
+      return this.buildHostStarTarget(origin, reuseScratch);
     }
     const gSpec = DISTANT_GALAXIES.find((g) => g.id === id);
     if (gSpec) {
-      return this.buildGalaxyTarget(gSpec, origin, cameraLocalPos);
+      return this.buildGalaxyTarget(gSpec, origin, cameraLocalPos, reuseScratch);
     }
     const p = this.findPlanetById(id);
     if (p) {
       diffMeters(p.coords, origin, _diff);
+      const renderPos = reuseScratch
+        ? _planetTargetPosScratch.copy(p.group.position)
+        : p.group.position.clone();
       return {
         id: p.params.id,
         kind: p.params.isMoon ? 'moon' : 'planet',
@@ -977,7 +1058,7 @@ export class StarSystemManager {
         kindLabel: getBiomeFrenchLabel(p.params.biome, p.params.hasRings, p.params.isMoon),
         coords: p.coords,
         radius: p.params.radius,
-        renderPos: p.group.position.clone(),
+        renderPos,
         realDist: Math.hypot(_diff.x, _diff.y, _diff.z),
         planetRef: p,
       };
@@ -985,7 +1066,7 @@ export class StarSystemManager {
 
     const star = this.findNeighborById(id);
     if (star) {
-      return this.buildStarTarget(star, origin, cameraLocalPos);
+      return this.buildStarTarget(star, origin, cameraLocalPos, reuseScratch);
     }
     return null;
   }
@@ -996,7 +1077,7 @@ export class StarSystemManager {
    */
   public getSelectableTargets(
     origin: HierarchicalCoords,
-    cameraLocalPos: THREE.Vector3 = new THREE.Vector3(),
+    cameraLocalPos: THREE.Vector3 = _zeroVec,
     activeTargetId: string | null = null,
   ): SelectableCelestialTarget[] {
     const out: SelectableCelestialTarget[] = [];
@@ -1223,6 +1304,7 @@ export class StarSystemManager {
         colorHex: b.params.pointColor,
         hasRings: b.params.hasRings,
         distanceLabel: formatDist(shipDist),
+        parentPlanetId: b.params.parentPlanetId,
       });
     }
 

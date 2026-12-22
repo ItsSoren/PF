@@ -57,6 +57,7 @@ export interface MapBodyNode {
   colorHex: number;
   hasRings: boolean;
   distanceLabel: string;
+  parentPlanetId?: string;
 }
 
 export interface MapStarNode {
@@ -119,6 +120,7 @@ export interface FlightTelemetry {
   targetEdgeY: number;
   targetOffscreenAngle: number;
   canHyperspace: boolean;
+  autoAlignActive: boolean;
   hyperspacePhase: HyperspacePhase;
   hyperspaceFlash: number;
   progradeOnScreen: boolean;
@@ -139,6 +141,9 @@ export interface FlightTelemetry {
   planetAltitude: string;
   planetInAtmosphere: boolean;
   inGasGiant: boolean;
+  localGravityG: number;
+  atmoPressureAtm: number;
+  inEclipse: boolean;
   planetLod: number;
   planetPatches: number;
   destinations: DestinationItem[];

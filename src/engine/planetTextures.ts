@@ -20,39 +20,88 @@ export interface BakedPlanetMaps {
 /** Generate shared reusable procedural cloud, ring, rock bump, halo, and point textures. */
 export function createPlanetTextures(seed: number, maxAnisotropy: number, isMobile = false): PlanetTextureSet {
 
-  // 2. High-resolution concentric icy ring radial strip with Cassini & Encke divisions
-  const rw = 1024;
-  const rh = 32;
+  // 2. High-resolution 2048px planetary ring radial strip (C, dense B, Cassini, A, Encke, Keeler, braided F)
+  const rw = 2048;
+  const rh = 16;
   const ringCanvas = document.createElement('canvas');
   ringCanvas.width = rw;
   ringCanvas.height = rh;
   const rctx = ringCanvas.getContext('2d')!;
   const rRng = new SeededRng(hashIntegers(seed, 7202));
 
+  const smooth = (edge0: number, edge1: number, x: number): number => {
+    const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+    return t * t * (3 - 2 * t);
+  };
+
   for (let x = 0; x < rw; x++) {
     const t = x / (rw - 1);
-    const fadeIn = Math.min(1, t * 8.5);
-    const fadeOut = Math.min(1, (1 - t) * 6.5);
-    const fadeEdge = fadeIn * fadeIn * (3 - 2 * fadeIn) * (fadeOut * fadeOut * (3 - 2 * fadeOut));
-    const dCassini = Math.abs(t - 0.62);
-    const dEncke = Math.abs(t - 0.36);
-    const dFineGap = Math.abs(t - 0.81);
-    const gapC = dCassini < 0.048 ? Math.max(0.04, Math.pow(dCassini / 0.048, 2.2)) : 1.0;
-    const gapE = dEncke < 0.022 ? Math.max(0.14, Math.pow(dEncke / 0.022, 2.0)) : 1.0;
-    const gapF = dFineGap < 0.012 ? Math.max(0.22, Math.pow(dFineGap / 0.012, 2.0)) : 1.0;
-    const fine =
-      0.54 +
-      0.22 * Math.sin(t * 96.0) +
-      0.15 * Math.sin(t * 246.0 + 1.1) +
-      0.09 * Math.sin(t * 530.0 + 2.4) +
-      0.05 * rRng.signed();
-    const alpha = Math.max(0, Math.min(1, fadeEdge * gapC * gapE * gapF * fine * 0.68));
 
-    const warmShift = Math.sin(t * 14.0) * 12;
-    const r = Math.min(255, Math.max(0, Math.floor(196 + t * 28 + warmShift + rRng.range(-4, 4))));
-    const g = Math.min(255, Math.max(0, Math.floor(200 + t * 22 + warmShift * 0.6 + rRng.range(-4, 4))));
-    const b = Math.min(255, Math.max(0, Math.floor(210 + t * 24 + rRng.range(-4, 4))));
+    // Zone optical depth envelope matching gap-aware 3D asteroid sampler
+    let env = 0;
+    if (t < 0.21) {
+      // C-ring (dusky translucent inner crepe band)
+      env = smooth(0.015, 0.09, t) * (0.16 + 0.12 * Math.sin(t * 210.0) + 0.06 * Math.sin(t * 640.0));
+    } else if (t < 0.565) {
+      // B-ring (dense, richly striated warm ivory & dusty silicate ice)
+      const rampIn = smooth(0.20, 0.25, t);
+      const rampOut = 1 - smooth(0.545, 0.568, t);
+      env = (0.70 + 0.30 * rampIn) * rampOut;
+    } else if (t < 0.662) {
+      // Cassini Division (crisp dark gap with whisper-thin inner dust strand)
+      const centerStrand = Math.exp(-Math.pow((t - 0.614) / 0.008, 2)) * 0.14;
+      env = 0.025 + centerStrand;
+    } else if (t < 0.915) {
+      // A-ring (structured ice lanes with sharp Encke & Keeler gaps)
+      const rampIn = smooth(0.658, 0.678, t);
+      const rampOut = 1 - smooth(0.90, 0.918, t);
+      const encke = 1 - 0.94 * Math.exp(-Math.pow((t - 0.808) / 0.007, 2));
+      const keeler = 1 - 0.88 * Math.exp(-Math.pow((t - 0.888) / 0.0032, 2));
+      env = 0.66 * rampIn * rampOut * encke * keeler;
+    } else {
+      // Delicate outer braided F-ring thread
+      const fBand = Math.exp(-Math.pow((t - 0.962) / 0.009, 2));
+      const fSub = Math.exp(-Math.pow((t - 0.944) / 0.004, 2)) * 0.35;
+      env = (fBand * 0.58 + fSub) * (1 - smooth(0.985, 1.0, t));
+    }
 
+    // Fine multi-frequency resonance ringlets (zero repetitive 3-sine banding)
+    const r1 = 0.62 + 0.20 * Math.sin(t * 142.0 + 0.4);
+    const r2 = 0.84 + 0.16 * Math.sin(t * 428.0 + 1.9);
+    const r3 = 0.88 + 0.12 * Math.cos(t * 1160.0 + 3.1);
+    const r4 = 0.92 + 0.08 * Math.sin(t * 2650.0 + rRng.range(-0.35, 0.35));
+    const grain = 0.93 + 0.07 * rRng.nextFloat();
+
+    const alpha = Math.max(0, Math.min(0.94, env * r1 * r2 * r3 * r4 * grain));
+
+    // Realistic silicate/dirty-ice radial mineral shifts:
+    // C-ring cooler slate, B-ring warm cream-sand, A-ring paler blue-grey frost
+    let cr = 186;
+    let cg = 182;
+    let cb = 174;
+    if (t < 0.21) {
+      cr = 128 + rRng.range(-6, 6);
+      cg = 132 + rRng.range(-6, 6);
+      cb = 142 + rRng.range(-6, 6);
+    } else if (t < 0.565) {
+      const bandWarm = Math.sin(t * 88.0) * 14 + Math.sin(t * 310.0) * 9;
+      cr = 204 + bandWarm + rRng.range(-5, 5);
+      cg = 192 + bandWarm * 0.82 + rRng.range(-5, 5);
+      cb = 174 + bandWarm * 0.52 + rRng.range(-5, 5);
+    } else if (t < 0.915) {
+      const frostShift = Math.sin(t * 135.0) * 10;
+      cr = 172 + frostShift * 0.6 + rRng.range(-5, 5);
+      cg = 180 + frostShift * 0.8 + rRng.range(-5, 5);
+      cb = 194 + frostShift + rRng.range(-5, 5);
+    } else {
+      cr = 198 + rRng.range(-6, 6);
+      cg = 204 + rRng.range(-6, 6);
+      cb = 216 + rRng.range(-6, 6);
+    }
+
+    const r = Math.min(255, Math.max(0, Math.round(cr)));
+    const g = Math.min(255, Math.max(0, Math.round(cg)));
+    const b = Math.min(255, Math.max(0, Math.round(cb)));
     rctx.fillStyle = `rgba(${r},${g},${b},${alpha.toFixed(3)})`;
     rctx.fillRect(x, 0, 1, rh);
   }

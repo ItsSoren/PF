@@ -152,7 +152,10 @@ export function formatSpeed(metersPerSecond: number): { value: string; unit: str
     };
   }
   const cRatio = metersPerSecond / 299792458;
-  return { value: cRatio.toFixed(2), unit: 'c' };
+  if (cRatio >= 100) {
+    return { value: Math.round(cRatio).toLocaleString('fr-FR'), unit: 'c' };
+  }
+  return { value: cRatio >= 10 ? cRatio.toFixed(1) : cRatio.toFixed(2), unit: 'c' };
 }
 
 export function formatCoordsCompact(c: HierarchicalCoords): string {

@@ -90,13 +90,13 @@ const SPECTRAL_TABLE: Array<{
   radiusKm: [number, number];
   intensity: number;
 }> = [
-  { cls: 'O', weight: 4, tempK: 34000, colorHex: 0xa8ccff, lightHex: 0xcbe0ff, coronaHex: 0x7cb4ff, radiusKm: [3600, 4800], intensity: 2.35 },
-  { cls: 'B', weight: 9, tempK: 18500, colorHex: 0xc4ddff, lightHex: 0xdceaff, coronaHex: 0x9bc4ff, radiusKm: [3100, 4100], intensity: 2.3 },
-  { cls: 'A', weight: 14, tempK: 9200, colorHex: 0xedf4ff, lightHex: 0xf4f8ff, coronaHex: 0xcce0ff, radiusKm: [2700, 3500], intensity: 2.22 },
-  { cls: 'F', weight: 18, tempK: 6700, colorHex: 0xfff8e8, lightHex: 0xfff6e5, coronaHex: 0xffe8c2, radiusKm: [2400, 3100], intensity: 2.15 },
-  { cls: 'G', weight: 22, tempK: 5800, colorHex: 0xfff1d0, lightHex: 0xfff3dd, coronaHex: 0xffd796, radiusKm: [2200, 2900], intensity: 2.1 },
-  { cls: 'K', weight: 19, tempK: 4400, colorHex: 0xffd2a0, lightHex: 0xffe1bd, coronaHex: 0xffb36b, radiusKm: [1850, 2450], intensity: 1.98 },
-  { cls: 'M', weight: 14, tempK: 3200, colorHex: 0xff9e70, lightHex: 0xffb894, coronaHex: 0xff7742, radiusKm: [1550, 2100], intensity: 1.85 },
+  { cls: 'O', weight: 4, tempK: 34000, colorHex: 0xa8ccff, lightHex: 0xcbe0ff, coronaHex: 0x7cb4ff, radiusKm: [210000, 300000], intensity: 2.35 },
+  { cls: 'B', weight: 9, tempK: 18500, colorHex: 0xc4ddff, lightHex: 0xdceaff, coronaHex: 0x9bc4ff, radiusKm: [165000, 225000], intensity: 2.3 },
+  { cls: 'A', weight: 14, tempK: 9200, colorHex: 0xedf4ff, lightHex: 0xf4f8ff, coronaHex: 0xcce0ff, radiusKm: [130000, 172000], intensity: 2.22 },
+  { cls: 'F', weight: 18, tempK: 6700, colorHex: 0xfff8e8, lightHex: 0xfff6e5, coronaHex: 0xffe8c2, radiusKm: [105000, 138000], intensity: 2.15 },
+  { cls: 'G', weight: 22, tempK: 5800, colorHex: 0xfff1d0, lightHex: 0xfff3dd, coronaHex: 0xffd796, radiusKm: [85000, 114000], intensity: 2.1 },
+  { cls: 'K', weight: 19, tempK: 4400, colorHex: 0xffd2a0, lightHex: 0xffe1bd, coronaHex: 0xffb36b, radiusKm: [62000, 84000], intensity: 1.98 },
+  { cls: 'M', weight: 14, tempK: 3200, colorHex: 0xff9e70, lightHex: 0xffb894, coronaHex: 0xff7742, radiusKm: [42000, 60000], intensity: 1.85 },
 ];
 
 export interface DistantGalaxySpec {
@@ -232,22 +232,44 @@ function getBiomePalette(biome: PlanetBiomeId, seed: number): {
   pointColor: number;
   cloudOpacity: number;
 } {
+  // Exact palette index parity with ORBITAL_PLANET_FRAG (uPaletteVariant = Math.abs(seed % 6))
+  const idx = Math.abs(seed % 6);
   switch (biome) {
     case 'temperate-ocean':
+      if (idx === 1) return { atmoColor: 0x3ecad0, pointColor: 0x62e2e0, cloudOpacity: 0.72 };
+      if (idx === 2) return { atmoColor: 0x6b95c8, pointColor: 0x8bb2de, cloudOpacity: 0.78 };
+      if (idx === 3) return { atmoColor: 0x8f6de8, pointColor: 0xb195f2, cloudOpacity: 0.68 };
+      if (idx === 4) return { atmoColor: 0x45d6a4, pointColor: 0x70e6bc, cloudOpacity: 0.64 };
+      if (idx === 5) return { atmoColor: 0x5aa6e8, pointColor: 0xd9b36c, cloudOpacity: 0.56 };
       return { atmoColor: 0x45a3ff, pointColor: 0x72c5ff, cloudOpacity: 0.80 };
     case 'icy-world':
+      if (idx === 1) return { atmoColor: 0xbceeff, pointColor: 0xdaf4ff, cloudOpacity: 0.28 };
+      if (idx === 2) return { atmoColor: 0x9e8ce0, pointColor: 0xbdaef0, cloudOpacity: 0.30 };
+      if (idx === 3) return { atmoColor: 0x76e0d2, pointColor: 0x9eebe0, cloudOpacity: 0.32 };
+      if (idx === 4) return { atmoColor: 0xd6b89e, pointColor: 0xe6cdb6, cloudOpacity: 0.16 };
+      if (idx === 5) return { atmoColor: 0x7fa6d4, pointColor: 0xa2c0e6, cloudOpacity: 0.36 };
       return { atmoColor: 0x95dcff, pointColor: 0xbce8ff, cloudOpacity: 0.34 };
     case 'desert-world':
+      if (idx === 1) return { atmoColor: 0xe2b270, pointColor: 0xf2c98d, cloudOpacity: 0.20 };
+      if (idx === 2) return { atmoColor: 0xd46854, pointColor: 0xe68975, cloudOpacity: 0.22 };
+      if (idx === 3) return { atmoColor: 0xd9d2c4, pointColor: 0xeae4d6, cloudOpacity: 0.14 };
+      if (idx === 4) return { atmoColor: 0xe0a243, pointColor: 0xf0bb68, cloudOpacity: 0.26 };
+      if (idx === 5) return { atmoColor: 0xc99492, pointColor: 0xdeadab, cloudOpacity: 0.22 };
       return { atmoColor: 0xd9894e, pointColor: 0xf1b67e, cloudOpacity: 0.24 };
-    case 'gas-giant': {
-      // Exact palette index parity with ORBITAL_PLANET_FRAG (uPaletteVariant = Math.abs(seed % 3))
-      const idx = Math.abs(seed % 3);
+    case 'gas-giant':
       if (idx === 1) return { atmoColor: 0x4fa6e8, pointColor: 0x8ad0ff, cloudOpacity: 0.0 };
       if (idx === 2) return { atmoColor: 0xd8c8a2, pointColor: 0xe5dac7, cloudOpacity: 0.0 };
+      if (idx === 3) return { atmoColor: 0x4ec4b2, pointColor: 0x7adcd0, cloudOpacity: 0.0 };
+      if (idx === 4) return { atmoColor: 0x9e74cc, pointColor: 0xc09ce6, cloudOpacity: 0.0 };
+      if (idx === 5) return { atmoColor: 0xd96e38, pointColor: 0xf08c54, cloudOpacity: 0.0 };
       return { atmoColor: 0xd4965d, pointColor: 0xf4c48c, cloudOpacity: 0.0 };
-    }
     default:
-      return { atmoColor: 0x9a9186, pointColor: 0xb5bcc7, cloudOpacity: 0.0 };
+      if (idx === 1) return { atmoColor: 0xd8884f, pointColor: 0xefa974, cloudOpacity: 0.0 };
+      if (idx === 2) return { atmoColor: 0xa69478, pointColor: 0xc4b399, cloudOpacity: 0.0 };
+      if (idx === 3) return { atmoColor: 0xe05824, pointColor: 0xf07a48, cloudOpacity: 0.14 };
+      if (idx === 4) return { atmoColor: 0xcab042, pointColor: 0xdfca68, cloudOpacity: 0.10 };
+      if (idx === 5) return { atmoColor: 0x7c96b8, pointColor: 0x9eb6d4, cloudOpacity: 0.0 };
+      return { atmoColor: 0x9ea8b8, pointColor: 0xbac4d2, cloudOpacity: 0.0 };
   }
 }
 
@@ -284,18 +306,18 @@ export function generateStarSystem(
   const bodies: OrbitalBodySpec[] = [];
   const planetCount = isOrigin ? 7 : rng.int(4, 10);
 
-  // Guaranteed archetype variety in every system (4..10 planets)
+  // Guaranteed archetype variety in every system (4..10 planets) at realistic astronomical scales
   const originBiomes: Array<{ biome: PlanetBiomeId; rings: boolean; name: string; radiusKm: number; orbitKm: number; angle: number }> = [
-    { biome: 'rocky-arid', rings: false, name: 'Pyros I', radiusKm: 72, orbitKm: 6200, angle: 0.55 },
-    { biome: 'desert-world', rings: false, name: 'Duneia II', radiusKm: 98, orbitKm: 10800, angle: -0.45 },
-    { biome: 'temperate-ocean', rings: true, name: 'Aurelia IV', radiusKm: 132, orbitKm: 16200, angle: 0.0 },
-    { biome: 'icy-world', rings: false, name: 'Cryos V', radiusKm: 90, orbitKm: 22400, angle: 0.42 },
-    { biome: 'gas-giant', rings: true, name: 'Jovian VI', radiusKm: 540, orbitKm: 31800, angle: -0.28 },
-    { biome: 'gas-giant', rings: false, name: 'Tempestas VII', radiusKm: 390, orbitKm: 42500, angle: 1.15 },
-    { biome: 'rocky-arid', rings: false, name: 'Nyx VIII', radiusKm: 64, orbitKm: 52000, angle: -1.45 },
+    { biome: 'rocky-arid', rings: false, name: 'Pyros I', radiusKm: 1650, orbitKm: 18_500_000, angle: 0.55 },
+    { biome: 'desert-world', rings: false, name: 'Duneia II', radiusKm: 2850, orbitKm: 36_000_000, angle: -0.45 },
+    { biome: 'temperate-ocean', rings: true, name: 'Aurelia IV', radiusKm: 4200, orbitKm: 64_000_000, angle: 0.0 },
+    { biome: 'icy-world', rings: false, name: 'Cryos V', radiusKm: 2950, orbitKm: 108_000_000, angle: 0.42 },
+    { biome: 'gas-giant', rings: true, name: 'Jovian VI', radiusKm: 24_000, orbitKm: 182_000_000, angle: -0.28 },
+    { biome: 'gas-giant', rings: false, name: 'Tempestas VII', radiusKm: 16_800, orbitKm: 278_000_000, angle: 1.15 },
+    { biome: 'rocky-arid', rings: false, name: 'Nyx VIII', radiusKm: 1850, orbitKm: 390_000_000, angle: -1.45 },
   ];
 
-  let prevOrbitKm = (starRadius / 1000) + rng.range(3600, 5200);
+  let prevOrbitKm = (starRadius / 1000) * 14 + rng.range(12_000_000, 22_000_000);
   let heroPlanetId = '';
 
   for (let i = 0; i < planetCount; i++) {
@@ -333,12 +355,12 @@ export function generateStarSystem(
       hasRings = biome === 'gas-giant' ? pRng.nextFloat() < 0.6 : pRng.nextFloat() < 0.2;
       radiusKm =
         biome === 'gas-giant'
-          ? pRng.range(320, 620)
+          ? pRng.range(14_000, 28_000)
           : biome === 'temperate-ocean'
-            ? pRng.range(95, 165)
-            : pRng.range(54, 130);
+            ? pRng.range(3_200, 5_400)
+            : pRng.range(1_350, 3_600);
 
-      orbitKm = prevOrbitKm + pRng.range(3600, 7400) + (biome === 'gas-giant' ? 2800 : 0);
+      orbitKm = prevOrbitKm * pRng.range(1.42, 1.72) + (biome === 'gas-giant' ? 24_000_000 : 8_000_000);
       prevOrbitKm = orbitKm;
       angle = pRng.range(-Math.PI, Math.PI);
       pName = `${name.split(' ')[0]} ${ROMAN[i] ?? String(i + 1)}`;
@@ -352,8 +374,8 @@ export function generateStarSystem(
 
     const palette = getBiomePalette(biome, pSeed);
     const radiusMeters = radiusKm * 1000;
-    // Terrain height scale ~2.4% of radius (2–4 km mountains on a 130 km world)
-    const heightScale = biome === 'gas-giant' ? 0 : Math.max(1400, radiusMeters * 0.024);
+    // Realistic macro relief (mountains ~6-24 km tall on 1,400..5,400 km spheres)
+    const heightScale = biome === 'gas-giant' ? 0 : Math.max(4_800, Math.min(24_000, radiusMeters * 0.0065));
     const planetId = `planet:${systemCellKey(galaxy, sector, system)}:${i}`;
 
     const planetCoords = createCoords(galaxy, sector, system, { x: px, y: py, z: pz });
@@ -401,10 +423,10 @@ export function generateStarSystem(
       const mSeed = hashIntegers(pSeed, 700 + m * 19);
       const mRng = new SeededRng(mSeed);
       const mBiome: PlanetBiomeId = mRng.nextFloat() < 0.48 ? 'icy-world' : 'rocky-arid';
-      const mRadiusKm = Math.min(radiusKm * 0.28, mRng.range(16, 42));
+      const mRadiusKm = Math.min(radiusKm * 0.25, mRng.range(380, 1_100));
       const mRadius = mRadiusKm * 1000;
-      const minClear = hasRings ? radiusMeters * (params.ringOuterRatio + 0.55) : radiusMeters * 3.1;
-      const mOrbit = minClear + (m + 1) * mRng.range(420_000, 950_000);
+      const minClear = hasRings ? radiusMeters * (params.ringOuterRatio + 0.65) : radiusMeters * 3.4;
+      const mOrbit = minClear + (m + 1) * mRng.range(28_000_000, 86_000_000);
       const mAngle = mRng.range(0, Math.PI * 2);
       const mIncl = mRng.range(-0.18, 0.18);
       const mPal = getBiomePalette(mBiome, mSeed);
@@ -420,7 +442,7 @@ export function generateStarSystem(
           name: `${pName}-${MOON_LETTERS[m] ?? m + 1}`,
           seed: mSeed,
           radius: mRadius,
-          heightScale: Math.max(450, mRadius * 0.032),
+          heightScale: Math.max(2_400, Math.min(11_000, mRadius * 0.011)),
           seaLevel: 0,
           biome: mBiome,
           hasRings: false,
