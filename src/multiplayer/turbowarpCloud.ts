@@ -57,6 +57,10 @@ export interface RemotePilot {
   sector: { x: number; y: number; z: number };
   system: { x: number; y: number; z: number };
   shipCode: string;
+  pvpEnabled: boolean;
+  fireSeq: number;
+  hitSlot: number;
+  hitDmg: number;
 }
 
 export interface LocalPilotBroadcast {
@@ -64,6 +68,10 @@ export interface LocalPilotBroadcast {
   colorIndex: number;
   modeCode: number;
   shipCode?: string;
+  pvpEnabled?: boolean;
+  fireSeq?: number;
+  hitSlot?: number;
+  hitDmg?: number;
   snap: MapSnapshot;
 }
 
@@ -138,7 +146,18 @@ function encodePacket(p: LocalPilotBroadcast, nowSec: number, sysHash: number): 
   const t = p.snap.systemCoords;
 
   const safeShipCode =
-    typeof p.shipCode === 'string' && /^1\d{107}$/.test(p.shipCode) ? p.shipCode : '0';
+    typeof p.shipCode === 'string' &&
+    (/^5\d{129}$/.test(p.shipCode) || /^3\d{111}$/.test(p.shipCode) || /^1\d{107}$/.test(p.shipCode))
+      ? p.shipCode
+      : '0';
+
+  // Compact 7-digit PvP suffix ('9' sentinel + pvp(1) + fireSeq(2) + hitSlot(1) + hitDmg(2))
+  // Total max length: 116 + 130 (v5 ship) + 7 = 253 <= 256 TurboWarp Cloud limit.
+  const pvpDigit = p.pvpEnabled ? '1' : '0';
+  const fireSeqDigits = padNum(((p.fireSeq ?? 0) | 0) % 100, 2);
+  const hitSlotDigit = String(Math.max(0, Math.min(9, (p.hitSlot ?? 0) | 0)));
+  const hitDmgDigits = padNum(Math.max(0, Math.min(99, Math.round(p.hitDmg ?? 0))), 2);
+  const combatSuffix = '9' + pvpDigit + fireSeqDigits + hitSlotDigit + hitDmgDigits;
 
   return (
     padNum(nowSec, 10) +
@@ -161,7 +180,8 @@ function encodePacket(p: LocalPilotBroadcast, nowSec: number, sysHash: number): 
     padNum(t.x + COORD_BIAS, 4) +
     padNum(t.y + COORD_BIAS, 4) +
     padNum(t.z + COORD_BIAS, 4) +
-    safeShipCode
+    safeShipCode +
+    combatSuffix
   );
 }
 
@@ -203,11 +223,38 @@ function decodePacket(
   }
 
   let shipCode = '0';
-  if (value.length >= 224) {
-    const candidate = value.slice(116, 224);
-    if (/^1\d{107}$/.test(candidate)) {
-      shipCode = candidate;
+  let tailStart = 117; // right after '0'
+  if (value.length >= 246) {
+    const v5 = value.slice(116, 246);
+    if (/^5\d{129}$/.test(v5)) {
+      shipCode = v5;
+      tailStart = 246;
     }
+  }
+  if (shipCode === '0' && value.length >= 228) {
+    const v3 = value.slice(116, 228);
+    if (/^3\d{111}$/.test(v3)) {
+      shipCode = v3;
+      tailStart = 228;
+    }
+  }
+  if (shipCode === '0' && value.length >= 224) {
+    const v1 = value.slice(116, 224);
+    if (/^1\d{107}$/.test(v1)) {
+      shipCode = v1;
+      tailStart = 224;
+    }
+  }
+
+  let pvpEnabled = false;
+  let fireSeq = 0;
+  let hitSlot = 0;
+  let hitDmg = 0;
+  if (value.length >= tailStart + 7 && value[tailStart] === '9') {
+    pvpEnabled = value[tailStart + 1] === '1';
+    fireSeq = Number(value.slice(tailStart + 2, tailStart + 4)) || 0;
+    hitSlot = Number(value.slice(tailStart + 4, tailStart + 5)) || 0;
+    hitDmg = Number(value.slice(tailStart + 5, tailStart + 7)) || 0;
   }
 
   return {
@@ -231,6 +278,10 @@ function decodePacket(
     sector,
     system,
     shipCode,
+    pvpEnabled,
+    fireSeq,
+    hitSlot,
+    hitDmg,
   };
 }
 

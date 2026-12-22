@@ -11,6 +11,7 @@ import {
   RefreshCw,
   Save,
   ShieldCheck,
+  Swords,
   User as UserIcon,
   Users,
   X,
@@ -39,9 +40,11 @@ interface NetworkPanelProps {
   room: number;
   callsign: string;
   colorIndex: number;
+  pvpEnabled: boolean;
   remotePilots: RemotePilot[];
   myLocalPosMeters: { x: number; y: number; z: number };
   onToggleRelay: () => void;
+  onTogglePvp: () => void;
   onChangeRoom: (room: number) => void;
   onChangeCallsign: (callsign: string) => void;
   onChangeColor: (colorIndex: number) => void;
@@ -55,6 +58,8 @@ interface NetworkPanelProps {
   profile: PilotProfileData | null;
   localJumps: number;
   localDiscoveries: number;
+  localKills: number;
+  localWrecksLooted: number;
   currentSystemName: string;
   currentStarType: string;
   currentCoordsLabel: string;
@@ -96,9 +101,11 @@ export function NetworkPanel({
   room,
   callsign,
   colorIndex,
+  pvpEnabled,
   remotePilots,
   myLocalPosMeters,
   onToggleRelay,
+  onTogglePvp,
   onChangeRoom,
   onChangeCallsign,
   onChangeColor,
@@ -111,6 +118,8 @@ export function NetworkPanel({
   profile,
   localJumps,
   localDiscoveries,
+  localKills,
+  localWrecksLooted,
   currentSystemName,
   currentStarType,
   currentCoordsLabel,
@@ -257,6 +266,35 @@ export function NetworkPanel({
               </button>
             </div>
 
+            {/* Opt-in Multiplayer PvP Duel Toggle */}
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E2E8F0]/10 bg-white/[0.03] px-3 py-2">
+              <div className="flex items-center gap-2 text-[11px]">
+                <Swords
+                  className={`h-4 w-4 shrink-0 ${pvpEnabled ? 'text-rose-400' : 'text-slate-400'}`}
+                  aria-hidden="true"
+                />
+                <div>
+                  <div className="font-medium text-[#F1F5F9]">
+                    Duel PvP alliés : {pvpEnabled ? 'Actif' : 'Désactivé (coop)'}
+                  </div>
+                  <div className="text-[10px] text-slate-400">
+                    Dégâts entre joueurs uniquement si les deux pilotes activent le PvP
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={onTogglePvp}
+                className={`min-h-[34px] rounded-lg border px-3 text-[10.5px] font-medium transition-colors ${
+                  pvpEnabled
+                    ? 'border-rose-400/65 bg-rose-500/20 text-rose-200 hover:bg-rose-500/30'
+                    : 'border-[#E2E8F0]/16 bg-white/[0.04] text-slate-300 hover:text-white'
+                }`}
+              >
+                {pvpEnabled ? 'PvP ON' : 'PvP OFF'}
+              </button>
+            </div>
+
             {/* Callsign & Room */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               <div className="sm:col-span-2">
@@ -379,7 +417,14 @@ export function NetworkPanel({
                               style={{ backgroundColor: p.colorHex }}
                             />
                             <div className="min-w-0">
-                              <div className="truncate font-medium text-[#F1F5F9]">{p.callsign}</div>
+                              <div className="flex items-center gap-1.5">
+                                <span className="truncate font-medium text-[#F1F5F9]">{p.callsign}</span>
+                                {p.pvpEnabled && (
+                                  <span className="border border-rose-400/50 bg-rose-500/15 px-1 text-[8.5px] font-telemetry uppercase text-rose-300">
+                                    PvP
+                                  </span>
+                                )}
+                              </div>
                               <div className="font-telemetry text-[9.5px] text-slate-400">
                                 {p.sameSystem
                                   ? formatRelDist(
@@ -473,17 +518,29 @@ export function NetworkPanel({
                   </button>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                   <div className="rounded-lg border border-[#E2E8F0]/10 bg-[#04070D]/60 p-2.5">
-                    <div className="text-[10px] text-slate-400">Sauts hyperespace</div>
-                    <div className="mt-0.5 font-telemetry text-[18px] text-[#38BDF8]">
+                    <div className="text-[10px] text-slate-400">Sauts</div>
+                    <div className="mt-0.5 font-telemetry text-[16px] text-[#38BDF8]">
                       {Math.max(localJumps, profile?.jumps ?? 0)}
                     </div>
                   </div>
                   <div className="rounded-lg border border-[#E2E8F0]/10 bg-[#04070D]/60 p-2.5">
-                    <div className="text-[10px] text-slate-400">Systèmes découverts</div>
-                    <div className="mt-0.5 font-telemetry text-[18px] text-emerald-400">
+                    <div className="text-[10px] text-slate-400">Systèmes</div>
+                    <div className="mt-0.5 font-telemetry text-[16px] text-emerald-400">
                       {Math.max(localDiscoveries, profile?.discoveredCount ?? 0)}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-[#E2E8F0]/10 bg-[#04070D]/60 p-2.5">
+                    <div className="text-[10px] text-slate-400">Combats</div>
+                    <div className="mt-0.5 font-telemetry text-[16px] text-rose-400">
+                      {Math.max(localKills, profile?.kills ?? 0)}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-[#E2E8F0]/10 bg-[#04070D]/60 p-2.5">
+                    <div className="text-[10px] text-slate-400">Épaves</div>
+                    <div className="mt-0.5 font-telemetry text-[16px] text-amber-300">
+                      {Math.max(localWrecksLooted, profile?.wrecksLooted ?? 0)}
                     </div>
                   </div>
                 </div>

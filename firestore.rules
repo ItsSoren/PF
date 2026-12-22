@@ -61,6 +61,10 @@ service cloud.firestore {
           'lastSystemName',
           'lastCoordsLabel',
           'shipCode',
+          'cargoCode',
+          'upgradesCode',
+          'kills',
+          'wrecksLooted',
           'createdAt',
           'updatedAt'
         ])
@@ -88,8 +92,30 @@ service cloud.firestore {
         && (!('shipCode' in data) || (
           data.shipCode is string
           && data.shipCode.size() >= 1
-          && data.shipCode.size() <= 128
-          && data.shipCode.matches('^(0|1[0-9]{107})$')
+          && data.shipCode.size() <= 400
+          && data.shipCode.matches('^(0|1[0-9]{107}|2[0-9]{371}|4[0-9]{389})$')
+        ))
+        && (!('cargoCode' in data) || (
+          data.cargoCode is string
+          && data.cargoCode.size() >= 9
+          && data.cargoCode.size() <= 48
+          && data.cargoCode.matches('^[0-9]{1,7}(,[0-9]{1,7}){4}$')
+        ))
+        && (!('upgradesCode' in data) || (
+          data.upgradesCode is string
+          && data.upgradesCode.size() >= 11
+          && data.upgradesCode.size() <= 16
+          && data.upgradesCode.matches('^[1-5](,[1-5]){5}$')
+        ))
+        && (!('kills' in data) || (
+          data.kills is int
+          && data.kills >= 0
+          && data.kills <= 1000000
+        ))
+        && (!('wrecksLooted' in data) || (
+          data.wrecksLooted is int
+          && data.wrecksLooted >= 0
+          && data.wrecksLooted <= 1000000
         ))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -163,10 +189,12 @@ service cloud.firestore {
           // Action: Update identity or custom ship preferences
           incoming().diff(existing()).affectedKeys().hasOnly(['callsign', 'colorIndex', 'shipCode', 'updatedAt'])
           ||
-          // Action: Monotonic flight progress save
+          // Action: Monotonic flight & combat progress save
           (
             incoming().jumps >= existing().jumps
             && incoming().discoveredCount >= existing().discoveredCount
+            && (!('kills' in existing()) || ('kills' in incoming() && incoming().kills >= existing().kills))
+            && (!('wrecksLooted' in existing()) || ('wrecksLooted' in incoming() && incoming().wrecksLooted >= existing().wrecksLooted))
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'callsign',
               'colorIndex',
@@ -175,6 +203,10 @@ service cloud.firestore {
               'lastSystemName',
               'lastCoordsLabel',
               'shipCode',
+              'cargoCode',
+              'upgradesCode',
+              'kills',
+              'wrecksLooted',
               'updatedAt'
             ])
           )

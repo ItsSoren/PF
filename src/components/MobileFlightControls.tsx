@@ -1,8 +1,11 @@
 import {
   ArrowDown,
   ArrowUp,
+  Crosshair,
+  Flame,
   Gauge,
   OctagonX,
+  Pickaxe,
   RotateCcw,
   RotateCw,
   Sliders,
@@ -14,7 +17,10 @@ interface MobileFlightControlsProps {
   visible: boolean;
   cruiseActive: boolean;
   activeInput: boolean;
+  missileAmmo?: number;
+  missileLocked?: boolean;
   onInput: (partial: Partial<TouchFlightInput>) => void;
+  onFireMissile?: () => void;
   onTapCanvas?: (clientX: number, clientY: number, isTouch: boolean) => void;
   onToggleCruise: () => void;
 }
@@ -59,7 +65,10 @@ export function MobileFlightControls({
   visible,
   cruiseActive,
   activeInput,
+  missileAmmo = 6,
+  missileLocked = false,
   onInput,
+  onFireMissile,
   onTapCanvas,
   onToggleCruise,
 }: MobileFlightControlsProps) {
@@ -70,6 +79,8 @@ export function MobileFlightControls({
   const [downHeld, setDownHeld] = useState(false);
   const [rollLHeld, setRollLHeld] = useState(false);
   const [rollRHeld, setRollRHeld] = useState(false);
+  const [laserHeld, setLaserHeld] = useState(false);
+  const [mineHeld, setMineHeld] = useState(false);
   const [show6Dof, setShow6Dof] = useState(false);
 
   const moveStickRef = useRef<StickState>(EMPTY_STICK);
@@ -93,6 +104,9 @@ export function MobileFlightControls({
     setDownHeld(false);
     setRollLHeld(false);
     setRollRHeld(false);
+    setLaserHeld(false);
+    setMineHeld(false);
+    onInput({ fireLaser: false, mineBeam: false });
   }, [visible, onInput]);
 
   const anyHeld =
@@ -102,7 +116,9 @@ export function MobileFlightControls({
     upHeld ||
     downHeld ||
     rollLHeld ||
-    rollRHeld;
+    rollRHeld ||
+    laserHeld ||
+    mineHeld;
 
   const controlsAwake = activeInput || anyHeld;
   const barOpacity = controlsAwake ? 0.85 : 0;
@@ -317,6 +333,40 @@ export function MobileFlightControls({
     [onInput],
   );
 
+  const handleLaser = useCallback(
+    (down: boolean, mouseLeaveOnly = false) => (e: React.PointerEvent<HTMLButtonElement>) => {
+      if (mouseLeaveOnly && e.pointerType !== 'mouse') return;
+      e.stopPropagation();
+      if (down) {
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // Ignore if already captured
+        }
+      }
+      setLaserHeld(down);
+      onInput({ fireLaser: down });
+    },
+    [onInput],
+  );
+
+  const handleMine = useCallback(
+    (down: boolean, mouseLeaveOnly = false) => (e: React.PointerEvent<HTMLButtonElement>) => {
+      if (mouseLeaveOnly && e.pointerType !== 'mouse') return;
+      e.stopPropagation();
+      if (down) {
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // Ignore if already captured
+        }
+      }
+      setMineHeld(down);
+      onInput({ mineBeam: down });
+    },
+    [onInput],
+  );
+
   if (!visible) return null;
 
   const fadeClass = controlsAwake ? 'transition-opacity duration-150' : 'transition-opacity duration-500';
@@ -482,6 +532,66 @@ export function MobileFlightControls({
           </button>
         </div>
       )}
+
+      {/* Right-thumb Combat & Mining action buttons (always reachable, >= 44px) */}
+      <div
+        className="pointer-events-auto fixed flex flex-col items-end gap-1.5"
+        style={{
+          right: 'calc(10px + var(--safe-right))',
+          bottom: show6Dof ? 'calc(214px + var(--safe-bottom))' : 'calc(108px + var(--safe-bottom))',
+        }}
+      >
+        <button
+          type="button"
+          aria-label="Rayon de minage et tracteur"
+          onPointerDown={handleMine(true)}
+          onPointerUp={handleMine(false)}
+          onPointerCancel={handleMine(false)}
+          onPointerLeave={handleMine(false, true)}
+          className={`flex h-11 min-w-[44px] touch-none items-center justify-center gap-1.5 border px-2.5 text-[10px] font-mono uppercase tracking-wider transition-colors ${
+            mineHeld
+              ? 'border-emerald-400 bg-emerald-500/30 text-emerald-100'
+              : 'border-emerald-400/35 bg-[#06090F]/72 text-emerald-300'
+          }`}
+        >
+          <Pickaxe className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span>Mine</span>
+        </button>
+
+        <button
+          type="button"
+          aria-label="Lancer un missile guidé"
+          onPointerDown={(e) => {
+            e.stopPropagation();
+            onFireMissile?.();
+          }}
+          className={`flex h-11 min-w-[44px] touch-none items-center justify-center gap-1.5 border px-2.5 text-[10px] font-mono uppercase tracking-wider transition-colors ${
+            missileLocked
+              ? 'border-amber-400 bg-amber-500/30 text-amber-100'
+              : 'border-amber-400/35 bg-[#06090F]/72 text-amber-300'
+          }`}
+        >
+          <Flame className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span>MSL {missileAmmo}</span>
+        </button>
+
+        <button
+          type="button"
+          aria-label="Tir lasers"
+          onPointerDown={handleLaser(true)}
+          onPointerUp={handleLaser(false)}
+          onPointerCancel={handleLaser(false)}
+          onPointerLeave={handleLaser(false, true)}
+          className={`flex h-12 min-w-[54px] touch-none items-center justify-center gap-1.5 border px-3 text-[11px] font-mono font-semibold uppercase tracking-wider transition-colors ${
+            laserHeld
+              ? 'border-sky-300 bg-sky-500/35 text-white'
+              : 'border-sky-400/55 bg-[#06090F]/78 text-sky-200'
+          }`}
+        >
+          <Crosshair className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>Feu</span>
+        </button>
+      </div>
 
       {/* Bottom-center compact Brake (hold) + Cruise (toggle) + 6D */}
       <div

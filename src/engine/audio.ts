@@ -1,16 +1,22 @@
 /**
- * Procedural Web Audio ambient engine synthesizer.
+ * Procedural Web Audio engine + combat/mining sound synthesizer.
  * Zero external files; starts strictly after explicit user gesture.
  */
 
 export class SpaceAudio {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private sfxGain: GainNode | null = null;
   private lowOsc: OscillatorNode | null = null;
   private subOsc: OscillatorNode | null = null;
   private noiseFilter: BiquadFilterNode | null = null;
   private noiseGain: GainNode | null = null;
+  private noiseBuffer: AudioBuffer | null = null;
+  private miningOsc: OscillatorNode | null = null;
+  private miningGain: GainNode | null = null;
   private enabled = false;
+  private lastLaserMs = 0;
+  private lastHitMs = 0;
 
   public isEnabled(): boolean {
     return this.enabled;
@@ -28,13 +34,19 @@ export class SpaceAudio {
       const now = this.ctx.currentTime;
       this.masterGain.gain.cancelScheduledValues(now);
       this.masterGain.gain.setTargetAtTime(this.enabled ? 0.14 : 0.0, now, 0.25);
+      if (this.sfxGain) {
+        this.sfxGain.gain.cancelScheduledValues(now);
+        this.sfxGain.gain.setTargetAtTime(this.enabled ? 0.24 : 0.0, now, 0.08);
+      }
     }
     return this.enabled;
   }
 
   private init(): void {
     try {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtx) return;
       const ctx = new AudioCtx();
       this.ctx = ctx;
@@ -43,6 +55,11 @@ export class SpaceAudio {
       master.gain.value = 0;
       master.connect(ctx.destination);
       this.masterGain = master;
+
+      const sfx = ctx.createGain();
+      sfx.gain.value = 0;
+      sfx.connect(ctx.destination);
+      this.sfxGain = sfx;
 
       // Deep hull resonance oscillators
       const subOsc = ctx.createOscillator();
@@ -69,16 +86,16 @@ export class SpaceAudio {
       lowOsc.start();
       this.lowOsc = lowOsc;
 
-      // Filtered white noise for thruster airflow / ion hiss
+      // Deterministic filtered white noise buffer (shared by thruster hiss & explosions)
       const bufferSize = ctx.sampleRate * 2;
       const noiseBuffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
       const output = noiseBuffer.getChannelData(0);
-      // Deterministic linear congruential generator for repeatable buffer
       let seed = 0x5f3759df;
       for (let i = 0; i < bufferSize; i++) {
         seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-        output[i] = (seed / 2147483648) - 1;
+        output[i] = seed / 2147483648 - 1;
       }
+      this.noiseBuffer = noiseBuffer;
 
       const noise = ctx.createBufferSource();
       noise.buffer = noiseBuffer;
@@ -99,6 +116,23 @@ export class SpaceAudio {
 
       this.noiseFilter = filter;
       this.noiseGain = noiseGain;
+
+      // Continuous modulated plasma mining beam hum
+      const mineOsc = ctx.createOscillator();
+      mineOsc.type = 'sawtooth';
+      mineOsc.frequency.value = 126;
+      const mineFilter = ctx.createBiquadFilter();
+      mineFilter.type = 'bandpass';
+      mineFilter.frequency.value = 420;
+      mineFilter.Q.value = 2.4;
+      const mineGain = ctx.createGain();
+      mineGain.gain.value = 0;
+      mineOsc.connect(mineFilter);
+      mineFilter.connect(mineGain);
+      mineGain.connect(sfx);
+      mineOsc.start();
+      this.miningOsc = mineOsc;
+      this.miningGain = mineGain;
     } catch {
       this.ctx = null;
     }
@@ -120,10 +154,178 @@ export class SpaceAudio {
     this.noiseGain.gain.setTargetAtTime(0.05 + energy * 0.24 + cruiseLift * 0.12 + hyper * 0.3, now, 0.12);
   }
 
+  public setMiningBeam(active: boolean, hitting: boolean): void {
+    if (!this.ctx || !this.miningGain || !this.miningOsc) return;
+    const now = this.ctx.currentTime;
+    if (!this.enabled || !active) {
+      this.miningGain.gain.setTargetAtTime(0, now, 0.06);
+      return;
+    }
+    this.miningOsc.frequency.setTargetAtTime(hitting ? 172 : 118, now, 0.05);
+    this.miningGain.gain.setTargetAtTime(hitting ? 0.22 : 0.11, now, 0.05);
+  }
+
+  public playLaser(isEnemy = false): void {
+    if (!this.enabled || !this.ctx || !this.sfxGain) return;
+    const nowMs = performance.now();
+    if (nowMs - this.lastLaserMs < (isEnemy ? 110 : 55)) return;
+    this.lastLaserMs = nowMs;
+
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = isEnemy ? 'sawtooth' : 'triangle';
+    const startFreq = isEnemy ? 580 : 940;
+    const endFreq = isEnemy ? 170 : 210;
+    osc.frequency.setValueAtTime(startFreq, now);
+    osc.frequency.exponentialRampToValueAtTime(endFreq, now + 0.11);
+
+    gain.gain.setValueAtTime(isEnemy ? 0.12 : 0.26, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+
+    osc.connect(gain);
+    gain.connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + 0.13);
+  }
+
+  public playMissileLaunch(): void {
+    if (!this.enabled || !this.ctx || !this.sfxGain || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(320, now);
+    filter.frequency.exponentialRampToValueAtTime(1450, now + 0.35);
+    filter.Q.value = 1.4;
+
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.32, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.sfxGain);
+    src.start(now);
+    src.stop(now + 0.44);
+  }
+
+  public playLockBeep(locked: boolean): void {
+    if (!this.enabled || !this.ctx || !this.sfxGain) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(locked ? 1320 : 880, now);
+    gain.gain.setValueAtTime(locked ? 0.18 : 0.08, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + (locked ? 0.12 : 0.06));
+    osc.connect(gain);
+    gain.connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + 0.13);
+  }
+
+  public playHit(onShield: boolean, isPlayer = false): void {
+    if (!this.enabled || !this.ctx || !this.sfxGain) return;
+    const nowMs = performance.now();
+    if (nowMs - this.lastHitMs < 65) return;
+    this.lastHitMs = nowMs;
+
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = onShield ? 'sine' : 'square';
+    osc.frequency.setValueAtTime(onShield ? (isPlayer ? 480 : 660) : isPlayer ? 150 : 220, now);
+    osc.frequency.exponentialRampToValueAtTime(onShield ? 190 : 58, now + 0.14);
+
+    gain.gain.setValueAtTime(isPlayer ? 0.32 : 0.18, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+
+    osc.connect(gain);
+    gain.connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + 0.17);
+  }
+
+  public playExplosion(large = false): void {
+    if (!this.enabled || !this.ctx || !this.sfxGain || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const dur = large ? 0.95 : 0.55;
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(large ? 520 : 720, now);
+    filter.frequency.exponentialRampToValueAtTime(75, now + dur);
+
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(large ? 0.55 : 0.38, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.sfxGain);
+    src.start(now);
+    src.stop(now + dur + 0.02);
+
+    // Sub punch
+    const sub = this.ctx.createOscillator();
+    const subG = this.ctx.createGain();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(large ? 92 : 118, now);
+    sub.frequency.exponentialRampToValueAtTime(28, now + dur * 0.7);
+    subG.gain.setValueAtTime(large ? 0.42 : 0.28, now);
+    subG.gain.exponentialRampToValueAtTime(0.001, now + dur * 0.72);
+    sub.connect(subG);
+    subG.connect(this.sfxGain);
+    sub.start(now);
+    sub.stop(now + dur * 0.75);
+  }
+
+  public playLootPickup(rare = false): void {
+    if (!this.enabled || !this.ctx || !this.sfxGain) return;
+    const now = this.ctx.currentTime;
+    const notes = rare ? [660, 880, 1320] : [587, 880];
+    notes.forEach((freq, idx) => {
+      if (!this.ctx || !this.sfxGain) return;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      const t = now + idx * 0.055;
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.16, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.14);
+      osc.connect(gain);
+      gain.connect(this.sfxGain);
+      osc.start(t);
+      osc.stop(t + 0.15);
+    });
+  }
+
+  public playRepair(): void {
+    if (!this.enabled || !this.ctx || !this.sfxGain) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(260, now);
+    osc.frequency.exponentialRampToValueAtTime(640, now + 0.28);
+    gain.gain.setValueAtTime(0.22, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.32);
+    osc.connect(gain);
+    gain.connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + 0.34);
+  }
+
   public dispose(): void {
     try {
       this.lowOsc?.stop();
       this.subOsc?.stop();
+      this.miningOsc?.stop();
       if (this.ctx) {
         void this.ctx.close();
       }
@@ -132,9 +334,13 @@ export class SpaceAudio {
     }
     this.ctx = null;
     this.masterGain = null;
+    this.sfxGain = null;
     this.lowOsc = null;
     this.subOsc = null;
     this.noiseFilter = null;
     this.noiseGain = null;
+    this.noiseBuffer = null;
+    this.miningOsc = null;
+    this.miningGain = null;
   }
 }

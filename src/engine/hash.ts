@@ -42,6 +42,10 @@ export function uintToFloat(u: number): number {
   return (u >>> 0) / 4294967296;
 }
 
+/** Convenient aliases used by tactical/combat procedural generators. */
+export const hashInt = mix32;
+export const hashToUnit = uintToFloat;
+
 /** Stateful deterministic PRNG (SplitMix32 variant). */
 export class SeededRng {
   private state: number;

@@ -18,6 +18,10 @@ import {
   isQuotaExceededError,
   OperationType,
 } from '../firebase';
+import {
+  CARGO_CODE_REGEX,
+  UPGRADES_CODE_REGEX,
+} from '../engine/gameProgression';
 import { sanitizeCallsign } from './turbowarpCloud';
 
 /**
@@ -38,6 +42,10 @@ export interface PilotProfileData {
   lastSystemName: string;
   lastCoordsLabel: string;
   shipCode?: string;
+  cargoCode?: string;
+  upgradesCode?: string;
+  kills?: number;
+  wrecksLooted?: number;
 }
 
 export interface SystemDiscoveryEntry {
@@ -107,7 +115,12 @@ export async function loadPilotProfile(uid: string): Promise<PilotProfileData | 
     if (!snap.exists()) return null;
     const d = snap.data();
     const rawShip = typeof d.shipCode === 'string' ? d.shipCode : '0';
-    const validShip = /^1\d{107}$/.test(rawShip) ? rawShip : '0';
+    const validShip =
+      /^4\d{389}$/.test(rawShip) || /^2\d{371}$/.test(rawShip) || /^1\d{107}$/.test(rawShip)
+        ? rawShip
+        : '0';
+    const rawCargo = typeof d.cargoCode === 'string' ? d.cargoCode : '';
+    const rawUpgrades = typeof d.upgradesCode === 'string' ? d.upgradesCode : '';
     const profile: PilotProfileData = {
       uid: String(d.uid ?? uid),
       callsign: sanitizeCallsign(String(d.callsign ?? 'PILOTE')),
@@ -117,6 +130,10 @@ export async function loadPilotProfile(uid: string): Promise<PilotProfileData | 
       lastSystemName: clampStr(String(d.lastSystemName ?? 'Hélios-01'), 40, 'Hélios-01'),
       lastCoordsLabel: clampStr(String(d.lastCoordsLabel ?? 'G 0·0·0 / S 0·0·0 / ★ 0·0·0'), 48, 'G 0·0·0'),
       shipCode: validShip,
+      cargoCode: CARGO_CODE_REGEX.test(rawCargo) ? rawCargo : undefined,
+      upgradesCode: UPGRADES_CODE_REGEX.test(rawUpgrades) ? rawUpgrades : undefined,
+      kills: Math.max(0, Math.trunc(Number(d.kills ?? 0))),
+      wrecksLooted: Math.max(0, Math.trunc(Number(d.wrecksLooted ?? 0))),
     };
     lastSavedSnapshotKey = JSON.stringify(profile);
     return profile;
@@ -144,9 +161,21 @@ export async function savePilotProfile(
   }
 
   const safeShip =
-    typeof profile.shipCode === 'string' && /^1\d{107}$/.test(profile.shipCode)
+    typeof profile.shipCode === 'string' &&
+    (/^4\d{389}$/.test(profile.shipCode) ||
+      /^2\d{371}$/.test(profile.shipCode) ||
+      /^1\d{107}$/.test(profile.shipCode))
       ? profile.shipCode
       : '0';
+
+  const safeCargo =
+    typeof profile.cargoCode === 'string' && CARGO_CODE_REGEX.test(profile.cargoCode)
+      ? profile.cargoCode
+      : '0,0,0,0,0';
+  const safeUpgrades =
+    typeof profile.upgradesCode === 'string' && UPGRADES_CODE_REGEX.test(profile.upgradesCode)
+      ? profile.upgradesCode
+      : '1,1,1,1,1,1';
 
   const sanitized: PilotProfileData = {
     uid: user.uid,
@@ -157,6 +186,10 @@ export async function savePilotProfile(
     lastSystemName: clampStr(profile.lastSystemName, 40, 'Hélios-01'),
     lastCoordsLabel: clampStr(profile.lastCoordsLabel, 48, 'G 0·0·0'),
     shipCode: safeShip,
+    cargoCode: safeCargo,
+    upgradesCode: safeUpgrades,
+    kills: Math.max(0, Math.min(1_000_000, Math.trunc(profile.kills ?? 0))),
+    wrecksLooted: Math.max(0, Math.min(1_000_000, Math.trunc(profile.wrecksLooted ?? 0))),
   };
 
   const snapKey = JSON.stringify(sanitized);
@@ -181,6 +214,10 @@ export async function savePilotProfile(
         lastSystemName: sanitized.lastSystemName,
         lastCoordsLabel: sanitized.lastCoordsLabel,
         shipCode: sanitized.shipCode,
+        cargoCode: sanitized.cargoCode,
+        upgradesCode: sanitized.upgradesCode,
+        kills: sanitized.kills,
+        wrecksLooted: sanitized.wrecksLooted,
         updatedAt: serverTimestamp(),
       });
     }

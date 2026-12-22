@@ -1,12 +1,13 @@
 import { useEffect, useRef } from 'react';
 import type { RemotePilot } from '../multiplayer/turbowarpCloud';
-import type { MapSnapshot } from '../engine/types';
+import type { MapSnapshot, RadarTacticalBlip } from '../engine/types';
 
 interface MiniRadarProps {
   visible: boolean;
   getSnapshot: () => MapSnapshot | null;
   onOpenMap: () => void;
   remotePilots?: RemotePilot[];
+  tacticalBlips?: RadarTacticalBlip[];
 }
 
 function hexToRgb(hex: number): string {
@@ -20,12 +21,14 @@ function hexToRgb(hex: number): string {
  * Compact circular live orbital mini-radar (Canvas 2D, zero backdrop-filter).
  * Tapping opens the full interactive 3D SpaceMapModal.
  */
-export function MiniRadar({ visible, getSnapshot, onOpenMap, remotePilots }: MiniRadarProps) {
+export function MiniRadar({ visible, getSnapshot, onOpenMap, remotePilots, tacticalBlips }: MiniRadarProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const getSnapshotRef = useRef(getSnapshot);
   const remotePilotsRef = useRef<RemotePilot[]>(remotePilots ?? []);
+  const blipsRef = useRef<RadarTacticalBlip[]>(tacticalBlips ?? []);
   getSnapshotRef.current = getSnapshot;
   remotePilotsRef.current = remotePilots ?? [];
+  blipsRef.current = tacticalBlips ?? [];
 
   useEffect(() => {
     if (!visible) return;
@@ -186,6 +189,32 @@ export function MiniRadar({ visible, getSnapshot, onOpenMap, remotePilots }: Min
         ctx.fillRect(-2.1, -2.1, 4.2, 4.2);
         ctx.strokeRect(-2.1, -2.1, 4.2, 4.2);
         ctx.restore();
+      }
+
+      // Local tactical contacts (hostiles, aerial drones, wrecks, asteroids, salvage beacons) around ship
+      const blips = blipsRef.current;
+      if (blips.length > 0) {
+        const localScale = (R * 0.62) / 3200; // 3.2 km tactical bubble around ship
+        for (let i = 0; i < blips.length; i++) {
+          const b = blips[i];
+          const bx = sx + b.x * localScale;
+          const by = sy + b.z * localScale;
+          if (Math.hypot(bx - cx, by - cy) > R - 2) continue;
+          if (b.kind === 'enemy' || b.kind === 'aerial') {
+            ctx.fillStyle = b.kind === 'aerial' ? '#FB7185' : '#F43F5E';
+            ctx.beginPath();
+            ctx.arc(bx, by, 2.2, 0, Math.PI * 2);
+            ctx.fill();
+          } else if (b.kind === 'wreck' || b.kind === 'salvage') {
+            ctx.fillStyle = '#F59E0B';
+            ctx.fillRect(bx - 1.8, by - 1.8, 3.6, 3.6);
+          } else {
+            ctx.fillStyle = 'rgba(52, 211, 153, 0.72)';
+            ctx.beginPath();
+            ctx.arc(bx, by, 1.35, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
       }
 
       // Spacecraft heading chevron

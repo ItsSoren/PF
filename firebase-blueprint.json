@@ -45,10 +45,32 @@
         },
         "shipCode": {
           "type": "string",
-          "description": "Compact numeric custom 3-axis ship code ('0' for default or '1' + 107 decimal digits).",
+          "description": "Compact numeric custom 3-axis ship code ('0' for default, '1' + 107 digits legacy, '2' + 371 digits legacy HD, or '4' + 389 digits for 24×24 Ultra).",
           "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^(0|1[0-9]{107})$"
+          "maxLength": 400,
+          "pattern": "^(0|1[0-9]{107}|2[0-9]{371}|4[0-9]{389})$"
+        },
+        "cargoCode": {
+          "type": "string",
+          "description": "Compact comma-separated cargo resource counts (titane,silicium,plasma,quantique,credits).",
+          "minLength": 9,
+          "maxLength": 48,
+          "pattern": "^[0-9]{1,7}(,[0-9]{1,7}){4}$"
+        },
+        "upgradesCode": {
+          "type": "string",
+          "description": "Compact comma-separated ship upgrade levels 1..5 (lasers,missiles,shields,hull,engines,mining).",
+          "minLength": 11,
+          "maxLength": 16,
+          "pattern": "^[1-5](,[1-5]){5}$"
+        },
+        "kills": {
+          "type": "integer",
+          "description": "Cumulative hostile AI crafts destroyed."
+        },
+        "wrecksLooted": {
+          "type": "integer",
+          "description": "Cumulative derelict wrecks salvaged."
         },
         "createdAt": {
           "type": "string",

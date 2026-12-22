@@ -5,13 +5,16 @@ import {
   EyeOff,
   Gauge,
   Globe,
+  Hammer,
   Map as MapIcon,
   MousePointer2,
   Navigation,
   Radio,
   RotateCcw,
+  Shield,
   SlidersHorizontal,
   Smartphone,
+  Swords,
   Volume2,
   VolumeX,
   Wrench,
@@ -26,6 +29,7 @@ interface FlightHudProps {
   touchControlsVisible: boolean;
   onlineCount: number;
   relayConnected: boolean;
+  credits: number;
   onToggleTouchControls: () => void;
   onToggleGyro: () => void;
   onToggleZen: () => void;
@@ -37,6 +41,8 @@ interface FlightHudProps {
   onOpenMap: () => void;
   onOpenNetwork: () => void;
   onOpenHangar: () => void;
+  onOpenWorkshop: () => void;
+  onSpawnCombatWave: () => void;
   onCycleTarget: () => void;
   onSelectTarget: (id: string) => void;
   onSelectAlly: (slot: number) => void;
@@ -60,6 +66,7 @@ export function FlightHud({
   touchControlsVisible,
   onlineCount,
   relayConnected,
+  credits,
   onToggleTouchControls,
   onToggleGyro,
   onToggleZen,
@@ -71,6 +78,8 @@ export function FlightHud({
   onOpenMap,
   onOpenNetwork,
   onOpenHangar,
+  onOpenWorkshop,
+  onSpawnCombatWave,
   onCycleTarget,
   onSelectTarget,
   onSelectAlly,
@@ -84,13 +93,18 @@ export function FlightHud({
   const [hudHover, setHudHover] = useState(false);
   const [destFilter, setDestFilter] = useState<'all' | 'system' | 'stars' | 'galaxies'>('all');
 
+  const combat = telemetry.combat;
   const inHyperspace = telemetry.hyperspacePhase !== 'idle';
-  const visible = !zenMode && !inHyperspace && (telemetry.activeInput || menuOpen || hudHover);
-  const cornerOpacity = zenMode || inHyperspace ? 0 : visible ? 0.9 : 0.14;
+  const inCombatActive = Boolean(combat && (combat.hostileCount > 0 || combat.miningActive || combat.damageFlash > 0.05 || combat.shieldFlash > 0.05));
+  const visible = !zenMode && !inHyperspace && (telemetry.activeInput || menuOpen || hudHover || inCombatActive);
+  const cornerOpacity = zenMode || inHyperspace ? 0 : visible ? 0.92 : 0.18;
   const markerOpacity = zenMode || inHyperspace ? 0 : telemetry.activeInput ? 0.78 : 0.34;
   const isStarTarget = telemetry.targetKind === 'star';
   const isGalaxyTarget = telemetry.targetKind === 'galaxy';
   const isAllyTarget = telemetry.targetKind === 'ally';
+  const shieldPct = combat ? Math.round((combat.shield / Math.max(1, combat.maxShield)) * 100) : 100;
+  const hullPct = combat ? Math.round((combat.hull / Math.max(1, combat.maxHull)) * 100) : 100;
+  const heatPct = combat ? Math.round(combat.weaponHeat * 100) : 0;
 
   const topRightTitle = telemetry.targetId
     ? telemetry.targetName
@@ -148,6 +162,236 @@ export function FlightHud({
               'radial-gradient(circle at 50% 50%, rgba(236, 248, 255, 0.96) 0%, rgba(96, 198, 255, 0.72) 55%, rgba(10, 24, 48, 0.92) 100%)',
           }}
         />
+      )}
+
+      {/* Shield / Hull impact perimeter flashes */}
+      {combat && combat.shieldFlash > 0.02 && (
+        <div
+          className="pointer-events-none fixed inset-0 z-10"
+          style={{
+            opacity: Math.min(0.65, combat.shieldFlash * 0.65),
+            boxShadow: 'inset 0 0 90px rgba(56, 189, 248, 0.75)',
+          }}
+        />
+      )}
+      {combat && combat.damageFlash > 0.02 && (
+        <div
+          className="pointer-events-none fixed inset-0 z-10"
+          style={{
+            opacity: Math.min(0.75, combat.damageFlash * 0.75),
+            boxShadow: 'inset 0 0 110px rgba(244, 63, 94, 0.82)',
+          }}
+        />
+      )}
+
+      {/* Center tactical boresight & hit-marker cross */}
+      {!zenMode && !inHyperspace && combat && combat.destroyedTimer <= 0 && (
+        <div className="pointer-events-none fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2">
+          <svg width="26" height="26" viewBox="0 0 26 26" fill="none" aria-hidden="true">
+            <line x1="13" y1="4" x2="13" y2="9" stroke="#E2E8F0" strokeOpacity="0.42" strokeWidth="1" />
+            <line x1="13" y1="17" x2="13" y2="22" stroke="#E2E8F0" strokeOpacity="0.42" strokeWidth="1" />
+            <line x1="4" y1="13" x2="9" y2="13" stroke="#E2E8F0" strokeOpacity="0.42" strokeWidth="1" />
+            <line x1="17" y1="13" x2="22" y2="13" stroke="#E2E8F0" strokeOpacity="0.42" strokeWidth="1" />
+            <circle cx="13" cy="13" r="1.2" fill="#38BDF8" fillOpacity="0.7" />
+          </svg>
+          {combat.hitMarkerAlpha > 0.04 && (
+            <svg
+              width="28"
+              height="28"
+              viewBox="0 0 28 28"
+              fill="none"
+              aria-hidden="true"
+              className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2"
+              style={{ opacity: combat.hitMarkerAlpha }}
+            >
+              <line x1="6" y1="6" x2="11" y2="11" stroke="#F43F5E" strokeWidth="1.8" />
+              <line x1="22" y1="6" x2="17" y2="11" stroke="#F43F5E" strokeWidth="1.8" />
+              <line x1="6" y1="22" x2="11" y2="17" stroke="#F43F5E" strokeWidth="1.8" />
+              <line x1="22" y1="22" x2="17" y2="17" stroke="#F43F5E" strokeWidth="1.8" />
+            </svg>
+          )}
+        </div>
+      )}
+
+      {/* Projected Lead-Pip aiming reticle & Missile Lock-On Ring */}
+      {!zenMode && !inHyperspace && combat && combat.leadPipOnScreen && combat.lockTargetId && (
+        <div
+          className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2"
+          style={{ left: `${combat.leadPipX}%`, top: `${combat.leadPipY}%` }}
+        >
+          <svg width="38" height="38" viewBox="0 0 38 38" fill="none" aria-hidden="true">
+            <circle
+              cx="19"
+              cy="19"
+              r={15 - combat.lockProgress * 6}
+              stroke={combat.lockedOn ? '#F59E0B' : '#F43F5E'}
+              strokeWidth={combat.lockedOn ? '1.6' : '1.1'}
+              strokeDasharray={combat.lockedOn ? undefined : '4 3'}
+            />
+            <circle cx="19" cy="19" r="1.8" fill={combat.lockedOn ? '#F59E0B' : '#F43F5E'} />
+          </svg>
+          {combat.lockedOn && (
+            <div className="mt-0.5 text-center font-telemetry text-[8.5px] uppercase tracking-wider text-amber-300 whitespace-nowrap">
+              VERROUILLÉ
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Tactical 3D World Markers: Hostiles, Aerial Squadrons, Wrecks, Asteroids, Salvage Beacon */}
+      {!zenMode &&
+        !inHyperspace &&
+        combat &&
+        combat.markers.map((m) => {
+          const isHostile = m.kind === 'enemy' || m.kind === 'aerial';
+          const isWreck = m.kind === 'wreck' || m.kind === 'salvage';
+          return (
+            <button
+              key={m.id}
+              type="button"
+              onClick={() => onSelectTarget(m.id)}
+              aria-label={`Cibler ${m.label}`}
+              className="pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 flex min-h-[36px] min-w-[36px] items-center justify-center focus-visible:outline-none"
+              style={{
+                left: `${m.onScreen ? m.screenX : m.edgeX}%`,
+                top: `${m.onScreen ? m.screenY : m.edgeY}%`,
+              }}
+            >
+              <div className="flex flex-col items-center gap-0.5">
+                {m.onScreen ? (
+                  <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                    {isHostile ? (
+                      <path
+                        d="M10 3L18 16H2L10 3Z"
+                        stroke={m.colorHex}
+                        strokeWidth={m.isLocked ? '1.8' : '1.25'}
+                        fill={m.colorHex}
+                        fillOpacity={m.isLocked ? '0.24' : '0.1'}
+                      />
+                    ) : isWreck ? (
+                      <path
+                        d="M10 2L18 10L10 18L2 10Z"
+                        stroke={m.colorHex}
+                        strokeWidth="1.4"
+                        fill={m.colorHex}
+                        fillOpacity="0.16"
+                      />
+                    ) : (
+                      <circle
+                        cx="10"
+                        cy="10"
+                        r="5.5"
+                        stroke={m.colorHex}
+                        strokeWidth="1.15"
+                        strokeDasharray="2.5 2"
+                      />
+                    )}
+                  </svg>
+                ) : (
+                  <svg
+                    width="16"
+                    height="16"
+                    viewBox="0 0 20 20"
+                    fill="none"
+                    aria-hidden="true"
+                    style={{ transform: `rotate(${m.angleDeg}deg)` }}
+                  >
+                    <path
+                      d="M5 4L14 10L5 16"
+                      stroke={m.colorHex}
+                      strokeWidth="1.9"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                )}
+
+                {m.onScreen && isHostile && (
+                  <div className="w-8 space-y-0.5">
+                    {m.shieldRatio > 0.01 && (
+                      <div className="h-[2px] w-full bg-black/70">
+                        <div className="h-full bg-sky-400" style={{ width: `${Math.round(m.shieldRatio * 100)}%` }} />
+                      </div>
+                    )}
+                    <div className="h-[2.5px] w-full bg-black/70">
+                      <div className="h-full bg-rose-500" style={{ width: `${Math.round(m.hpRatio * 100)}%` }} />
+                    </div>
+                  </div>
+                )}
+
+                <span
+                  className="bg-[#06090F]/75 px-1 font-telemetry text-[8.5px] leading-tight whitespace-nowrap"
+                  style={{ color: m.colorHex }}
+                >
+                  {m.onScreen ? m.label : m.distanceLabel}
+                </span>
+                {m.onScreen && (
+                  <span className="font-telemetry text-[8px] text-slate-300/85 leading-none whitespace-nowrap">
+                    {m.distanceLabel}
+                  </span>
+                )}
+              </div>
+            </button>
+          );
+        })}
+
+      {/* Floating Loot Toast & Aerial Combat Alert (top center, non-blocking) */}
+      {!zenMode && !inHyperspace && combat && (combat.recentLootText || combat.aerialActive) && (
+        <div
+          className="pointer-events-none fixed left-1/2 -translate-x-1/2 flex flex-col items-center gap-1"
+          style={{ top: 'calc(58px + var(--safe-top))' }}
+        >
+          {combat.aerialActive && (
+            <div className="border border-rose-400/50 bg-[#0A0810]/85 px-2.5 py-0.5 font-telemetry text-[10px] uppercase tracking-wider text-rose-300">
+              Escadrille aérienne détectée
+            </div>
+          )}
+          {combat.recentLootText && (
+            <div className="border border-emerald-400/50 bg-[#06120E]/88 px-3 py-1 font-telemetry text-[11px] text-emerald-200">
+              {combat.recentLootText}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Mining / Salvage Extraction Bar (shown only while beam is hitting an asteroid or wreck) */}
+      {!zenMode && !inHyperspace && combat && combat.miningActive && combat.miningTargetName && (
+        <div
+          className="pointer-events-none fixed left-1/2 -translate-x-1/2 w-52 border border-emerald-400/45 bg-[#060C12]/88 px-2.5 py-1.5"
+          style={{ bottom: 'calc(114px + var(--safe-bottom))' }}
+        >
+          <div className="flex items-center justify-between font-telemetry text-[9.5px] text-emerald-300 mb-1">
+            <span className="truncate">{combat.miningTargetName}</span>
+            <span className="tabular-nums">{Math.round(combat.miningProgress * 100)}%</span>
+          </div>
+          <div className="h-1.5 bg-white/10 overflow-hidden">
+            <div
+              className="h-full bg-emerald-400 transition-all"
+              style={{ width: `${Math.round(combat.miningProgress * 100)}%` }}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Ship Destroyed & Safe Nearby Respawn Transition */}
+      {combat && combat.destroyedTimer > 0 && (
+        <div className="pointer-events-none fixed inset-0 z-40 flex items-center justify-center bg-black/72 p-4">
+          <div className="max-w-sm w-full border border-rose-500/55 bg-[#0B0910]/95 p-5 text-center space-y-2.5">
+            <div className="font-telemetry text-xs uppercase tracking-[0.22em] text-rose-400">
+              COQUE DÉTRUITE
+            </div>
+            <div className="text-sm font-medium text-white">
+              Réapparition en orbite sécurisée dans {combat.destroyedTimer.toFixed(1)} s
+            </div>
+            <div className="text-[11px] text-slate-300">
+              Améliorations et flotte conservées. Perte partielle larguée en{' '}
+              <span className="text-amber-300 font-medium">Balise de soute</span> récupérable :
+            </div>
+            <div className="font-telemetry text-xs text-amber-200 border border-amber-400/30 bg-amber-500/10 py-1.5 px-2">
+              {combat.lostCargoNotice || 'Soute vide'}
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Subtle projected prograde vector indicator */}
@@ -493,6 +737,47 @@ export function FlightHud({
               )}
             </div>
           )}
+
+          {/* Compact Shield / Hull / Heat / Missiles Telemetry Strip */}
+          {combat && (
+            <div className="mt-1.5 pt-1 border-t border-white/10 w-[132px] sm:w-[164px] space-y-1">
+              <div className="flex items-center gap-1.5">
+                <span className="font-telemetry text-[8px] text-sky-300 w-6">BOU</span>
+                <div className="flex-1 h-[3px] bg-white/12 overflow-hidden">
+                  <div className="h-full bg-sky-400" style={{ width: `${shieldPct}%` }} />
+                </div>
+                <span className="font-telemetry text-[8px] tabular-nums text-slate-300 w-6 text-right">
+                  {shieldPct}%
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span className="font-telemetry text-[8px] text-emerald-300 w-6">COQ</span>
+                <div className="flex-1 h-[3px] bg-white/12 overflow-hidden">
+                  <div
+                    className={`h-full ${hullPct < 35 ? 'bg-rose-500' : 'bg-emerald-400'}`}
+                    style={{ width: `${hullPct}%` }}
+                  />
+                </div>
+                <span className="font-telemetry text-[8px] tabular-nums text-slate-300 w-6 text-right">
+                  {hullPct}%
+                </span>
+              </div>
+              <div className="flex items-center justify-between font-telemetry text-[8.5px] text-slate-300 pt-0.5">
+                <span className={combat.overheated ? 'text-rose-400' : 'text-amber-300'}>
+                  {combat.overheated ? 'SURCHAUFFE' : `MSL ${combat.missileAmmo}/${combat.missileMaxAmmo}`}
+                </span>
+                <span className="text-amber-200 tabular-nums">{credits} Cr</span>
+              </div>
+              {heatPct > 4 && (
+                <div className="h-[2px] w-full bg-white/10 overflow-hidden">
+                  <div
+                    className={`h-full ${combat.overheated ? 'bg-rose-500' : 'bg-amber-400'}`}
+                    style={{ width: `${heatPct}%` }}
+                  />
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Center: minimalist Menu + Network pill on mobile (MiniRadar opens Map) */}
@@ -538,6 +823,14 @@ export function FlightHud({
               className="flex h-8 w-8 items-center justify-center rounded-md border border-[#F59E0B]/45 bg-[#080C14]/60 text-amber-200 hover:bg-[#F59E0B]/18 transition-colors"
             >
               <Wrench className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={onOpenWorkshop}
+              aria-label="Ouvrir l'atelier, la soute et la flotte"
+              className="flex h-8 w-8 items-center justify-center rounded-md border border-sky-400/50 bg-[#080C14]/60 text-sky-200 hover:bg-sky-500/20 transition-colors"
+            >
+              <Hammer className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
           </div>
         )}
@@ -653,6 +946,14 @@ export function FlightHud({
           >
             <Wrench className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Hangar</span>
+          </button>
+          <button
+            type="button"
+            onClick={onOpenWorkshop}
+            className="flex min-h-[34px] items-center gap-1.5 rounded-md border border-sky-400/45 bg-[#080C14]/70 px-3 text-[11px] tracking-wide text-sky-200 hover:bg-sky-500/18 transition-colors whitespace-nowrap"
+          >
+            <Hammer className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Atelier</span>
           </button>
           <button
             type="button"
@@ -830,6 +1131,30 @@ export function FlightHud({
             <button
               type="button"
               onClick={() => {
+                onOpenWorkshop();
+                setMenuOpen(false);
+              }}
+              className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-sky-400/50 bg-sky-500/14 px-2.5 text-[11px] text-sky-200 hover:bg-sky-500/24 transition-colors whitespace-nowrap"
+            >
+              <Shield className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>Atelier & Flotte</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                onSpawnCombatWave();
+                setMenuOpen(false);
+              }}
+              className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-rose-400/50 bg-rose-500/14 px-2.5 text-[11px] text-rose-200 hover:bg-rose-500/24 transition-colors whitespace-nowrap"
+            >
+              <Swords className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>Patrouille IA</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
                 onToggleZen();
                 setMenuOpen(false);
               }}
@@ -908,10 +1233,10 @@ export function FlightHud({
 
           <div className="mt-3 space-y-1 border-t border-[#E2E8F0]/10 pt-2.5 text-center text-[10px] text-slate-400">
             <p className="sm:hidden">
-              Double-toucher un astre : saut · Toucher le radar : carte · Glisser : orienter
+              Feu / MSL / Mine à droite · Toucher une cible pour verrouiller · Atelier pour améliorer
             </p>
             <p className="hidden sm:block">
-              Double-clic : saut · T : aligner · Tab : cibler · M : carte · ZQSD : vol · Maj : croisière
+              G ou Clic G (mode V) : lasers · B ou Clic D : missile · N : minage/tracteur · K : atelier · M : carte
             </p>
           </div>
         </div>

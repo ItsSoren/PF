@@ -1,7 +1,7 @@
 import type { HierarchicalCoords, IntVec3 } from './coordinates';
 
 export type FlightMode = 'maneuver' | 'cruise' | 'brake' | 'hyperspace';
-export type TargetKind = 'planet' | 'moon' | 'star' | 'galaxy' | 'ally';
+export type TargetKind = 'planet' | 'moon' | 'star' | 'galaxy' | 'ally' | 'enemy' | 'wreck' | 'asteroid';
 export type HyperspacePhase = 'idle' | 'charge' | 'tunnel' | 'exit';
 export type CameraMode = 'chase' | 'cockpit';
 
@@ -97,6 +97,63 @@ export interface MapSnapshot {
   galaxies: MapGalaxyNode[];
 }
 
+export interface TacticalScreenMarker {
+  id: string;
+  kind: 'enemy' | 'aerial' | 'wreck' | 'asteroid' | 'salvage';
+  label: string;
+  distanceLabel: string;
+  onScreen: boolean;
+  screenX: number;
+  screenY: number;
+  edgeX: number;
+  edgeY: number;
+  angleDeg: number;
+  hpRatio: number;     // 0..1
+  shieldRatio: number; // 0..1
+  isLocked: boolean;
+  colorHex: string;
+}
+
+export interface RadarTacticalBlip {
+  x: number; // local offset from ship in meters
+  z: number;
+  kind: 'enemy' | 'aerial' | 'wreck' | 'asteroid' | 'salvage';
+}
+
+export interface CombatTelemetry {
+  shield: number;
+  maxShield: number;
+  hull: number;
+  maxHull: number;
+  weaponHeat: number; // 0..1
+  overheated: boolean;
+  missileAmmo: number;
+  missileMaxAmmo: number;
+  missileReloadProgress: number; // 0..1
+  lockTargetId: string | null;
+  lockTargetName: string;
+  lockProgress: number; // 0..1
+  lockedOn: boolean;
+  leadPipOnScreen: boolean;
+  leadPipX: number;
+  leadPipY: number;
+  miningActive: boolean;
+  miningTargetName: string;
+  miningProgress: number; // 0..1
+  hitMarkerAlpha: number; // 0..1
+  damageFlash: number;    // 0..1
+  shieldFlash: number;    // 0..1
+  destroyedTimer: number; // >0 while respawning
+  lostCargoNotice: string;
+  recentLootText: string;
+  recentLootAge: number;
+  hostileCount: number;
+  aerialActive: boolean;
+  pvpEnabled: boolean;
+  markers: TacticalScreenMarker[];
+  radarBlips: RadarTacticalBlip[];
+}
+
 export interface FlightTelemetry {
   speed: number;
   speedValue: string;
@@ -150,6 +207,7 @@ export interface FlightTelemetry {
   planetPatches: number;
   destinations: DestinationItem[];
   allyMarkers?: AllyScreenMarker[];
+  combat?: CombatTelemetry;
 }
 
 export interface AllyScreenMarker {
@@ -164,6 +222,7 @@ export interface AllyScreenMarker {
   edgeY: number;
   angleDeg: number;
   isSelected?: boolean;
+  pvpEnabled?: boolean;
 }
 
 export interface RcsInput {
@@ -184,4 +243,7 @@ export interface TouchFlightInput {
   roll: number; // -1..1 roll left/right
   brake: boolean;
   boost: boolean;
+  fireLaser?: boolean;
+  fireMissile?: boolean;
+  mineBeam?: boolean;
 }
