@@ -373,6 +373,15 @@ export function buildSpacecraft(
     }),
   );
 
+  const auxGlowMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      color: new THREE.Color(config.thrusterColor).multiplyScalar(1.22),
+      transparent: true,
+      opacity: 0.82,
+      toneMapped: false,
+    }),
+  );
+
   const bodyRoot = new THREE.Group();
   bodyRoot.name = 'ShipHullRoot';
   group.add(bodyRoot);
@@ -429,8 +438,79 @@ export function buildSpacecraft(
     }
   };
 
-  const ledPipGeo = trackGeo(createBeveledBox(0.14, 0.055, 0.06, 0.01, 0.8, 1));
-  const pipeClampGeo = trackGeo(createBeveledBox(0.18, 0.16, 0.14, 0.022, 0.9, 1));
+  const ledPipGeo = trackGeo(createBeveledBox(0.11, 0.04, 0.05, 0.008, 0.8, 1));
+  const pipeClampGeo = trackGeo(createBeveledBox(0.12, 0.11, 0.10, 0.016, 0.9, 1));
+  const unitCylGeo = trackGeo(new THREE.CylinderGeometry(0.82, 1.0, 1.0, 14));
+  unitCylGeo.rotateX(Math.PI / 2);
+  const unitRingGeo = trackGeo(new THREE.TorusGeometry(0.95, 0.14, 8, 18));
+  const unitDiscGeo = trackGeo(new THREE.CircleGeometry(0.72, 14));
+  const unitFinGeo = trackGeo(createBeveledBox(0.05, 0.22, 0.42, 0.01, 0.8, 1));
+
+  // Reusable sleek secondary sub-thruster (machined collar + dark nozzle + dynamic glow disc)
+  const addSubThruster = (
+    parent: THREE.Group,
+    x: number,
+    y: number,
+    z: number,
+    radius: number,
+    length: number,
+  ) => {
+    const tGroup = new THREE.Group();
+    tGroup.position.set(x, y, z);
+    parent.add(tGroup);
+
+    const barrel = new THREE.Mesh(unitCylGeo, ceramicDarkMat);
+    barrel.scale.set(radius, radius, length);
+    tGroup.add(barrel);
+
+    const collar = new THREE.Mesh(unitRingGeo, engineMetalMat);
+    collar.position.z = length * 0.42;
+    collar.scale.set(radius, radius, radius);
+    tGroup.add(collar);
+
+    const nozzle = new THREE.Mesh(unitCylGeo, heatShieldMat);
+    nozzle.position.z = length * 0.56;
+    nozzle.scale.set(radius * 0.86, radius * 0.86, length * 0.36);
+    tGroup.add(nozzle);
+
+    const glow = new THREE.Mesh(unitDiscGeo, auxGlowMat);
+    glow.position.z = length * 0.76;
+    glow.scale.setScalar(radius * 0.86);
+    tGroup.add(glow);
+  };
+
+  // Reusable crisp louvered vent (recessed frame + stepped metal slats, zero z-fight)
+  const addLouverVent = (
+    parent: THREE.Group,
+    x: number,
+    y: number,
+    z: number,
+    w: number,
+    h: number,
+    d: number,
+    slats: number,
+    rx = 0,
+    ry = 0,
+    rz = 0,
+  ) => {
+    const vGroup = new THREE.Group();
+    vGroup.position.set(x, y, z);
+    vGroup.rotation.set(rx, ry, rz);
+    parent.add(vGroup);
+
+    const frameGeo = trackGeo(createBeveledBox(w, h, d, Math.min(0.015, d * 0.3), 1.2, 1));
+    const frame = new THREE.Mesh(frameGeo, heatShieldMat);
+    vGroup.add(frame);
+
+    const slatGeoL = trackGeo(createBeveledBox(w * 0.84, h / (slats * 2.2), d * 0.65, 0.005, 1.0, 1));
+    for (let i = 0; i < slats; i++) {
+      const t = slats > 1 ? i / (slats - 1) - 0.5 : 0;
+      const slat = new THREE.Mesh(slatGeoL, engineMetalMat);
+      slat.position.set(0, t * (h * 0.68), d * 0.42);
+      slat.rotation.x = 0.32;
+      vGroup.add(slat);
+    }
+  };
 
   // =========================================================================
   // 1. ELEVATED CENTRAL COMMAND BRIDGE MODULE ("Passerelle centrale")
@@ -562,172 +642,172 @@ export function buildSpacecraft(
   dishRim.position.set(0, 1.45, 0.92);
   bridgeModule.add(dishRim);
 
-  // Heavy chunky dorsal reactor hump & sensor spine pod (clearly proud above cabin roof y = 1.33)
-  const dorsalPodGeo = trackGeo(createBeveledBox(1.04, 0.32, 1.22, 0.055, 2.2, 2));
+  // Sleek low-profile dorsal reactor hump & sensor spine pod (clearly proud above cabin roof y = 1.33)
+  const dorsalPodGeo = trackGeo(createBeveledBox(0.84, 0.16, 1.02, 0.04, 2.2, 2));
   const dorsalPod = new THREE.Mesh(dorsalPodGeo, hullMidMat);
-  dorsalPod.position.set(0, 1.46, 2.02); // [1.30 .. 1.62]
+  dorsalPod.position.set(0, 1.38, 2.02); // [1.30 .. 1.46]
   dorsalPod.castShadow = true;
   dorsalPod.receiveShadow = true;
   bridgeModule.add(dorsalPod);
 
-  // Armored rear cap & cooling louver recess atop the dorsal reactor pod (strict Z clearance)
-  const dorsalCapGeo = trackGeo(createBeveledBox(0.76, 0.14, 0.84, 0.03, 1.8, 1));
+  // Slim armored rear cap & cooling louver recess atop dorsalPod (strict Z clearance)
+  const dorsalCapGeo = trackGeo(createBeveledBox(0.62, 0.09, 0.70, 0.024, 1.8, 1));
   const dorsalCap = new THREE.Mesh(dorsalCapGeo, ceramicDarkMat);
-  dorsalCap.position.set(0, 1.66, 2.06); // [1.59 .. 1.73] — proud of dorsalPod top 1.62
+  dorsalCap.position.set(0, 1.50, 2.06); // [1.455 .. 1.545] — proud of dorsalPod top 1.46
   bridgeModule.add(dorsalCap);
 
-  const dorsalVentGeo = trackGeo(createBeveledBox(0.62, 0.18, 0.16, 0.025, 1.2, 1));
+  const dorsalVentGeo = trackGeo(createBeveledBox(0.50, 0.11, 0.12, 0.02, 1.2, 1));
   const dorsalVent = new THREE.Mesh(dorsalVentGeo, heatShieldMat);
-  dorsalVent.position.set(0, 1.48, 2.66); // [2.58 .. 2.74] — proud of dorsalPod rear 2.63
+  dorsalVent.position.set(0, 1.40, 2.56); // [2.50 .. 2.62] — proud of dorsalPod rear 2.53
   bridgeModule.add(dorsalVent);
 
-  // Bold vertical comms mast with T-bar radar crossbar mounted on right rear of dorsal pod
-  const mastBaseGeo = trackGeo(createBeveledBox(0.20, 0.14, 0.34, 0.03, 1.0, 1));
+  // Crisp comms mast with fine T-bar radar crossbar mounted on right rear of dorsal pod
+  const mastBaseGeo = trackGeo(createBeveledBox(0.15, 0.10, 0.26, 0.022, 1.0, 1));
   const mastBase = new THREE.Mesh(mastBaseGeo, ceramicDarkMat);
-  mastBase.position.set(0.36, 1.68, 1.82); // [1.61 .. 1.75]
+  mastBase.position.set(0.30, 1.53, 1.82); // [1.48 .. 1.58]
   bridgeModule.add(mastBase);
 
-  const mastWhipGeo = trackGeo(new THREE.CylinderGeometry(0.022, 0.038, 0.68, 8));
+  const mastWhipGeo = trackGeo(new THREE.CylinderGeometry(0.014, 0.024, 0.48, 8));
   const mastWhip = new THREE.Mesh(mastWhipGeo, engineMetalMat);
-  mastWhip.position.set(0.36, 2.02, 1.94);
+  mastWhip.position.set(0.30, 1.77, 1.90);
   mastWhip.rotation.x = 0.28;
   bridgeModule.add(mastWhip);
 
-  const radarBarGeo = trackGeo(createBeveledBox(0.46, 0.06, 0.09, 0.015, 0.8, 1));
+  const radarBarGeo = trackGeo(createBeveledBox(0.32, 0.036, 0.055, 0.01, 0.8, 1));
   const radarBar = new THREE.Mesh(radarBarGeo, amberTrimMat);
-  radarBar.position.set(0.36, 2.28, 2.02);
+  radarBar.position.set(0.30, 1.96, 1.96);
   bridgeModule.add(radarBar);
 
-  // Thick dorsal amber trim rails & chunky titanium coolant conduits running clearly outside dorsalPod
-  const podTrimGeo = trackGeo(createBeveledBox(0.14, 0.08, 1.12, 0.018, 1.2, 1));
-  const bridgePipeGeo = trackGeo(new THREE.CylinderGeometry(0.062, 0.062, 1.64, 12));
+  // Slim dorsal amber trim rails & fine titanium coolant conduits with pipe clamps
+  const podTrimGeo = trackGeo(createBeveledBox(0.10, 0.05, 1.06, 0.012, 1.2, 1));
+  const bridgePipeGeo = trackGeo(new THREE.CylinderGeometry(0.038, 0.038, 1.56, 10));
   bridgePipeGeo.rotateX(Math.PI / 2);
   for (const side of [-1, 1]) {
-    // Amber raised bar on top of upperCabin forward flanks (y: [1.31 .. 1.39], proud by 0.06)
+    // Amber raised bar on top of upperCabin forward flanks (y: [1.315 .. 1.365], proud by 0.035)
     const trim = new THREE.Mesh(podTrimGeo, amberTrimMat);
-    trim.position.set(side * 0.56, 1.35, 0.96);
+    trim.position.set(side * 0.54, 1.34, 0.96);
     bridgeModule.add(trim);
 
-    // Big armored coolant pipes flanking dorsalPod (clear of pod sides at x = ±0.52)
+    // Fine armored coolant pipes flanking dorsalPod (clear of pod sides at x = ±0.42)
     const bPipe = new THREE.Mesh(bridgePipeGeo, engineMetalMat);
-    bPipe.position.set(side * 0.62, 1.40, 2.06);
+    bPipe.position.set(side * 0.50, 1.37, 2.04);
     bridgeModule.add(bPipe);
-    for (const cz of [1.56, 2.08, 2.58]) {
+    for (const cz of [1.56, 2.06, 2.54]) {
       const clamp = new THREE.Mesh(pipeClampGeo, heatShieldMat);
-      clamp.position.set(side * 0.62, 1.40, cz);
+      clamp.position.set(side * 0.50, 1.37, cz);
       bridgeModule.add(clamp);
     }
 
-    // Thick side armor shoulder rails on upper bridge flank
-    const railGeo = trackGeo(createBeveledBox(0.12, 0.14, 0.84, 0.025, 1.0, 1));
+    // Slim side armor shoulder rails on upper bridge flank
+    const railGeo = trackGeo(createBeveledBox(0.075, 0.08, 0.72, 0.018, 1.0, 1));
     const rail = new THREE.Mesh(railGeo, ceramicDarkMat);
-    rail.position.set(side * 0.72, 1.12, 2.24);
+    rail.position.set(side * 0.68, 1.12, 2.24);
     bridgeModule.add(rail);
   }
 
-  // Sculpted beveled stern armor bulkhead: z spans [2.64 .. 3.08]
-  const sternFrameGeo = trackGeo(createBeveledBox(1.36, 0.68, 0.44, 0.06, 2.2, 2));
+  // Sculpted beveled stern armor bulkhead: z spans [2.66 .. 3.06]
+  const sternFrameGeo = trackGeo(createBeveledBox(1.30, 0.60, 0.40, 0.055, 2.2, 2));
   const sternFrame = new THREE.Mesh(sternFrameGeo, ceramicDarkMat);
   sternFrame.position.set(0, 0.72, 2.86);
   sternFrame.castShadow = true;
   sternFrame.receiveShadow = true;
   bridgeModule.add(sternFrame);
 
-  // Heavy flanking buttresses, BIG pressurized cryogenic tanks, and chunky attitude verniers
-  const buttressGeo = trackGeo(createBeveledBox(0.38, 0.72, 0.82, 0.055, 1.8, 2));
-  const tankGeo = trackGeo(new THREE.CylinderGeometry(0.19, 0.19, 0.64, 16));
-  const tankCapGeo = trackGeo(new THREE.SphereGeometry(0.19, 16, 12));
-  const tankBandGeo = trackGeo(new THREE.TorusGeometry(0.198, 0.028, 10, 20));
+  // Slimmer flanking buttresses, proportional cryogenic tanks, and crisp attitude verniers
+  const buttressGeo = trackGeo(createBeveledBox(0.26, 0.56, 0.68, 0.045, 1.8, 2));
+  const tankGeo = trackGeo(new THREE.CylinderGeometry(0.125, 0.125, 0.48, 16));
+  const tankCapGeo = trackGeo(new THREE.SphereGeometry(0.125, 16, 12));
+  const tankBandGeo = trackGeo(new THREE.TorusGeometry(0.132, 0.02, 8, 18));
   tankBandGeo.rotateX(Math.PI / 2);
-  const vernierGeo = trackGeo(new THREE.CylinderGeometry(0.095, 0.145, 0.28, 14));
+  const vernierGeo = trackGeo(new THREE.CylinderGeometry(0.072, 0.11, 0.20, 14));
   vernierGeo.rotateX(Math.PI / 2);
-  const vernierGlowGeo = trackGeo(new THREE.CircleGeometry(0.088, 14));
-  const cornerBracketGeo = trackGeo(createBeveledBox(0.28, 0.16, 0.18, 0.025, 0.9, 1));
+  const vernierGlowGeo = trackGeo(new THREE.CircleGeometry(0.066, 14));
+  const cornerBracketGeo = trackGeo(createBeveledBox(0.18, 0.10, 0.14, 0.02, 0.9, 1));
 
   for (const side of [-1, 1]) {
     const buttress = new THREE.Mesh(buttressGeo, hullMidMat);
-    buttress.position.set(side * 0.74, 0.74, 2.74);
+    buttress.position.set(side * 0.70, 0.74, 2.74);
     buttress.castShadow = true;
     bridgeModule.add(buttress);
 
-    // Big pressurized vertical cryogenic tanks clearly visible from chase view
-    const tx = side * 0.92;
+    // Proportional vertical cryogenic tanks tucked neatly at stern cheeks
+    const tx = side * 0.82;
     const ty = 0.72;
-    const tz = 2.98;
+    const tz = 2.94;
     const tank = new THREE.Mesh(tankGeo, engineMetalMat);
     tank.position.set(tx, ty, tz);
     tank.castShadow = true;
     bridgeModule.add(tank);
     const capT = new THREE.Mesh(tankCapGeo, ceramicDarkMat);
-    capT.position.set(tx, ty + 0.32, tz);
+    capT.position.set(tx, ty + 0.24, tz);
     bridgeModule.add(capT);
     const capB = new THREE.Mesh(tankCapGeo, ceramicDarkMat);
-    capB.position.set(tx, ty - 0.32, tz);
+    capB.position.set(tx, ty - 0.24, tz);
     bridgeModule.add(capB);
-    for (const by of [-0.15, 0.15]) {
+    for (const by of [-0.11, 0.11]) {
       const band = new THREE.Mesh(tankBandGeo, by > 0 ? amberTrimMat : heatShieldMat);
       band.position.set(tx, ty + by, tz);
       bridgeModule.add(band);
     }
 
-    // Thick amber corner bumper clamp (z: [3.02 .. 3.20], clearly proud of sternFrame rear 3.08)
+    // Fine amber corner service clamp bracket (z: [3.02 .. 3.16], proud of sternFrame rear 3.06)
     const cBr = new THREE.Mesh(cornerBracketGeo, amberTrimMat);
-    cBr.position.set(side * 0.58, 0.42, 3.11);
+    cBr.position.set(side * 0.54, 0.44, 3.09);
     bridgeModule.add(cBr);
 
-    // Rear auxiliary vernier attitude thruster pod (z: [3.04 .. 3.32])
+    // Rear auxiliary vernier attitude thruster pod (z: [3.02 .. 3.22])
     const vern = new THREE.Mesh(vernierGeo, heatShieldMat);
-    vern.position.set(side * 0.46, 0.34, 3.18);
+    vern.position.set(side * 0.44, 0.36, 3.12);
     bridgeModule.add(vern);
     const vGlow = new THREE.Mesh(vernierGlowGeo, bayStripMat);
-    vGlow.position.set(side * 0.46, 0.34, 3.33);
+    vGlow.position.set(side * 0.44, 0.36, 3.23);
     bridgeModule.add(vGlow);
 
-    // Bold telemetry lights flanking the dorsal reactor rear vent
+    // Crisp telemetry micro-lights flanking the dorsal reactor rear vent
     const pip = new THREE.Mesh(ledPipGeo, side === -1 ? bayStripMat : amberTrimMat);
-    pip.position.set(side * 0.38, 1.48, 2.66); // proud of dorsalPod rear 2.63
+    pip.position.set(side * 0.32, 1.40, 2.55); // proud of dorsalPod rear 2.53
     bridgeModule.add(pip);
   }
 
-  // Strictly stepped stern radiator grill (sternFrame rear = 3.08)
-  const sternGrillGeo = trackGeo(createBeveledBox(0.98, 0.40, 0.14, 0.024, 1.6, 1));
+  // Strictly stepped stern radiator grill (sternFrame rear = 3.06)
+  const sternGrillGeo = trackGeo(createBeveledBox(0.92, 0.36, 0.12, 0.02, 1.6, 1));
   const sternGrill = new THREE.Mesh(sternGrillGeo, heatShieldMat);
-  sternGrill.position.set(0, 0.72, 3.12); // [3.05 .. 3.19]
+  sternGrill.position.set(0, 0.72, 3.10); // [3.04 .. 3.16]
   bridgeModule.add(sternGrill);
 
-  // Heavy machined horizontal cooling slats (rear = 3.27)
-  const slatGeo = trackGeo(createBeveledBox(0.86, 0.052, 0.14, 0.012, 1.2, 1));
+  // 5 fine machined horizontal cooling slats (rear = 3.22)
+  const slatGeo = trackGeo(createBeveledBox(0.82, 0.036, 0.11, 0.008, 1.2, 1));
   for (let i = -2; i <= 2; i++) {
     const slat = new THREE.Mesh(slatGeo, engineMetalMat);
-    slat.position.set(0, 0.72 + i * 0.076, 3.20);
+    slat.position.set(0, 0.72 + i * 0.068, 3.165);
     slat.rotation.x = 0.28;
     bridgeModule.add(slat);
   }
-  const grillSpineGeo = trackGeo(createBeveledBox(0.11, 0.44, 0.18, 0.02, 0.9, 1));
+  const grillSpineGeo = trackGeo(createBeveledBox(0.075, 0.38, 0.14, 0.014, 0.9, 1));
   const grillSpine = new THREE.Mesh(grillSpineGeo, ceramicDarkMat);
-  grillSpine.position.set(0, 0.72, 3.22); // [3.13 .. 3.31]
+  grillSpine.position.set(0, 0.72, 3.18); // [3.11 .. 3.25]
   bridgeModule.add(grillSpine);
 
-  // Twin chunky aft marker light bars with beveled bezels (stepped forward/back by >= 0.05)
-  const tailBezelGeo = trackGeo(createBeveledBox(0.36, 0.12, 0.10, 0.016, 0.9, 1));
-  const tailBarGeo = trackGeo(createBeveledBox(0.28, 0.072, 0.08, 0.012, 0.8, 1));
+  // Twin recessed aft marker light bars with beveled bezels (stepped forward/back by >= 0.04)
+  const tailBezelGeo = trackGeo(createBeveledBox(0.32, 0.092, 0.08, 0.014, 0.9, 1));
+  const tailBarGeo = trackGeo(createBeveledBox(0.24, 0.052, 0.06, 0.01, 0.8, 1));
   for (const side of [-1, 1]) {
     const bezel = new THREE.Mesh(tailBezelGeo, engineMetalMat);
-    bezel.position.set(side * 0.46, 0.99, 3.12); // [3.07 .. 3.17]
+    bezel.position.set(side * 0.44, 0.96, 3.09); // [3.05 .. 3.13]
     bridgeModule.add(bezel);
     const tBar = new THREE.Mesh(tailBarGeo, tailBarMat);
-    tBar.position.set(side * 0.46, 0.99, 3.18); // [3.14 .. 3.22]
+    tBar.position.set(side * 0.44, 0.96, 3.14); // [3.11 .. 3.17]
     bridgeModule.add(tBar);
   }
-  const centerStatusGeo = trackGeo(createBeveledBox(0.32, 0.056, 0.08, 0.012, 0.8, 1));
+  const centerStatusGeo = trackGeo(createBeveledBox(0.28, 0.04, 0.06, 0.01, 0.8, 1));
   const centerStatus = new THREE.Mesh(centerStatusGeo, bayStripMat);
-  centerStatus.position.set(0, 1.00, 3.15); // [3.11 .. 3.19]
+  centerStatus.position.set(0, 0.97, 3.12); // [3.09 .. 3.15]
   bridgeModule.add(centerStatus);
 
-  // Dorsal aft anti-collision strobe beacon atop dorsalCap (y = 1.73)
-  const beaconGeo = trackGeo(createBeveledBox(0.20, 0.09, 0.28, 0.02, 0.8, 1));
+  // Dorsal aft anti-collision strobe beacon atop dorsalCap (y = 1.545)
+  const beaconGeo = trackGeo(createBeveledBox(0.15, 0.065, 0.22, 0.016, 0.8, 1));
   const beacon = new THREE.Mesh(beaconGeo, navWhiteMat);
-  beacon.position.set(0, 1.76, 2.24);
+  beacon.position.set(0, 1.575, 2.22);
   bridgeModule.add(beacon);
 
   const strobeSpriteMat = trackMat(
@@ -742,9 +822,30 @@ export function buildSpacecraft(
     }),
   );
   const strobeSprite = new THREE.Sprite(strobeSpriteMat);
-  strobeSprite.position.set(0, 1.84, 2.24);
-  strobeSprite.scale.setScalar(0.58);
+  strobeSprite.position.set(0, 1.64, 2.22);
+  strobeSprite.scale.setScalar(0.50);
   bridgeModule.add(strobeSprite);
+
+  // Additional bridge micro-details: dorsal intake vents, side gills, comms blades, front finlets, stern sub-thrusters
+  const bladeAntGeo = trackGeo(createBeveledBox(0.025, 0.34, 0.14, 0.006, 0.6, 1));
+  for (const side of [-1, 1]) {
+    // Dorsal forward shoulder intake vent flanking dorsalPod
+    addLouverVent(bridgeModule, side * 0.48, 1.38, 1.34, 0.22, 0.10, 0.10, 3, -0.35, 0, 0);
+    // Vertical rear side gill vent on bridge cheeks
+    addLouverVent(bridgeModule, side * 0.88, 0.72, 2.18, 0.38, 0.24, 0.08, 3, 0, side * (Math.PI / 2), 0);
+    // Slim vertical comms blade antenna flanking central radar dish
+    const antBlade = new THREE.Mesh(bladeAntGeo, engineMetalMat);
+    antBlade.position.set(side * 0.46, 1.50, 0.92);
+    antBlade.rotation.x = 0.22;
+    bridgeModule.add(antBlade);
+    // Small canted forward shoulder finlet
+    const fEar = new THREE.Mesh(unitFinGeo, hullMidMat);
+    fEar.position.set(side * 0.84, 0.98, 0.62);
+    fEar.rotation.set(0.18, side * -0.25, side * -0.58);
+    bridgeModule.add(fEar);
+    // Secondary stern sub-thruster tucked neatly flanking main radiator grill
+    addSubThruster(bridgeModule, side * 0.64, 0.62, 3.12, 0.105, 0.26);
+  }
 
   // =========================================================================
   // 2. NEW BRANCH 1 — TWIN BOLD DORSAL ANGLED V-WINGS / RADIATOR SAILS
@@ -756,23 +857,23 @@ export function buildSpacecraft(
     dorsalVWingModule.add(vGroup);
 
     const bladeShape = new THREE.Shape();
-    bladeShape.moveTo(0, -0.45);
-    bladeShape.lineTo(1.52, 0.42);
-    bladeShape.lineTo(1.52, 1.48);
-    bladeShape.lineTo(0, 1.06);
+    bladeShape.moveTo(0, -0.34);
+    bladeShape.lineTo(1.22, 0.34);
+    bladeShape.lineTo(1.22, 1.16);
+    bladeShape.lineTo(0, 0.90);
     bladeShape.closePath();
 
     const bladeGeo = trackGeo(
       new THREE.ExtrudeGeometry(bladeShape, {
-        depth: 0.14,
+        depth: 0.09,
         bevelEnabled: true,
-        bevelThickness: 0.045,
-        bevelSize: 0.04,
+        bevelThickness: 0.03,
+        bevelSize: 0.028,
         bevelSegments: 2,
       }),
     );
     bladeGeo.rotateX(Math.PI / 2);
-    bladeGeo.translate(0, 0.07, 0); // y spans [-0.115 .. +0.115]
+    bladeGeo.translate(0, 0.045, 0); // y spans [-0.075 .. +0.075]
     if (side === -1) {
       bladeGeo.scale(-1, 1, 1);
       flipGeometryWinding(bladeGeo);
@@ -784,38 +885,52 @@ export function buildSpacecraft(
     blade.receiveShadow = true;
     vGroup.add(blade);
 
-    // Bold inset slate radiator armor panel mounted proudly on BOTH faces (no z-fight!)
-    const panelGeo = trackGeo(createBeveledBox(0.92, 0.30, 0.56, 0.025, 1.6, 1));
+    // Slimmer inset slate radiator armor panel mounted proudly on BOTH faces (no z-fight!)
+    const panelGeo = trackGeo(createBeveledBox(0.68, 0.21, 0.42, 0.02, 1.6, 1));
     const panel = new THREE.Mesh(panelGeo, hullMidMat);
-    panel.position.set(side * 0.78, 0.0, 0.68); // spans [-0.15 .. +0.15], proud by 0.035+
+    panel.position.set(side * 0.62, 0.0, 0.56); // spans [-0.105 .. +0.105], proud by 0.03
     panel.rotation.y = side * -0.26;
     vGroup.add(panel);
 
-    // Root shoulder cuff anchoring V-wing solidly into bridge bulkhead
-    const rootGeo = trackGeo(createBeveledBox(0.38, 0.34, 1.54, 0.045, 1.8, 2));
+    // Slim root shoulder cuff anchoring V-wing into bridge bulkhead
+    const rootGeo = trackGeo(createBeveledBox(0.24, 0.22, 1.24, 0.035, 1.8, 2));
     const root = new THREE.Mesh(rootGeo, ceramicDarkMat);
-    root.position.set(side * 0.14, 0.0, 0.30);
+    root.position.set(side * 0.10, 0.0, 0.28);
     vGroup.add(root);
 
-    // Tip sensor/capacitor pod capping the V-wing branch
-    const tipPodGeo = trackGeo(createBeveledBox(0.24, 0.24, 1.28, 0.04, 1.5, 2));
+    // Sleek tip sensor pod capping the V-wing branch
+    const tipPodGeo = trackGeo(createBeveledBox(0.16, 0.16, 0.96, 0.03, 1.5, 2));
     const tipPod = new THREE.Mesh(tipPodGeo, ceramicDarkMat);
-    tipPod.position.set(side * 1.58, 0.0, 0.94);
+    tipPod.position.set(side * 1.26, 0.0, 0.76);
     tipPod.castShadow = true;
     vGroup.add(tipPod);
 
-    const tipStripeGeo = trackGeo(createBeveledBox(0.28, 0.08, 0.88, 0.015, 1.0, 1));
+    const tipStripeGeo = trackGeo(createBeveledBox(0.19, 0.055, 0.68, 0.012, 1.0, 1));
     const tipStripe = new THREE.Mesh(tipStripeGeo, amberTrimMat);
-    tipStripe.position.set(side * 1.58, 0.14, 0.94); // cleanly atop tipPod (top 0.12)
+    tipStripe.position.set(side * 1.26, 0.10, 0.76); // cleanly atop tipPod (top 0.08)
     vGroup.add(tipStripe);
 
     const tipLight = new THREE.Mesh(ledPipGeo, side === -1 ? navPortMat : navStarboardMat);
-    tipLight.position.set(side * 1.58, 0.0, 1.62); // proud of tipPod rear (1.58)
+    tipLight.position.set(side * 1.26, 0.0, 1.28); // proud of tipPod rear (1.24)
     vGroup.add(tipLight);
   };
 
   createDorsalVWing(-1);
   createDorsalVWing(1);
+
+  // Pair of compact dorsal V-wing root sub-thrusters + asymmetric long swept aft whip antenna
+  for (const side of [-1, 1]) {
+    addSubThruster(dorsalVWingModule, side * 0.84, 1.06, 2.74, 0.115, 0.32);
+  }
+  const longWhipGeo = trackGeo(new THREE.CylinderGeometry(0.01, 0.022, 1.18, 8));
+  const longWhip = new THREE.Mesh(longWhipGeo, engineMetalMat);
+  longWhip.position.set(-0.92, 1.72, 2.48);
+  longWhip.rotation.set(0.32, 0, 0.14);
+  dorsalVWingModule.add(longWhip);
+  const whipTipGeo = trackGeo(new THREE.SphereGeometry(0.028, 8, 8));
+  const whipTip = new THREE.Mesh(whipTipGeo, bayStripMat);
+  whipTip.position.set(-1.00, 2.26, 2.66);
+  dorsalVWingModule.add(whipTip);
 
   // =========================================================================
   // 3. BEVELED VENTRAL DOCKING & CARGO BAY MODULE ("Soute centrale")
@@ -874,53 +989,63 @@ export function buildSpacecraft(
     cargoBayModule.add(rib);
   }
 
-  // Heavy central ventral keel spine pod
-  const keelBlockGeo = trackGeo(createBeveledBox(0.46, 0.22, 1.72, 0.045, 2.0, 2));
+  // Slimmer central ventral keel spine pod + restored fine umbilical hoses & dock beacons
+  const keelBlockGeo = trackGeo(createBeveledBox(0.30, 0.14, 1.44, 0.032, 2.0, 2));
   const keelBlock = new THREE.Mesh(keelBlockGeo, hullMidMat);
-  keelBlock.position.set(0, -0.18, 1.98);
+  keelBlock.position.set(0, -0.14, 1.92);
   cargoBayModule.add(keelBlock);
 
-  const skidGeo = trackGeo(createBeveledBox(0.22, 0.16, 2.25, 0.035, 2.0, 1));
-  const hoseGeo = trackGeo(new THREE.CylinderGeometry(0.062, 0.062, 0.72, 12));
+  const skidGeo = trackGeo(createBeveledBox(0.14, 0.10, 2.08, 0.025, 2.0, 1));
+  const hoseGeo = trackGeo(new THREE.CylinderGeometry(0.036, 0.036, 0.62, 10));
   for (const side of [-1, 1]) {
     const skid = new THREE.Mesh(skidGeo, hullMidMat);
-    skid.position.set(side * 0.62, -0.08, 1.55);
+    skid.position.set(side * 0.58, -0.06, 1.55);
     cargoBayModule.add(skid);
 
     const hose = new THREE.Mesh(hoseGeo, engineMetalMat);
-    hose.position.set(side * 0.64, 0.26, 2.74);
-    hose.rotation.z = side * -0.42;
+    hose.position.set(side * 0.60, 0.26, 2.74);
+    hose.rotation.z = side * -0.45;
     cargoBayModule.add(hose);
 
     const dockBeacon = new THREE.Mesh(ledPipGeo, tailBarMat);
-    dockBeacon.position.set(side * 0.58, 0.18, 2.96); // clearly proud of bayDoorRear
+    dockBeacon.position.set(side * 0.54, 0.18, 2.95);
     cargoBayModule.add(dockBeacon);
   }
 
   // Ventral precision docking collar ring
-  const dockRingGeo = trackGeo(new THREE.CylinderGeometry(0.48, 0.52, 0.12, 24));
+  const dockRingGeo = trackGeo(new THREE.CylinderGeometry(0.46, 0.50, 0.10, 24));
   applyBoxPlanarUVs(dockRingGeo, 1.8);
   const dockRing = new THREE.Mesh(dockRingGeo, engineMetalMat);
-  dockRing.position.set(0, -0.14, 1.18);
+  dockRing.position.set(0, -0.12, 1.18);
   cargoBayModule.add(dockRing);
 
-  const dockSealGeo = trackGeo(new THREE.TorusGeometry(0.39, 0.042, 8, 24));
+  const dockSealGeo = trackGeo(new THREE.TorusGeometry(0.38, 0.035, 8, 24));
   dockSealGeo.rotateX(Math.PI / 2);
   const dockSeal = new THREE.Mesh(dockSealGeo, heatShieldMat);
-  dockSeal.position.set(0, -0.20, 1.18);
+  dockSeal.position.set(0, -0.17, 1.18);
   cargoBayModule.add(dockSeal);
 
+  // Ventral cargo rear micro-thruster pair + trailing belly navigation whip antenna
+  for (const side of [-1, 1]) {
+    addSubThruster(cargoBayModule, side * 0.36, -0.02, 2.94, 0.09, 0.24);
+  }
+  const bellyWhipGeo = trackGeo(new THREE.CylinderGeometry(0.009, 0.018, 0.56, 8));
+  const bellyWhip = new THREE.Mesh(bellyWhipGeo, engineMetalMat);
+  bellyWhip.position.set(0, -0.44, 2.52);
+  bellyWhip.rotation.x = -0.58;
+  cargoBayModule.add(bellyWhip);
+
   // =========================================================================
-  // 4. NORMALIZED GULL-WING CROSS-PYLONS + HEAVY REAR CONDUIT TRENCH
+  // 4. NORMALIZED GULL-WING CROSS-PYLONS + FINE REAR CONDUIT TRENCH
   // =========================================================================
-  const wingTrenchPipeGeo = trackGeo(new THREE.CylinderGeometry(0.068, 0.068, 1.86, 12));
+  const wingTrenchPipeGeo = trackGeo(new THREE.CylinderGeometry(0.042, 0.042, 1.86, 10));
   wingTrenchPipeGeo.rotateZ(Math.PI / 2);
-  const wingRibGeo = trackGeo(createBeveledBox(0.13, 0.58, 0.34, 0.024, 1.1, 1));
-  const wingCapGeo = trackGeo(createBeveledBox(1.94, 0.44, 0.20, 0.032, 2.2, 1));
-  const wingTopPlateGeo = trackGeo(createBeveledBox(1.36, 0.14, 1.18, 0.032, 2.2, 2));
-  const wingBoxGeo = trackGeo(createBeveledBox(0.52, 0.38, 0.34, 0.04, 1.2, 2));
-  const wingStrutGeo = trackGeo(new THREE.CylinderGeometry(0.095, 0.115, 1.48, 12));
-  const wingStripeLocalGeo = trackGeo(createBeveledBox(1.18, 0.065, 0.18, 0.014, 1.2, 1));
+  const wingRibGeo = trackGeo(createBeveledBox(0.085, 0.44, 0.26, 0.016, 1.1, 1));
+  const wingCapGeo = trackGeo(createBeveledBox(1.94, 0.34, 0.15, 0.025, 2.2, 1));
+  const wingTopPlateGeo = trackGeo(createBeveledBox(1.22, 0.075, 1.06, 0.022, 2.2, 2));
+  const wingBoxGeo = trackGeo(createBeveledBox(0.36, 0.24, 0.22, 0.028, 1.2, 2));
+  const wingStrutGeo = trackGeo(new THREE.CylinderGeometry(0.058, 0.072, 1.42, 10));
+  const wingStripeLocalGeo = trackGeo(createBeveledBox(1.12, 0.045, 0.12, 0.01, 1.2, 1));
 
   const createCrossPylon = (side: -1 | 1) => {
     const pylonGroup = new THREE.Group();
@@ -960,86 +1085,86 @@ export function buildSpacecraft(
 
     const rearYaw = side * -Math.atan2(2.48 - 2.02, 1.94);
 
-    // Chunky raised slate-armor upper deck plate (y: [0.27 .. 0.41], proud by 0.13 above pylon!)
+    // Slim raised slate-armor upper deck plate (y: [0.275 .. 0.35], cleanly proud by 0.07!)
     const topPlate = new THREE.Mesh(wingTopPlateGeo, hullMidMat);
-    topPlate.position.set(side * 0.98, 0.34, 1.44);
+    topPlate.position.set(side * 0.98, 0.312, 1.44);
     topPlate.rotation.y = rearYaw;
     topPlate.castShadow = true;
     pylonGroup.add(topPlate);
 
-    // Amber livery armor bar mounted directly INSIDE pylonGroup atop topPlate (y: [0.41 .. 0.475])
+    // Slim amber livery armor bar mounted directly INSIDE pylonGroup atop topPlate (y: [0.345 .. 0.39])
     const wingStripe = new THREE.Mesh(wingStripeLocalGeo, amberTrimMat);
-    wingStripe.position.set(side * 0.98, 0.44, 1.24);
+    wingStripe.position.set(side * 0.98, 0.368, 1.24);
     wingStripe.rotation.y = rearYaw;
     pylonGroup.add(wingStripe);
 
-    // Heavy top-deck longitudinal fuel-transfer pipe running cleanly AFT of topPlate
+    // Fine top-deck fuel-transfer pipe running cleanly AFT of topPlate
     const deckPipe = new THREE.Mesh(wingTrenchPipeGeo, engineMetalMat);
-    deckPipe.scale.set(0.76, 0.85, 0.85);
-    deckPipe.position.set(side * 0.98, 0.36, 1.96);
+    deckPipe.scale.set(0.74, 0.78, 0.78);
+    deckPipe.position.set(side * 0.98, 0.34, 1.98);
     deckPipe.rotation.y = rearYaw;
     pylonGroup.add(deckPipe);
 
-    // Exposed rear trailing-edge heavy mechanical trench (pushed clearly back to z = 2.34)
+    // Detailed exposed rear trailing-edge conduit trench (spar + twin pipes + 4 fine ribs + jBox + pip + clamp)
     const trenchGroup = new THREE.Group();
     trenchGroup.position.set(side * 0.97, 0.0, 2.34);
     trenchGroup.rotation.y = rearYaw;
     pylonGroup.add(trenchGroup);
 
     const capSpar = new THREE.Mesh(wingCapGeo, ceramicDarkMat);
-    capSpar.position.set(0, 0.0, 0.04); // z: [-0.06 .. +0.14]
+    capSpar.position.set(0, 0.0, 0.04); // z: [-0.035 .. +0.115]
     trenchGroup.add(capSpar);
 
-    // Twin big exposed titanium coolant/power pipes spanning bridge ↔ nacelle
-    for (const py of [-0.11, 0.11]) {
+    // Twin fine exposed titanium coolant/power pipes spanning bridge ↔ nacelle
+    for (const py of [-0.095, 0.095]) {
       const pipe = new THREE.Mesh(wingTrenchPipeGeo, engineMetalMat);
-      pipe.position.set(0, py, 0.22); // clearly clear of capSpar front/back
+      pipe.position.set(0, py, 0.17);
       trenchGroup.add(pipe);
     }
 
-    // 4 heavy vertical structural bulkhead gusset ribs dividing the rear trench
+    // 4 crisp vertical structural bulkhead gusset ribs dividing the rear trench
     for (const rx of [-0.72, -0.24, 0.24, 0.72]) {
       const rib = new THREE.Mesh(wingRibGeo, Math.abs(rx) > 0.5 ? hullMidMat : heatShieldMat);
-      rib.position.set(rx, 0.0, 0.16);
+      rib.position.set(rx, 0.0, 0.12);
       trenchGroup.add(rib);
     }
 
-    // Large capacitor / power junction box + bold status pip on the trailing edge
+    // Crisp capacitor / power junction box + glowing status pip + amber clamp
     const jBox = new THREE.Mesh(wingBoxGeo, hullMidMat);
-    jBox.position.set(side * -0.24, 0.02, 0.22); // rear = 0.39
+    jBox.position.set(side * -0.24, 0.01, 0.17); // rear = 0.28
     trenchGroup.add(jBox);
 
     const jPip = new THREE.Mesh(ledPipGeo, bayStripMat);
-    jPip.position.set(side * -0.24, 0.08, 0.42); // cleanly proud of jBox rear 0.39
+    jPip.position.set(side * -0.24, 0.06, 0.305);
     trenchGroup.add(jPip);
 
     const amberClamp = new THREE.Mesh(pipeClampGeo, amberTrimMat);
-    amberClamp.position.set(side * 0.44, 0.11, 0.22);
+    amberClamp.position.set(side * 0.44, 0.095, 0.18);
     trenchGroup.add(amberClamp);
 
-    // Beveled leading-edge thermal armor spar
-    const sparGeo = trackGeo(createBeveledBox(1.94, 0.28, 0.30, 0.045, 2.2, 2));
+    // Slimmer beveled leading-edge thermal armor spar
+    const sparGeo = trackGeo(createBeveledBox(1.90, 0.22, 0.24, 0.04, 2.2, 2));
     const spar = new THREE.Mesh(sparGeo, ceramicDarkMat);
     spar.position.set(side * 1.56, 0.26, 0.48);
     spar.rotation.y = side * -0.34;
     spar.rotation.z = side * -0.18;
     crossWingModule.add(spar);
 
-    // Heavy diagonal undercarriage structural truss strut bracing cargo bay ↔ gull-wing underside
+    // Sleek diagonal undercarriage structural truss strut
     const strut = new THREE.Mesh(wingStrutGeo, engineMetalMat);
-    strut.position.set(side * 1.24, -0.02, 1.88);
+    strut.position.set(side * 1.24, 0.02, 1.88);
     strut.rotation.z = side * -1.32;
     strut.rotation.y = side * -0.22;
     crossWingModule.add(strut);
 
-    // Bold chamfered gunmetal structural collar cuffs joining wing ↔ bridge and wing ↔ boom
-    const cuffOuterGeo = trackGeo(createBeveledBox(0.46, 0.72, 1.94, 0.055, 2.2, 2));
+    // Slimmer gunmetal structural collar cuffs joining wing ↔ bridge and wing ↔ boom
+    const cuffOuterGeo = trackGeo(createBeveledBox(0.34, 0.58, 1.80, 0.045, 2.2, 2));
     const cuffOuter = new THREE.Mesh(cuffOuterGeo, ceramicDarkMat);
-    cuffOuter.position.set(side * 2.16, 0.12, 1.78);
+    cuffOuter.position.set(side * 2.16, 0.14, 1.78);
     cuffOuter.castShadow = true;
     crossWingModule.add(cuffOuter);
 
-    const cuffInnerGeo = trackGeo(createBeveledBox(0.36, 0.62, 1.80, 0.05, 2.0, 2));
+    const cuffInnerGeo = trackGeo(createBeveledBox(0.28, 0.50, 1.68, 0.04, 2.0, 2));
     const cuffInner = new THREE.Mesh(cuffInnerGeo, ceramicDarkMat);
     cuffInner.position.set(side * 0.80, 0.42, 1.24);
     crossWingModule.add(cuffInner);
@@ -1151,15 +1276,6 @@ export function buildSpacecraft(
     }),
   );
 
-  const auxGlowMat = trackMat(
-    new THREE.MeshBasicMaterial({
-      color: new THREE.Color(config.thrusterColor).multiplyScalar(1.15),
-      transparent: true,
-      opacity: 0.78,
-      toneMapped: false,
-    }),
-  );
-
   const plumesCore: THREE.Mesh[] = [];
   const plumesOuter: THREE.Mesh[] = [];
   const nozzleSprites: THREE.Sprite[] = [];
@@ -1243,74 +1359,68 @@ export function buildSpacecraft(
     boomMod.add(cowl);
 
     // -----------------------------------------------------------------------
-    // CHUNKY DORSAL BOOM REACTOR HOUSING (zero z-fight against cowl top 0.71!)
+    // SLIM DORSAL BOOM REACTOR HOUSING (zero z-fight against cowl top 0.71!)
     // -----------------------------------------------------------------------
-    const deckCapGeo = trackGeo(createBeveledBox(0.84, 0.26, 2.22, 0.048, 2.2, 2));
+    const deckCapGeo = trackGeo(createBeveledBox(0.68, 0.13, 2.02, 0.035, 2.2, 2));
     const deckCap = new THREE.Mesh(deckCapGeo, hullMidMat);
-    deckCap.position.set(boomX, 0.82, 1.48); // y spans [0.69 .. 0.95], proud by 0.24!
+    deckCap.position.set(boomX, 0.76, 1.48); // y spans [0.695 .. 0.825], proud by 0.115!
     deckCap.castShadow = true;
     boomMod.add(deckCap);
 
-    // Bold amber armor bar sitting cleanly ATOP deckCap (y: [0.94 .. 1.01])
-    const cowlStripeGeo = trackGeo(createBeveledBox(0.22, 0.07, 1.92, 0.016, 1.6, 1));
+    // Slim amber armor bar sitting cleanly ATOP deckCap (y: [0.82 .. 0.865])
+    const cowlStripeGeo = trackGeo(createBeveledBox(0.14, 0.045, 1.86, 0.01, 1.6, 1));
     const cowlStripe = new THREE.Mesh(cowlStripeGeo, amberTrimMat);
-    cowlStripe.position.set(boomX - side * 0.16, 0.975, 1.48);
+    cowlStripe.position.set(boomX - side * 0.14, 0.842, 1.48);
     boomMod.add(cowlStripe);
 
-    // Thick forward boom amber armor bar sitting cleanly ATOP boom (boom top = 0.44)
-    const boomStripeGeo = trackGeo(createBeveledBox(0.22, 0.095, 3.82, 0.02, 2.0, 1));
+    // Slim forward boom amber armor bar sitting cleanly ATOP boom (boom top = 0.44)
+    const boomStripeGeo = trackGeo(createBeveledBox(0.14, 0.055, 3.82, 0.012, 2.0, 1));
     const boomStripe = new THREE.Mesh(boomStripeGeo, amberTrimMat);
-    boomStripe.position.set(boomX + side * 0.20, 0.48, -3.02); // [0.4325 .. 0.5275]
+    boomStripe.position.set(boomX + side * 0.20, 0.462, -3.02); // [0.435 .. 0.49]
     boomStripe.rotation.y = side * -0.04;
     boomMod.add(boomStripe);
 
-    // Heavy twin titanium cryo pipes routed cleanly flanking deckCap (clear of top face!)
-    const boomPipeGeo = trackGeo(new THREE.CylinderGeometry(0.068, 0.068, 3.65, 12));
+    // Fine twin titanium cryo pipes routed cleanly flanking deckCap
+    const boomPipeGeo = trackGeo(new THREE.CylinderGeometry(0.038, 0.038, 3.65, 10));
     boomPipeGeo.rotateX(Math.PI / 2);
-    for (const pOff of [-0.50, 0.50]) {
+    for (const pOff of [-0.41, 0.41]) {
       const bPipe = new THREE.Mesh(boomPipeGeo, engineMetalMat);
-      bPipe.position.set(boomX + pOff, 0.78, 1.32);
+      bPipe.position.set(boomX + pOff, 0.75, 1.32);
       boomMod.add(bPipe);
     }
 
-    // Over-arch transverse structural clamp ribs spanning cleanly across deckCap (top = 0.99 > 0.95!)
-    const crossRibGeo = trackGeo(createBeveledBox(1.06, 0.34, 0.18, 0.028, 1.2, 1));
-    for (const rz of [0.58, 1.48, 2.38]) {
+    // 3 fine transverse over-arch clamp ribs spanning across deckCap (top = 0.855 > 0.825!)
+    const crossRibGeo = trackGeo(createBeveledBox(0.88, 0.18, 0.10, 0.018, 1.2, 1));
+    for (const rz of [0.60, 1.48, 2.36]) {
       const cRib = new THREE.Mesh(crossRibGeo, ceramicDarkMat);
-      cRib.position.set(boomX, 0.82, rz); // top = 0.99, proud of deckCap 0.95
+      cRib.position.set(boomX, 0.765, rz); // top = 0.855, proud of deckCap 0.825
       boomMod.add(cRib);
     }
 
-    // Heavy forward deck vent louver block ahead of cowl
-    const fwdDeckVentGeo = trackGeo(createBeveledBox(0.68, 0.22, 1.05, 0.038, 1.8, 2));
-    const fwdDeckVent = new THREE.Mesh(fwdDeckVentGeo, ceramicDarkMat);
-    fwdDeckVent.position.set(boomX, 0.48, -1.65); // bottom embedded inside boom, top = 0.59
-    boomMod.add(fwdDeckVent);
-
     // -----------------------------------------------------------------------
-    // BOLD SWEPT TWIN TAIL STABILIZER FINS (2.2x bigger than old finlets!)
+    // SLEEK SWEPT TWIN TAIL STABILIZER FINS (lighter, refined proportions)
     // -----------------------------------------------------------------------
     const finShape = new THREE.Shape();
     finShape.moveTo(0, 0);
-    finShape.lineTo(1.42, 0);
-    finShape.lineTo(0.84, 1.22);
-    finShape.lineTo(0.18, 1.14);
+    finShape.lineTo(1.06, 0);
+    finShape.lineTo(0.62, 0.86);
+    finShape.lineTo(0.12, 0.80);
     finShape.closePath();
     const finGeo = trackGeo(
       new THREE.ExtrudeGeometry(finShape, {
-        depth: 0.12,
+        depth: 0.085,
         bevelEnabled: true,
-        bevelThickness: 0.035,
-        bevelSize: 0.03,
+        bevelThickness: 0.025,
+        bevelSize: 0.022,
         bevelSegments: 2,
       }),
     );
-    finGeo.translate(-0.72, 0, -0.06);
+    finGeo.translate(-0.54, 0, -0.0425);
     finGeo.rotateY(Math.PI / 2);
     applyBoxPlanarUVs(finGeo, 2.2);
 
     const finGroup = new THREE.Group();
-    finGroup.position.set(boomX + side * 0.26, 0.82, 2.52);
+    finGroup.position.set(boomX + side * 0.26, 0.76, 2.52);
     finGroup.rotation.z = side * -0.28;
     boomMod.add(finGroup);
 
@@ -1319,63 +1429,89 @@ export function buildSpacecraft(
     fin.receiveShadow = true;
     finGroup.add(fin);
 
-    // Thick slate fin armor inset + heavy root fairing + tip beacon pod
-    const finArmorGeo = trackGeo(createBeveledBox(0.24, 0.72, 0.62, 0.025, 1.4, 1));
+    // Subtle thin slate fin accent plate + slim root fairing + fine tip beacon pod
+    const finArmorGeo = trackGeo(createBeveledBox(0.16, 0.44, 0.42, 0.016, 1.4, 1));
     const finArmor = new THREE.Mesh(finArmorGeo, hullMidMat);
-    finArmor.position.set(0, 0.46, 0.02); // spans x [-0.12 .. +0.12], proud of blade!
+    finArmor.position.set(0, 0.34, 0.02);
     finGroup.add(finArmor);
 
-    const finRootGeo = trackGeo(createBeveledBox(0.32, 0.24, 1.56, 0.04, 1.6, 2));
+    const finRootGeo = trackGeo(createBeveledBox(0.22, 0.16, 1.18, 0.03, 1.6, 2));
     const finRoot = new THREE.Mesh(finRootGeo, ceramicDarkMat);
     finRoot.position.set(0, 0.04, -0.02);
     finGroup.add(finRoot);
 
-    const finTipPodGeo = trackGeo(createBeveledBox(0.22, 0.18, 0.88, 0.035, 1.2, 1));
+    const finTipPodGeo = trackGeo(createBeveledBox(0.14, 0.12, 0.68, 0.025, 1.2, 1));
     const finTipPod = new THREE.Mesh(finTipPodGeo, ceramicDarkMat);
-    finTipPod.position.set(0, 1.18, -0.18);
+    finTipPod.position.set(0, 0.84, -0.14);
     finGroup.add(finTipPod);
 
     const finBeacon = new THREE.Mesh(ledPipGeo, side === -1 ? navPortMat : navStarboardMat);
-    finBeacon.position.set(0, 1.18, 0.28); // proud of finTipPod rear
+    finBeacon.position.set(0, 0.84, 0.22); // proud of finTipPod rear
     finGroup.add(finBeacon);
 
+    // Compact forward sensor lance antenna projecting ahead of each tail stabilizer tip pod
+    const tailNeedleGeo = trackGeo(new THREE.CylinderGeometry(0.008, 0.016, 0.58, 8));
+    tailNeedleGeo.rotateX(-Math.PI / 2);
+    const tailNeedle = new THREE.Mesh(tailNeedleGeo, engineMetalMat);
+    tailNeedle.position.set(0, 0.88, -0.56);
+    finGroup.add(tailNeedle);
+
+    // 3 progressive small vortex-generator strake winglets along forward outer boom edge
+    for (const vz of [-1.65, -2.75, -3.85]) {
+      const strake = new THREE.Mesh(unitFinGeo, hullMidMat);
+      strake.scale.set(0.75, 0.58, 0.85);
+      strake.position.set(boomX + side * 0.44, 0.48, vz);
+      strake.rotation.z = side * -0.45;
+      boomMod.add(strake);
+    }
+
+    // Small inner rear tail strake finlet framing the stern inner boom corner
+    const innerStrake = new THREE.Mesh(unitFinGeo, ceramicDarkMat);
+    innerStrake.scale.set(1.0, 1.05, 1.35);
+    innerStrake.position.set(boomX - side * 0.52, 0.48, 2.86);
+    innerStrake.rotation.z = side * 0.52;
+    boomMod.add(innerStrake);
+
+    // Ventral rear exhaust louver vent tucked neatly underneath each outer boom
+    addLouverVent(boomMod, boomX, -0.44, 2.68, 0.48, 0.22, 0.08, 3, Math.PI / 2, 0, 0);
+
     // -----------------------------------------------------------------------
-    // REAR BOOM SHOULDER ARMOR STACK (strictly separated aft of boom z = 3.34!)
+    // SLIMMER REAR BOOM SHOULDER + 4 FINE COOLING FINS & ELBOW PIPES
     // -----------------------------------------------------------------------
-    const rearShoulderGeo = trackGeo(createBeveledBox(1.26, 0.54, 0.30, 0.045, 1.8, 2));
+    const rearShoulderGeo = trackGeo(createBeveledBox(1.16, 0.42, 0.22, 0.035, 1.8, 2));
     const rearShoulder = new THREE.Mesh(rearShoulderGeo, ceramicDarkMat);
-    rearShoulder.position.set(boomX, 0.48, 3.38); // [3.23 .. 3.53], clearly proud of boom rear 3.34!
+    rearShoulder.position.set(boomX, 0.46, 3.36); // [3.25 .. 3.47], proud of boom rear 3.34!
     rearShoulder.castShadow = true;
     boomMod.add(rearShoulder);
 
-    const shoulderFinGeo = trackGeo(createBeveledBox(0.88, 0.056, 0.20, 0.012, 1.0, 1));
+    const shoulderFinGeo = trackGeo(createBeveledBox(0.72, 0.032, 0.14, 0.008, 1.0, 1));
     for (let f = 0; f < 4; f++) {
       const sFin = new THREE.Mesh(shoulderFinGeo, engineMetalMat);
-      sFin.position.set(boomX, 0.34 + f * 0.095, 3.56); // [3.46 .. 3.66]
+      sFin.position.set(boomX, 0.34 + f * 0.078, 3.49);
       boomMod.add(sFin);
     }
 
-    // Armored outboard rear corner guard + bold tail marker light
-    const outerRearGuardGeo = trackGeo(createBeveledBox(0.32, 0.68, 0.54, 0.045, 1.4, 2));
+    // Slimmer outboard rear corner guard + crisp tail marker light
+    const outerRearGuardGeo = trackGeo(createBeveledBox(0.22, 0.54, 0.42, 0.032, 1.4, 2));
     const outerRearGuard = new THREE.Mesh(outerRearGuardGeo, hullMidMat);
-    outerRearGuard.position.set(boomX + side * 0.66, 0.14, 3.24); // rear = 3.51
+    outerRearGuard.position.set(boomX + side * 0.62, 0.14, 3.22); // rear = 3.43
     boomMod.add(outerRearGuard);
 
     const rearPip = new THREE.Mesh(ledPipGeo, tailBarMat);
-    rearPip.position.set(boomX + side * 0.66, 0.28, 3.54); // proud of outerRearGuard rear 3.51
+    rearPip.position.set(boomX + side * 0.62, 0.28, 3.46); // proud of outerRearGuard rear 3.43
     boomMod.add(rearPip);
 
-    // Side outboard turbo-blister fairing & thick coolant elbow pipes into nacelle collar
-    const blisterGeo = trackGeo(createBeveledBox(0.30, 0.38, 1.56, 0.048, 1.6, 2));
+    // Slimmer side outboard turbo-blister fairing + fine coolant elbow pipes
+    const blisterGeo = trackGeo(createBeveledBox(0.20, 0.28, 1.40, 0.035, 1.6, 2));
     const blister = new THREE.Mesh(blisterGeo, hullMidMat);
-    blister.position.set(boomX + side * 0.78, 0.10, 2.22);
+    blister.position.set(boomX + side * 0.72, 0.10, 2.22);
     boomMod.add(blister);
 
-    const elbowPipeGeo = trackGeo(new THREE.CylinderGeometry(0.062, 0.062, 0.96, 12));
+    const elbowPipeGeo = trackGeo(new THREE.CylinderGeometry(0.036, 0.036, 0.85, 10));
     elbowPipeGeo.rotateX(Math.PI / 2);
     for (const eSide of [-1, 1]) {
       const ePipe = new THREE.Mesh(elbowPipeGeo, engineMetalMat);
-      ePipe.position.set(boomX + eSide * 0.56, 0.06, 3.58);
+      ePipe.position.set(boomX + eSide * 0.54, 0.06, 3.55);
       boomMod.add(ePipe);
     }
 
@@ -1486,120 +1622,127 @@ export function buildSpacecraft(
     outWing.receiveShadow = true;
     mainBranchGroup.add(outWing);
 
-    // Thick raised slate armor slab atop outer wing (y: [-0.21 .. +0.21], proud both sides!)
-    const outSlabGeo = trackGeo(createBeveledBox(1.42, 0.42, 0.92, 0.036, 2.0, 2));
+    // Slimmer raised slate armor slab atop outer wing (y: [-0.145 .. +0.145])
+    const outSlabGeo = trackGeo(createBeveledBox(1.16, 0.29, 0.72, 0.026, 2.0, 2));
     const outSlab = new THREE.Mesh(outSlabGeo, hullMidMat);
     outSlab.position.set(side * 1.04, 0.0, 0.46);
     outSlab.rotation.y = side * -0.14;
     mainBranchGroup.add(outSlab);
 
-    // Bold amber bar sitting cleanly atop outSlab (y: [0.21 .. 0.28])
-    const outStripeGeo = trackGeo(createBeveledBox(1.18, 0.07, 0.20, 0.015, 1.2, 1));
+    // Slim amber bar sitting cleanly atop outSlab (y: [0.145 .. 0.19])
+    const outStripeGeo = trackGeo(createBeveledBox(1.04, 0.045, 0.14, 0.01, 1.2, 1));
     const outStripe = new THREE.Mesh(outStripeGeo, amberTrimMat);
-    outStripe.position.set(side * 1.04, 0.245, 0.30);
+    outStripe.position.set(side * 1.04, 0.168, 0.30);
     outStripe.rotation.y = side * -0.14;
     mainBranchGroup.add(outStripe);
 
-    // Leading-edge thermal armor spar along outer wing sweep
-    const outSparGeo = trackGeo(createBeveledBox(2.26, 0.24, 0.28, 0.04, 2.0, 2));
+    // Slimmer leading-edge thermal armor spar along outer wing sweep
+    const outSparGeo = trackGeo(createBeveledBox(2.22, 0.18, 0.20, 0.032, 2.0, 2));
     const outSpar = new THREE.Mesh(outSparGeo, ceramicDarkMat);
     outSpar.position.set(side * 1.08, 0.0, -0.74);
     outSpar.rotation.y = side * -0.43;
     mainBranchGroup.add(outSpar);
 
-    // Thick trailing-edge coolant conduit on outer wing
-    const outPipeGeo = trackGeo(new THREE.CylinderGeometry(0.068, 0.068, 2.08, 12));
+    // Fine trailing-edge coolant conduit on outer wing
+    const outPipeGeo = trackGeo(new THREE.CylinderGeometry(0.040, 0.040, 2.06, 10));
     outPipeGeo.rotateZ(Math.PI / 2);
     const outPipe = new THREE.Mesh(outPipeGeo, engineMetalMat);
-    outPipe.position.set(side * 1.06, 0.0, 1.56);
+    outPipe.position.set(side * 1.06, 0.0, 1.54);
     outPipe.rotation.y = side * -0.07;
     mainBranchGroup.add(outPipe);
 
-    // Auxiliary outrigger booster canister slung cleanly under mid-wing (zero clipping with top slab!)
+    // Slimmer auxiliary outrigger booster canister slung cleanly under mid-wing
     const auxX = side * 1.12;
-    const auxY = -0.26;
-    const auxBodyGeo = trackGeo(new THREE.CylinderGeometry(0.23, 0.28, 1.88, 16));
+    const auxY = -0.22;
+    const auxBodyGeo = trackGeo(new THREE.CylinderGeometry(0.165, 0.20, 1.52, 16));
     auxBodyGeo.rotateX(Math.PI / 2);
     const auxBody = new THREE.Mesh(auxBodyGeo, ceramicDarkMat);
     auxBody.position.set(auxX, auxY, 0.62);
     auxBody.castShadow = true;
     mainBranchGroup.add(auxBody);
 
-    const auxBandGeo = trackGeo(new THREE.TorusGeometry(0.28, 0.04, 10, 20));
+    const auxBandGeo = trackGeo(new THREE.TorusGeometry(0.202, 0.028, 8, 18));
     const auxBand = new THREE.Mesh(auxBandGeo, engineMetalMat);
-    auxBand.position.set(auxX, auxY, 1.28);
+    auxBand.position.set(auxX, auxY, 1.14);
     mainBranchGroup.add(auxBand);
 
-    const auxNozzleGeo = trackGeo(new THREE.CylinderGeometry(0.20, 0.15, 0.32, 14));
+    const auxNozzleGeo = trackGeo(new THREE.CylinderGeometry(0.145, 0.11, 0.24, 14));
     auxNozzleGeo.rotateX(Math.PI / 2);
     const auxNozzle = new THREE.Mesh(auxNozzleGeo, heatShieldMat);
-    auxNozzle.position.set(auxX, auxY, 1.66);
+    auxNozzle.position.set(auxX, auxY, 1.46);
     mainBranchGroup.add(auxNozzle);
 
-    const auxDiscGeo = trackGeo(new THREE.CircleGeometry(0.15, 16));
+    const auxDiscGeo = trackGeo(new THREE.CircleGeometry(0.11, 14));
     const auxDisc = new THREE.Mesh(auxDiscGeo, auxGlowMat);
-    auxDisc.position.set(auxX, auxY, 1.83);
+    auxDisc.position.set(auxX, auxY, 1.59);
     mainBranchGroup.add(auxDisc);
 
-    // Heavy wingtip sensor / weapon stabilizer pod at x = ±5.36
+    // Sleeker wingtip sensor stabilizer pod at x = ±5.36
     const wPodX = side * 2.18;
-    const wPodGeo = trackGeo(createBeveledBox(0.46, 0.44, 2.78, 0.065, 2.2, 2));
+    const wPodGeo = trackGeo(createBeveledBox(0.32, 0.30, 2.26, 0.05, 2.2, 2));
     const wPod = new THREE.Mesh(wPodGeo, ceramicDarkMat);
     wPod.position.set(wPodX, 0.02, 0.56);
     wPod.castShadow = true;
     mainBranchGroup.add(wPod);
 
-    const wPodBandGeo = trackGeo(createBeveledBox(0.54, 0.52, 0.34, 0.04, 1.2, 1));
+    const wPodBandGeo = trackGeo(createBeveledBox(0.38, 0.36, 0.24, 0.03, 1.2, 1));
     const wPodBand = new THREE.Mesh(wPodBandGeo, amberTrimMat);
     wPodBand.position.set(wPodX, 0.02, 0.88);
     mainBranchGroup.add(wPodBand);
 
-    const wPodNoseGeo = trackGeo(new THREE.CylinderGeometry(0.036, 0.068, 1.18, 10));
+    const wPodNoseGeo = trackGeo(new THREE.CylinderGeometry(0.024, 0.048, 1.02, 10));
     wPodNoseGeo.rotateX(Math.PI / 2);
     const wPodNose = new THREE.Mesh(wPodNoseGeo, engineMetalMat);
-    wPodNose.position.set(wPodX, 0.02, -1.32);
+    wPodNose.position.set(wPodX, 0.02, -1.04);
     mainBranchGroup.add(wPodNose);
 
     const wPodLight = new THREE.Mesh(ledPipGeo, side === -1 ? navPortMat : navStarboardMat);
-    wPodLight.position.set(wPodX, 0.04, 1.98); // proud of wPod rear 1.95
+    wPodLight.position.set(wPodX, 0.04, 1.72); // proud of wPod rear 1.69
     mainBranchGroup.add(wPodLight);
 
-    // Vertical wingtip upper & lower mini-winglets framing the outboard pod
-    const tipFinGeo = trackGeo(createBeveledBox(0.11, 0.72, 1.12, 0.024, 1.4, 1));
+    // Outer-wing surface cooling louver vent sitting cleanly ahead of slate slab
+    addLouverVent(mainBranchGroup, side * 0.88, 0.145, -0.06, 0.52, 0.24, 0.07, 3, -Math.PI / 2, 0, side * -0.22);
+
+    // Rear micro-thruster nozzle embedded cleanly into aft cap of wingtip stabilizer pod
+    addSubThruster(mainBranchGroup, wPodX, -0.02, 1.72, 0.105, 0.22);
+
+    // Sleek vertical upper & compact lower counterweight winglet on outboard pod
+    const tipFinGeo = trackGeo(createBeveledBox(0.08, 0.44, 0.88, 0.02, 1.4, 1));
     const tipFinUp = new THREE.Mesh(tipFinGeo, hullMidMat);
-    tipFinUp.position.set(wPodX, 0.56, 0.86);
+    tipFinUp.position.set(wPodX, 0.38, 0.82);
     mainBranchGroup.add(tipFinUp);
 
-    const tipFinDown = new THREE.Mesh(tipFinGeo, hullMidMat);
-    tipFinDown.position.set(wPodX, -0.50, 0.86);
+    const tipFinDownGeo = trackGeo(createBeveledBox(0.06, 0.26, 0.62, 0.015, 1.2, 1));
+    const tipFinDown = new THREE.Mesh(tipFinDownGeo, hullMidMat);
+    tipFinDown.position.set(wPodX, -0.28, 0.90);
     mainBranchGroup.add(tipFinDown);
 
     // -----------------------------------------------------------------------
-    // NEW BRANCH 3 — LOWER VENTRAL X-FORK STABILIZER SUB-WINGS
+    // NEW BRANCH 3 — SLIMMER LOWER VENTRAL X-FORK STABILIZER SUB-WINGS
     // -----------------------------------------------------------------------
     const ventralGroup = new THREE.Group();
     ventralGroup.position.set(boomX + side * 0.42, -0.26, 2.04);
-    ventralGroup.rotation.z = side * -0.56; // angled sharply outward & downward!
+    ventralGroup.rotation.z = side * -0.56; // angled outward & downward
     outerWingModule.add(ventralGroup);
 
     const vBladeShape = new THREE.Shape();
-    vBladeShape.moveTo(0, -0.78);
-    vBladeShape.lineTo(1.58, 0.14);
-    vBladeShape.lineTo(1.58, 1.12);
-    vBladeShape.lineTo(0, 0.92);
+    vBladeShape.moveTo(0, -0.60);
+    vBladeShape.lineTo(1.26, 0.14);
+    vBladeShape.lineTo(1.26, 0.90);
+    vBladeShape.lineTo(0, 0.74);
     vBladeShape.closePath();
 
     const vBladeGeo = trackGeo(
       new THREE.ExtrudeGeometry(vBladeShape, {
-        depth: 0.15,
+        depth: 0.10,
         bevelEnabled: true,
-        bevelThickness: 0.045,
-        bevelSize: 0.04,
+        bevelThickness: 0.03,
+        bevelSize: 0.028,
         bevelSegments: 2,
       }),
     );
     vBladeGeo.rotateX(Math.PI / 2);
-    vBladeGeo.translate(0, 0.075, 0);
+    vBladeGeo.translate(0, 0.05, 0);
     if (side === -1) {
       vBladeGeo.scale(-1, 1, 1);
       flipGeometryWinding(vBladeGeo);
@@ -1611,24 +1754,24 @@ export function buildSpacecraft(
     vBlade.receiveShadow = true;
     ventralGroup.add(vBlade);
 
-    const vCapGeo = trackGeo(createBeveledBox(0.28, 0.24, 1.24, 0.04, 1.4, 2));
+    const vCapGeo = trackGeo(createBeveledBox(0.18, 0.16, 0.96, 0.03, 1.4, 2));
     const vCap = new THREE.Mesh(vCapGeo, ceramicDarkMat);
-    vCap.position.set(side * 1.62, 0.0, 0.62);
+    vCap.position.set(side * 1.30, 0.0, 0.50);
     ventralGroup.add(vCap);
 
     const vLight = new THREE.Mesh(ledPipGeo, amberTrimMat);
-    vLight.position.set(side * 1.62, 0.0, 1.28);
+    vLight.position.set(side * 1.30, 0.0, 1.02);
     ventralGroup.add(vLight);
 
-    // Structural tie-strut bracing lower fork to underside of main outer wing
-    const vStrutGeo = trackGeo(new THREE.CylinderGeometry(0.068, 0.068, 1.15, 10));
+    // Fine structural tie-strut bracing lower fork to underside of main outer wing
+    const vStrutGeo = trackGeo(new THREE.CylinderGeometry(0.042, 0.042, 1.02, 8));
     const vStrut = new THREE.Mesh(vStrutGeo, engineMetalMat);
-    vStrut.position.set(boomX + side * 1.48, -0.44, 2.38);
-    vStrut.rotation.z = side * -0.24;
+    vStrut.position.set(boomX + side * 1.34, -0.40, 2.34);
+    vStrut.rotation.z = side * -0.22;
     outerWingModule.add(vStrut);
 
     // -----------------------------------------------------------------------
-    // NEW BRANCH 4 — FORWARD SWEPT PROW CANARD WINGS
+    // NEW BRANCH 4 — SLIMMER FORWARD SWEPT PROW CANARD WINGS
     // -----------------------------------------------------------------------
     const canardGroup = new THREE.Group();
     canardGroup.position.set(boomX + side * 0.44, 0.02, -4.18);
@@ -1636,23 +1779,23 @@ export function buildSpacecraft(
     outerWingModule.add(canardGroup);
 
     const canardShape = new THREE.Shape();
-    canardShape.moveTo(0, -0.58);
-    canardShape.lineTo(1.24, 0.42);
-    canardShape.lineTo(1.24, 1.12);
-    canardShape.lineTo(0, 0.96);
+    canardShape.moveTo(0, -0.46);
+    canardShape.lineTo(0.98, 0.34);
+    canardShape.lineTo(0.98, 0.90);
+    canardShape.lineTo(0, 0.78);
     canardShape.closePath();
 
     const canardGeo = trackGeo(
       new THREE.ExtrudeGeometry(canardShape, {
-        depth: 0.14,
+        depth: 0.095,
         bevelEnabled: true,
-        bevelThickness: 0.04,
-        bevelSize: 0.035,
+        bevelThickness: 0.028,
+        bevelSize: 0.025,
         bevelSegments: 2,
       }),
     );
     canardGeo.rotateX(Math.PI / 2);
-    canardGeo.translate(0, 0.07, 0);
+    canardGeo.translate(0, 0.0475, 0);
     if (side === -1) {
       canardGeo.scale(-1, 1, 1);
       flipGeometryWinding(canardGeo);
@@ -1663,15 +1806,22 @@ export function buildSpacecraft(
     canard.castShadow = true;
     canardGroup.add(canard);
 
-    const canTipGeo = trackGeo(createBeveledBox(0.20, 0.20, 0.96, 0.035, 1.2, 1));
+    const canTipGeo = trackGeo(createBeveledBox(0.14, 0.14, 0.74, 0.026, 1.2, 1));
     const canTip = new THREE.Mesh(canTipGeo, ceramicDarkMat);
-    canTip.position.set(side * 1.28, 0.0, 0.74);
+    canTip.position.set(side * 1.02, 0.0, 0.60);
     canardGroup.add(canTip);
 
-    const canStripeGeo = trackGeo(createBeveledBox(0.24, 0.06, 0.62, 0.014, 0.8, 1));
+    const canStripeGeo = trackGeo(createBeveledBox(0.17, 0.045, 0.50, 0.01, 0.8, 1));
     const canStripe = new THREE.Mesh(canStripeGeo, amberTrimMat);
-    canStripe.position.set(side * 1.28, 0.13, 0.74);
+    canStripe.position.set(side * 1.02, 0.095, 0.60);
     canardGroup.add(canStripe);
+
+    // Forward micro-pitot needle antenna projecting ahead of each prow canard tip
+    const canPitotGeo = trackGeo(new THREE.CylinderGeometry(0.008, 0.018, 0.54, 8));
+    canPitotGeo.rotateX(-Math.PI / 2);
+    const canPitot = new THREE.Mesh(canPitotGeo, engineMetalMat);
+    canPitot.position.set(side * 1.02, 0.0, -0.02);
+    canardGroup.add(canPitot);
 
     // --- PROPULSION MODULE ---
     const nacelle = new THREE.Mesh(nacelleGeo, engineMetalMat);
@@ -1680,14 +1830,14 @@ export function buildSpacecraft(
     nacelle.receiveShadow = true;
     propMod.add(nacelle);
 
-    // 8 heavier machined radial heat-sink armor blades wrapping the fusion nacelle barrel
-    const nacFinGeo = trackGeo(createBeveledBox(0.08, 0.22, 0.78, 0.016, 0.9, 1));
+    // 8 fine sleek radial heat-sink armor blades wrapping the fusion nacelle barrel
+    const nacFinGeo = trackGeo(createBeveledBox(0.048, 0.13, 0.66, 0.01, 0.9, 1));
     for (let k = 0; k < 8; k++) {
       const ang = (k / 8) * Math.PI * 2;
       const nFin = new THREE.Mesh(nacFinGeo, k % 2 === 0 ? ceramicDarkMat : hullMidMat);
       nFin.position.set(
-        boomX + Math.cos(ang) * 0.54,
-        0.06 + Math.sin(ang) * 0.54,
+        boomX + Math.cos(ang) * 0.52,
+        0.06 + Math.sin(ang) * 0.52,
         3.56,
       );
       nFin.rotation.z = ang - Math.PI / 2;
@@ -1756,6 +1906,18 @@ export function buildSpacecraft(
     outer.renderOrder = 2;
     propMod.add(outer);
     plumesOuter.push(outer);
+
+    // Twin compact secondary sub-thrusters flanking upper boom shoulder above main nacelle!
+    for (const sOff of [-0.46, 0.46]) {
+      addSubThruster(propMod, boomX + sOff, 0.36, 3.52, 0.115, 0.28);
+    }
+
+    // Small angled intake diverter finlet on outer nacelle shroud cheek
+    const diverter = new THREE.Mesh(unitFinGeo, engineMetalMat);
+    diverter.scale.set(0.95, 0.9, 1.3);
+    diverter.position.set(boomX + side * 0.58, 0.06, 2.94);
+    diverter.rotation.z = side * Math.PI / 2;
+    propMod.add(diverter);
   };
 
   createBoom(-1);
@@ -1810,8 +1972,8 @@ export function buildSpacecraft(
   const rcsBrakeL = makeRcs(-2.62, 0.04, -6.46, -Math.PI / 2, 0, 0);
   const rcsBrakeR = makeRcs(2.62, 0.04, -6.46, -Math.PI / 2, 0, 0);
   // Placed cleanly on outer faces of the new wingtip stabilizer pods so jets never clip the wings
-  const rcsLeft = makeRcs(-5.60, 0.22, 2.12, 0, 0, Math.PI / 2);
-  const rcsRight = makeRcs(5.60, 0.22, 2.12, 0, 0, -Math.PI / 2);
+  const rcsLeft = makeRcs(-5.52, 0.22, 2.12, 0, 0, Math.PI / 2);
+  const rcsRight = makeRcs(5.52, 0.22, 2.12, 0, 0, -Math.PI / 2);
   const rcsUpL = makeRcs(-2.62, 0.48, -3.6, 0, 0, 0);
   const rcsUpR = makeRcs(2.62, 0.48, -3.6, 0, 0, 0);
   const rcsDownL = makeRcs(-2.62, -0.46, -3.6, Math.PI, 0, 0);
