@@ -1,0 +1,964 @@
+import { Compass, Crosshair, Minus, Navigation, Plus, RotateCcw, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AU_METERS, LY_METERS } from '../engine/coordinates';
+import type { MapSnapshot } from '../engine/types';
+
+export type MapScalePreset = 'system' | 'heliosphere' | 'sector' | 'galaxies';
+
+interface SpaceMapModalProps {
+  open: boolean;
+  onClose: () => void;
+  getSnapshot: () => MapSnapshot | null;
+  onSelectTarget: (id: string) => void;
+  onJumpToTarget: (id: string) => void;
+}
+
+interface HitNode {
+  id: string;
+  name: string;
+  kindLabel: string;
+  distanceLabel: string;
+  sx: number;
+  sy: number;
+  hitR: number;
+  kind: 'star' | 'planet' | 'moon' | 'galaxy';
+}
+
+interface QuickChip {
+  id: string;
+  name: string;
+  dist: string;
+  colorHex: number;
+  kind: 'star' | 'planet' | 'moon' | 'galaxy';
+}
+
+const SCALE_PRESETS: Array<{ id: MapScalePreset; label: string }> = [
+  { id: 'system', label: 'Système' },
+  { id: 'heliosphere', label: 'Héliosphère' },
+  { id: 'sector', label: 'Secteur' },
+  { id: 'galaxies', label: 'Galaxies' },
+];
+
+function hexToCss(hex: number, alpha = 1): string {
+  const r = (hex >> 16) & 255;
+  const g = (hex >> 8) & 255;
+  const b = hex & 255;
+  return alpha >= 1 ? `rgb(${r},${g},${b})` : `rgba(${r},${g},${b},${alpha})`;
+}
+
+function shadeHex(hex: number, factor: number): string {
+  const r = Math.min(255, Math.max(0, Math.round(((hex >> 16) & 255) * factor)));
+  const g = Math.min(255, Math.max(0, Math.round(((hex >> 8) & 255) * factor)));
+  const b = Math.min(255, Math.max(0, Math.round((hex & 255) * factor)));
+  return `rgb(${r},${g},${b})`;
+}
+
+function formatScaleBar(meters: number): string {
+  if (meters >= LY_METERS * 0.25) return `${(meters / LY_METERS).toFixed(1)} al`;
+  if (meters >= AU_METERS * 0.2) return `${(meters / AU_METERS).toFixed(2)} UA`;
+  const km = meters / 1000;
+  if (km >= 1e9) return `${(km / 1e9).toFixed(2)} Md km`;
+  if (km >= 1e6) return `${(km / 1e6).toFixed(2)} M km`;
+  if (km >= 1e3) return `${Math.round(km).toLocaleString('fr-FR')} km`;
+  return `${Math.round(km)} km`;
+}
+
+export function SpaceMapModal({
+  open,
+  onClose,
+  getSnapshot,
+  onSelectTarget,
+  onJumpToTarget,
+}: SpaceMapModalProps) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const hitNodesRef = useRef<HitNode[]>([]);
+  const dragRef = useRef<{ active: boolean; lx: number; ly: number; moved: number }>({
+    active: false,
+    lx: 0,
+    ly: 0,
+    moved: 0,
+  });
+
+  const [snapshot, setSnapshot] = useState<MapSnapshot | null>(null);
+  const [preset, setPreset] = useState<MapScalePreset>('system');
+  const [viewSpan, setViewSpan] = useState<number>(8.5e7);
+  const [yaw, setYaw] = useState<number>(0.45);
+  const [pitch, setPitch] = useState<number>(0.58);
+  const [inspectedId, setInspectedId] = useState<string | null>(null);
+  const [focusCenter, setFocusCenter] = useState<[number, number, number]>([0, 0, 0]);
+  const [focusedOnShip, setFocusedOnShip] = useState(false);
+
+  // Sync live telemetry snapshot at battery-friendly 4 Hz while map is open
+  useEffect(() => {
+    if (!open) return;
+    const first = getSnapshot();
+    if (first) {
+      setSnapshot(first);
+      setInspectedId(first.targetId);
+      const maxOrbit = first.systemBodies.reduce(
+        (m, b) => Math.max(m, Math.hypot(b.xMeters, b.yMeters, b.zMeters)),
+        4.5e7,
+      );
+      setViewSpan(maxOrbit * 1.28);
+      setPreset('system');
+      setFocusCenter([0, 0, 0]);
+      setFocusedOnShip(false);
+    }
+
+    const timer = window.setInterval(() => {
+      const next = getSnapshot();
+      if (next) setSnapshot(next);
+    }, 250);
+    return () => window.clearInterval(timer);
+  }, [open, getSnapshot]);
+
+  const applyPreset = useCallback(
+    (p: MapScalePreset) => {
+      setPreset(p);
+      setFocusCenter([0, 0, 0]);
+      setFocusedOnShip(false);
+      if (p === 'system' && snapshot) {
+        const maxOrbit = snapshot.systemBodies.reduce(
+          (m, b) => Math.max(m, Math.hypot(b.xMeters, b.yMeters, b.zMeters)),
+          4.5e7,
+        );
+        setViewSpan(maxOrbit * 1.28);
+      } else if (p === 'heliosphere' && snapshot) {
+        const maxOrbit = snapshot.systemBodies.reduce(
+          (m, b) => Math.max(m, Math.hypot(b.xMeters, b.yMeters, b.zMeters)),
+          4.5e7,
+        );
+        setViewSpan(Math.max(AU_METERS * 0.65, maxOrbit * 26));
+      } else if (p === 'sector') {
+        setViewSpan(18 * LY_METERS);
+      } else {
+        setViewSpan(220 * LY_METERS);
+      }
+    },
+    [snapshot],
+  );
+
+  const recenterOnShip = useCallback(() => {
+    if (!snapshot) return;
+    setFocusCenter([
+      snapshot.shipLocalFromStar.x,
+      snapshot.shipLocalFromStar.y,
+      snapshot.shipLocalFromStar.z,
+    ]);
+    setFocusedOnShip(true);
+  }, [snapshot]);
+
+  const resetView = useCallback(() => {
+    setFocusCenter([0, 0, 0]);
+    setFocusedOnShip(false);
+    setYaw(0.45);
+    setPitch(0.58);
+    applyPreset(preset);
+  }, [applyPreset, preset]);
+
+  const focusAndSelect = useCallback(
+    (id: string) => {
+      setInspectedId(id);
+      onSelectTarget(id);
+      if (!snapshot) return;
+      const body = snapshot.systemBodies.find((b) => b.id === id);
+      if (body) {
+        if (preset === 'sector' || preset === 'galaxies') applyPreset('system');
+        setFocusCenter([body.xMeters * 0.55, body.yMeters * 0.55, body.zMeters * 0.55]);
+        setFocusedOnShip(false);
+        return;
+      }
+      const st = snapshot.neighborStars.find((s) => s.id === id);
+      if (st) {
+        if (preset !== 'sector') {
+          setPreset('sector');
+          setViewSpan(Math.max(8 * LY_METERS, Math.hypot(st.xMeters, st.yMeters, st.zMeters) * 1.35));
+        }
+        setFocusCenter([st.xMeters * 0.35, st.yMeters * 0.35, st.zMeters * 0.35]);
+        setFocusedOnShip(false);
+        return;
+      }
+      const gal = snapshot.galaxies.find((g) => g.id === id);
+      if (gal && preset !== 'galaxies') {
+        applyPreset('galaxies');
+      }
+    },
+    [snapshot, onSelectTarget, preset, applyPreset],
+  );
+
+  // Build quick-select destination pills for thumb navigation on mobile
+  const quickChips: QuickChip[] = useMemo(() => {
+    if (!snapshot) return [];
+    if (preset === 'galaxies') {
+      return snapshot.galaxies.map((g) => ({
+        id: g.id,
+        name: g.name,
+        dist: g.distanceLabel,
+        colorHex: g.colorHex,
+        kind: 'galaxy',
+      }));
+    }
+    if (preset === 'sector') {
+      return snapshot.neighborStars.slice(0, 12).map((s) => ({
+        id: s.id,
+        name: s.name,
+        dist: s.distanceLabel,
+        colorHex: s.colorHex,
+        kind: 'star',
+      }));
+    }
+    return snapshot.systemBodies
+      .filter((b) => b.kind !== 'moon' || viewSpan < 4e8)
+      .slice(0, 14)
+      .map((b) => ({
+        id: b.id,
+        name: b.name,
+        dist: b.distanceLabel,
+        colorHex: b.colorHex,
+        kind: b.kind,
+      }));
+  }, [snapshot, preset, viewSpan]);
+
+  // Draw 3D-tilted Tactical Star Map
+  useEffect(() => {
+    if (!open || !snapshot) return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width < 10 || rect.height < 10) return;
+
+    const dpr = Math.min(1.75, window.devicePixelRatio || 1);
+    const w = Math.round(rect.width * dpr);
+    const h = Math.round(rect.height * dpr);
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    ctx.save();
+    ctx.scale(dpr, dpr);
+    const cw = rect.width;
+    const ch = rect.height;
+    const cx = cw * 0.5;
+    const cy = ch * 0.5;
+    const radiusPx = Math.min(cw, ch) * 0.42;
+
+    const fx = focusedOnShip ? snapshot.shipLocalFromStar.x : focusCenter[0];
+    const fy = focusedOnShip ? snapshot.shipLocalFromStar.y : focusCenter[1];
+    const fz = focusedOnShip ? snapshot.shipLocalFromStar.z : focusCenter[2];
+
+    // Deep obsidian tactical gradient + subtle cosmic grid wash
+    const bgGrad = ctx.createRadialGradient(cx, cy, radiusPx * 0.06, cx, cy, Math.max(cw, ch) * 0.78);
+    bgGrad.addColorStop(0, '#0D192B');
+    bgGrad.addColorStop(0.5, '#070D17');
+    bgGrad.addColorStop(1, '#030509');
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, cw, ch);
+
+    const cosY = Math.cos(yaw);
+    const sinY = Math.sin(yaw);
+    const cosP = Math.cos(pitch);
+    const sinP = Math.sin(pitch);
+
+    const project = (wx: number, wy: number, wz: number): { sx: number; sy: number; depth: number } => {
+      const nx = (wx - fx) / viewSpan;
+      const ny = (wy - fy) / viewSpan;
+      const nz = (wz - fz) / viewSpan;
+      const rx = nx * cosY - nz * sinY;
+      const rz0 = nx * sinY + nz * cosY;
+      const ry = ny * cosP - rz0 * sinP;
+      const rz = ny * sinP + rz0 * cosP;
+      // Subtle perspective foreshortening without warping straight vectors
+      const persp = 1 / (1 - Math.max(-0.45, Math.min(0.45, rz * 0.22)));
+      return {
+        sx: cx + rx * radiusPx * persp,
+        sy: cy - ry * radiusPx * persp,
+        depth: rz,
+      };
+    };
+
+    // Draw reference concentric ecliptic rings + perimeter degree ticks (centered around star 0,0,0)
+    const ringScales = [0.25, 0.5, 0.75, 1.0];
+    for (let rIdx = 0; rIdx < ringScales.length; rIdx++) {
+      const f = ringScales[rIdx];
+      ctx.strokeStyle =
+        rIdx === ringScales.length - 1 ? 'rgba(56, 189, 248, 0.16)' : 'rgba(148, 163, 184, 0.09)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      const segs = 72;
+      for (let i = 0; i <= segs; i++) {
+        const a = (i / segs) * Math.PI * 2;
+        const p = project(Math.cos(a) * viewSpan * f, 0, Math.sin(a) * viewSpan * f);
+        if (i === 0) ctx.moveTo(p.sx, p.sy);
+        else ctx.lineTo(p.sx, p.sy);
+      }
+      ctx.stroke();
+    }
+
+    // Azimuth degree ticks on outer ecliptic ring
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.22)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let deg = 0; deg < 360; deg += 15) {
+      const a = (deg * Math.PI) / 180;
+      const len = deg % 90 === 0 ? 0.93 : 0.97;
+      const p1 = project(Math.cos(a) * viewSpan * len, 0, Math.sin(a) * viewSpan * len);
+      const p2 = project(Math.cos(a) * viewSpan * 1.02, 0, Math.sin(a) * viewSpan * 1.02);
+      ctx.moveTo(p1.sx, p1.sy);
+      ctx.lineTo(p2.sx, p2.sy);
+    }
+    ctx.stroke();
+
+    // Cross axes
+    const ax1 = project(-viewSpan, 0, 0);
+    const ax2 = project(viewSpan, 0, 0);
+    const az1 = project(0, 0, -viewSpan);
+    const az2 = project(0, 0, viewSpan);
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.07)';
+    ctx.beginPath();
+    ctx.moveTo(ax1.sx, ax1.sy);
+    ctx.lineTo(ax2.sx, ax2.sy);
+    ctx.moveTo(az1.sx, az1.sy);
+    ctx.lineTo(az2.sx, az2.sy);
+    ctx.stroke();
+
+    const hits: HitNode[] = [];
+    const activeId = inspectedId ?? snapshot.targetId;
+    let selectedScreenPos: { sx: number; sy: number; distLabel: string } | null = null;
+
+    // 1. Extragalactic Mode (Milky Way Spiral + 5 Distant Galaxies)
+    if (viewSpan > 45 * LY_METERS) {
+      const coreP = project(0, 0, 0);
+
+      // Soft spiral arms for Milky Way center
+      ctx.save();
+      ctx.translate(coreP.sx, coreP.sy);
+      for (let arm = 0; arm < 2; arm++) {
+        ctx.beginPath();
+        for (let t = 0; t <= 24; t++) {
+          const u = t / 24;
+          const theta = arm * Math.PI + u * 2.85;
+          const rr = u * 34;
+          const px = Math.cos(theta) * rr;
+          const py = Math.sin(theta) * rr * Math.max(0.28, Math.sin(pitch));
+          if (t === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.strokeStyle = 'rgba(147, 197, 253, 0.28)';
+        ctx.lineWidth = 4;
+        ctx.lineCap = 'round';
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      const mwGlow = ctx.createRadialGradient(coreP.sx, coreP.sy, 2, coreP.sx, coreP.sy, 32);
+      mwGlow.addColorStop(0, 'rgba(255, 229, 180, 0.96)');
+      mwGlow.addColorStop(0.4, 'rgba(125, 182, 255, 0.36)');
+      mwGlow.addColorStop(1, 'rgba(56, 189, 248, 0)');
+      ctx.fillStyle = mwGlow;
+      ctx.beginPath();
+      ctx.arc(coreP.sx, coreP.sy, 32, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.font = '500 10.5px Inter, system-ui, sans-serif';
+      ctx.fillStyle = '#E2E8F0';
+      ctx.textAlign = 'center';
+      ctx.fillText(`Voie Lactée · ${snapshot.systemName}`, coreP.sx, coreP.sy + 28);
+
+      for (let i = 0; i < Math.min(36, snapshot.neighborStars.length); i++) {
+        const st = snapshot.neighborStars[i];
+        const p = project(st.xMeters * 1.6, st.yMeters * 1.6, st.zMeters * 1.6);
+        ctx.fillStyle = hexToCss(st.colorHex, 0.6);
+        ctx.fillRect(p.sx - 1, p.sy - 1, 2, 2);
+      }
+
+      snapshot.galaxies.forEach((g, idx) => {
+        const distShell = viewSpan * (0.58 + (idx % 3) * 0.16);
+        const gx = g.dir[0] * distShell;
+        const gy = g.dir[1] * distShell;
+        const gz = g.dir[2] * distShell;
+        const p = project(gx, gy, gz);
+        const pBase = project(gx, 0, gz);
+        const selected = activeId === g.id;
+
+        // 3D Elevation drop stem to ecliptic plane
+        ctx.strokeStyle = selected ? 'rgba(196, 181, 253, 0.45)' : 'rgba(148, 163, 184, 0.22)';
+        ctx.lineWidth = 1;
+        ctx.setLineDash([2, 3]);
+        ctx.beginPath();
+        ctx.moveTo(pBase.sx, pBase.sy);
+        ctx.lineTo(p.sx, p.sy);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        ctx.fillStyle = 'rgba(148, 163, 184, 0.35)';
+        ctx.beginPath();
+        ctx.arc(pBase.sx, pBase.sy, 2, 0, Math.PI * 2);
+        ctx.fill();
+
+        const gGlow = ctx.createRadialGradient(p.sx, p.sy, 1.5, p.sx, p.sy, selected ? 28 : 20);
+        gGlow.addColorStop(0, '#FFFFFF');
+        gGlow.addColorStop(0.25, hexToCss(g.colorHex, 0.92));
+        gGlow.addColorStop(0.65, hexToCss(g.colorHex, 0.32));
+        gGlow.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = gGlow;
+        ctx.beginPath();
+        ctx.ellipse(p.sx, p.sy, selected ? 24 : 18, selected ? 10 : 7.5, -0.38 + idx * 0.45, 0, Math.PI * 2);
+        ctx.fill();
+
+        if (selected) {
+          selectedScreenPos = { sx: p.sx, sy: p.sy, distLabel: g.distanceLabel };
+          ctx.strokeStyle = '#C4B5FD';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.arc(p.sx, p.sy, 19, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+
+        ctx.font = '500 10.5px Inter, system-ui, sans-serif';
+        ctx.fillStyle = selected ? '#DDD6FE' : '#CBD5E1';
+        ctx.textAlign = 'center';
+        ctx.fillText(g.name, p.sx, p.sy + 21);
+
+        hits.push({
+          id: g.id,
+          name: g.name,
+          kindLabel: g.kindLabel,
+          distanceLabel: g.distanceLabel,
+          sx: p.sx,
+          sy: p.sy,
+          hitR: 28,
+          kind: 'galaxy',
+        });
+      });
+    } else {
+      // 2. Render Neighbor Stars when zoomed to Heliosphere / Sector scale
+      if (viewSpan >= 5.5e8) {
+        for (const st of snapshot.neighborStars) {
+          const dist = Math.hypot(st.xMeters, st.yMeters, st.zMeters);
+          if (dist > viewSpan * 1.5) continue;
+          const p = project(st.xMeters, st.yMeters, st.zMeters);
+          if (p.sx < -24 || p.sx > cw + 24 || p.sy < -24 || p.sy > ch + 24) continue;
+
+          const selected = activeId === st.id;
+          if (viewSpan >= AU_METERS * 40 || selected) {
+            const pBase = project(st.xMeters, 0, st.zMeters);
+            ctx.strokeStyle = selected ? 'rgba(253, 230, 138, 0.38)' : 'rgba(148, 163, 184, 0.14)';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(pBase.sx, pBase.sy);
+            ctx.lineTo(p.sx, p.sy);
+            ctx.stroke();
+          }
+
+          const dotR = selected ? 6.5 : 3.8;
+          const sg = ctx.createRadialGradient(p.sx, p.sy, 0.5, p.sx, p.sy, dotR * 2.2);
+          sg.addColorStop(0, '#FFFFFF');
+          sg.addColorStop(0.4, hexToCss(st.colorHex, 0.92));
+          sg.addColorStop(1, hexToCss(st.colorHex, 0));
+          ctx.fillStyle = sg;
+          ctx.beginPath();
+          ctx.arc(p.sx, p.sy, dotR * 2.2, 0, Math.PI * 2);
+          ctx.fill();
+
+          if (selected) {
+            selectedScreenPos = { sx: p.sx, sy: p.sy, distLabel: st.distanceLabel };
+            ctx.strokeStyle = '#FDE68A';
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.arc(p.sx, p.sy, 11, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+
+          if (viewSpan >= AU_METERS * 45 || selected) {
+            ctx.font = '10px Inter, system-ui, sans-serif';
+            ctx.fillStyle = selected ? '#FEF3C7' : 'rgba(226, 232, 240, 0.78)';
+            ctx.textAlign = 'left';
+            ctx.fillText(st.name, p.sx + 9, p.sy + 3);
+          }
+
+          hits.push({
+            id: st.id,
+            name: st.name,
+            kindLabel: st.kindLabel,
+            distanceLabel: st.distanceLabel,
+            sx: p.sx,
+            sy: p.sy,
+            hitR: 20,
+            kind: 'star',
+          });
+        }
+      }
+
+      // 3. Host Star + Planetary Orbits + 3D Shaded Mini-Planets
+      for (const body of snapshot.systemBodies) {
+        if (body.kind === 'planet' && body.orbitRadiusMeters > 0) {
+          const orbitPx = (body.orbitRadiusMeters / viewSpan) * radiusPx;
+          if (orbitPx > 6 && orbitPx < Math.max(cw, ch) * 2.2) {
+            const isSel = activeId === body.id;
+            ctx.strokeStyle = isSel ? 'rgba(56, 189, 248, 0.55)' : 'rgba(148, 163, 184, 0.16)';
+            ctx.lineWidth = isSel ? 1.5 : 1;
+            ctx.beginPath();
+            const segs = 72;
+            for (let i = 0; i <= segs; i++) {
+              const a = (i / segs) * Math.PI * 2;
+              const op = project(
+                Math.cos(a) * body.orbitRadiusMeters,
+                0,
+                Math.sin(a) * body.orbitRadiusMeters,
+              );
+              if (i === 0) ctx.moveTo(op.sx, op.sy);
+              else ctx.lineTo(op.sx, op.sy);
+            }
+            ctx.stroke();
+          }
+        }
+      }
+
+      const starScreen = project(0, 0, 0);
+      const projectedBodies = snapshot.systemBodies
+        .map((body) => ({ body, proj: project(body.xMeters, body.yMeters, body.zMeters) }))
+        .sort((a, b) => a.proj.depth - b.proj.depth);
+
+      for (const { body, proj } of projectedBodies) {
+        if (body.kind === 'moon' && viewSpan > 1.2e9) continue;
+        if (proj.sx < -40 || proj.sx > cw + 40 || proj.sy < -40 || proj.sy > ch + 40) continue;
+
+        const selected = activeId === body.id;
+        if (selected) {
+          selectedScreenPos = { sx: proj.sx, sy: proj.sy, distLabel: body.distanceLabel };
+        }
+
+        if (body.kind === 'star') {
+          const glowR = viewSpan > 1e12 ? 14 : 24;
+          const sg = ctx.createRadialGradient(proj.sx, proj.sy, 1.5, proj.sx, proj.sy, glowR);
+          sg.addColorStop(0, '#FFFFFF');
+          sg.addColorStop(0.28, hexToCss(body.colorHex, 0.96));
+          sg.addColorStop(0.65, hexToCss(body.colorHex, 0.28));
+          sg.addColorStop(1, hexToCss(body.colorHex, 0));
+          ctx.fillStyle = sg;
+          ctx.beginPath();
+          ctx.arc(proj.sx, proj.sy, glowR, 0, Math.PI * 2);
+          ctx.fill();
+
+          if (selected) {
+            ctx.strokeStyle = '#FDE68A';
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.arc(proj.sx, proj.sy, 15, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+
+          ctx.font = '500 10.5px Inter, system-ui, sans-serif';
+          ctx.fillStyle = '#FEF3C7';
+          ctx.textAlign = 'center';
+          ctx.fillText(body.name, proj.sx, proj.sy + 20);
+        } else {
+          // Vertical stem if body is off the Y=0 ecliptic plane
+          if (Math.abs(body.yMeters) > viewSpan * 0.008) {
+            const baseP = project(body.xMeters, 0, body.zMeters);
+            ctx.strokeStyle = selected ? 'rgba(56, 189, 248, 0.42)' : 'rgba(148, 163, 184, 0.22)';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(baseP.sx, baseP.sy);
+            ctx.lineTo(proj.sx, proj.sy);
+            ctx.stroke();
+          }
+
+          const rPx =
+            body.kind === 'moon'
+              ? 3.2
+              : Math.max(4.5, Math.min(11.5, (body.radiusMeters / viewSpan) * radiusPx * 32));
+
+          // Directional vector toward star in screen space for realistic 3D terminator shading
+          const ldx = starScreen.sx - proj.sx;
+          const ldy = starScreen.sy - proj.sy;
+          const lLen = Math.hypot(ldx, ldy) || 1;
+          const hx = proj.sx + (ldx / lLen) * (rPx * 0.36);
+          const hy = proj.sy + (ldy / lLen) * (rPx * 0.36);
+
+          // Soft atmosphere rim glow
+          if (body.kind === 'planet') {
+            const atmo = ctx.createRadialGradient(proj.sx, proj.sy, rPx * 0.85, proj.sx, proj.sy, rPx * 1.48);
+            atmo.addColorStop(0, hexToCss(body.colorHex, 0.32));
+            atmo.addColorStop(1, hexToCss(body.colorHex, 0));
+            ctx.fillStyle = atmo;
+            ctx.beginPath();
+            ctx.arc(proj.sx, proj.sy, rPx * 1.48, 0, Math.PI * 2);
+            ctx.fill();
+          }
+
+          // 3D Lit Sphere Gradient
+          const sphereGrad = ctx.createRadialGradient(hx, hy, rPx * 0.08, proj.sx, proj.sy, rPx);
+          sphereGrad.addColorStop(0, shadeHex(body.colorHex, 1.38));
+          sphereGrad.addColorStop(0.55, hexToCss(body.colorHex, 1));
+          sphereGrad.addColorStop(1, shadeHex(body.colorHex, 0.24));
+          ctx.fillStyle = sphereGrad;
+          ctx.beginPath();
+          ctx.arc(proj.sx, proj.sy, rPx, 0, Math.PI * 2);
+          ctx.fill();
+
+          if (body.hasRings) {
+            ctx.strokeStyle = hexToCss(body.colorHex, 0.62);
+            ctx.lineWidth = 1.4;
+            ctx.beginPath();
+            ctx.ellipse(proj.sx, proj.sy, rPx * 2.05, rPx * 0.72, -0.26, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+
+          if (selected) {
+            ctx.strokeStyle = '#38BDF8';
+            ctx.lineWidth = 1.6;
+            ctx.beginPath();
+            ctx.arc(proj.sx, proj.sy, rPx + 5.5, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+
+          if (viewSpan < 4e9 && (body.kind === 'planet' || selected)) {
+            ctx.font = selected ? '500 10.5px Inter, system-ui, sans-serif' : '10px Inter, system-ui, sans-serif';
+            ctx.fillStyle = selected ? '#BAE6FD' : 'rgba(226, 232, 240, 0.85)';
+            ctx.textAlign = 'left';
+            ctx.fillText(body.name, proj.sx + rPx + 6, proj.sy + 3);
+          }
+        }
+
+        hits.push({
+          id: body.id,
+          name: body.name,
+          kindLabel: body.kindLabel,
+          distanceLabel: body.distanceLabel,
+          sx: proj.sx,
+          sy: proj.sy,
+          hitR: body.kind === 'star' ? 22 : 18,
+          kind: body.kind,
+        });
+      }
+    }
+
+    // 4. Live Spacecraft Position + Trajectory Course Vector to Selected Target
+    const sp = project(
+      snapshot.shipLocalFromStar.x,
+      snapshot.shipLocalFromStar.y,
+      snapshot.shipLocalFromStar.z,
+    );
+    const spBase = project(snapshot.shipLocalFromStar.x, 0, snapshot.shipLocalFromStar.z);
+
+    // Elevation stem for ship
+    if (Math.abs(snapshot.shipLocalFromStar.y) > viewSpan * 0.008) {
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.42)';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([2, 3]);
+      ctx.beginPath();
+      ctx.moveTo(spBase.sx, spBase.sy);
+      ctx.lineTo(sp.sx, sp.sy);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    // Dashed cyan trajectory line from ship to selected target + midpoint distance tag
+    if (selectedScreenPos) {
+      const dx = selectedScreenPos.sx - sp.sx;
+      const dy = selectedScreenPos.sy - sp.sy;
+      if (Math.hypot(dx, dy) > 22) {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.62)';
+        ctx.lineWidth = 1.25;
+        ctx.setLineDash([5, 4]);
+        ctx.beginPath();
+        ctx.moveTo(sp.sx, sp.sy);
+        ctx.lineTo(selectedScreenPos.sx, selectedScreenPos.sy);
+        ctx.stroke();
+        ctx.restore();
+
+        const mx = (sp.sx + selectedScreenPos.sx) * 0.5;
+        const my = (sp.sy + selectedScreenPos.sy) * 0.5;
+        ctx.font = '500 9.5px "JetBrains Mono", monospace';
+        const tw = ctx.measureText(selectedScreenPos.distLabel).width;
+        ctx.fillStyle = 'rgba(8, 12, 20, 0.85)';
+        ctx.fillRect(mx - tw * 0.5 - 5, my - 8, tw + 10, 16);
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+        ctx.lineWidth = 0.8;
+        ctx.strokeRect(mx - tw * 0.5 - 5, my - 8, tw + 10, 16);
+        ctx.fillStyle = '#BAE6FD';
+        ctx.textAlign = 'center';
+        ctx.fillText(selectedScreenPos.distLabel, mx, my + 3);
+      }
+    }
+
+    // Forward Heading Chevron
+    const spTip = project(
+      snapshot.shipLocalFromStar.x + snapshot.shipForward.x * viewSpan * 0.08,
+      snapshot.shipLocalFromStar.y + snapshot.shipForward.y * viewSpan * 0.08,
+      snapshot.shipLocalFromStar.z + snapshot.shipForward.z * viewSpan * 0.08,
+    );
+    const ang = Math.atan2(spTip.sy - sp.sy, spTip.sx - sp.sx);
+
+    ctx.save();
+    ctx.translate(sp.sx, sp.sy);
+    ctx.rotate(ang);
+    ctx.fillStyle = '#38BDF8';
+    ctx.strokeStyle = '#F8FAFC';
+    ctx.lineWidth = 1.25;
+    ctx.beginPath();
+    ctx.moveTo(9, 0);
+    ctx.lineTo(-5.5, -4.8);
+    ctx.lineTo(-2.6, 0);
+    ctx.lineTo(-5.5, 4.8);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+
+    hitNodesRef.current = hits;
+    ctx.restore();
+  }, [open, snapshot, viewSpan, yaw, pitch, inspectedId, focusCenter, focusedOnShip]);
+
+  const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    e.currentTarget.setPointerCapture(e.pointerId);
+    dragRef.current = { active: true, lx: e.clientX, ly: e.clientY, moved: 0 };
+  };
+
+  const handleCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!dragRef.current.active) return;
+    const dx = e.clientX - dragRef.current.lx;
+    const dy = e.clientY - dragRef.current.ly;
+    dragRef.current.lx = e.clientX;
+    dragRef.current.ly = e.clientY;
+    dragRef.current.moved += Math.hypot(dx, dy);
+    setYaw((prev) => prev - dx * 0.008);
+    setPitch((prev) => Math.min(1.48, Math.max(0.08, prev + dy * 0.008)));
+  };
+
+  const handleCanvasPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!dragRef.current.active) return;
+    const moved = dragRef.current.moved;
+    dragRef.current.active = false;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // Ignore if pointer already released
+    }
+
+    if (moved < 10) {
+      const rect = e.currentTarget.getBoundingClientRect();
+      const px = e.clientX - rect.left;
+      const py = e.clientY - rect.top;
+      let best: HitNode | null = null;
+      let bestDist = Infinity;
+      for (const node of hitNodesRef.current) {
+        const d = Math.hypot(node.sx - px, node.sy - py);
+        if (d <= node.hitR && d < bestDist) {
+          bestDist = d;
+          best = node;
+        }
+      }
+      if (best) {
+        setInspectedId(best.id);
+        onSelectTarget(best.id);
+      }
+    }
+  };
+
+  const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
+    e.preventDefault();
+    const factor = e.deltaY > 0 ? 1.28 : 0.78;
+    setViewSpan((prev) => Math.min(350 * LY_METERS, Math.max(1.5e7, prev * factor)));
+  };
+
+  if (!open || !snapshot) return null;
+
+  const activeId = inspectedId ?? snapshot.targetId;
+  const activeBody = snapshot.systemBodies.find((b) => b.id === activeId);
+  const activeStar = snapshot.neighborStars.find((s) => s.id === activeId);
+  const activeGalaxy = snapshot.galaxies.find((g) => g.id === activeId);
+  const selectedSummary = activeBody
+    ? { id: activeBody.id, name: activeBody.name, kindLabel: activeBody.kindLabel, dist: activeBody.distanceLabel }
+    : activeStar
+      ? { id: activeStar.id, name: activeStar.name, kindLabel: activeStar.kindLabel, dist: activeStar.distanceLabel }
+      : activeGalaxy
+        ? { id: activeGalaxy.id, name: activeGalaxy.name, kindLabel: activeGalaxy.kindLabel, dist: activeGalaxy.distanceLabel }
+        : null;
+
+  return (
+    <div
+      className="pointer-events-auto fixed inset-0 z-40 flex items-center justify-center bg-[#020408]/82 p-2.5 sm:p-6"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Carte galactique interactive"
+    >
+      <div className="relative flex h-[min(90dvh,700px)] w-[min(96vw,940px)] flex-col overflow-hidden rounded-xl border border-[#E2E8F0]/18 bg-[#080C14]/96 text-slate-200">
+        {/* Header */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0]/12 px-3.5 py-2.5 sm:px-4">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 text-[12px] font-medium tracking-wide text-[#F1F5F9]">
+              <Compass className="h-3.5 w-3.5 text-[#38BDF8]" aria-hidden="true" />
+              <span>Carte Spatiale · {snapshot.systemName}</span>
+            </div>
+            <div className="font-telemetry text-[10px] text-slate-400">
+              Classe {snapshot.starSpectralClass} · {snapshot.starTempK.toLocaleString('fr-FR')} K · Échelle {formatScaleBar(viewSpan)}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            {SCALE_PRESETS.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => applyPreset(item.id)}
+                className={`rounded-md border px-2 py-1 text-[10.5px] transition-colors sm:px-2.5 ${
+                  preset === item.id
+                    ? 'border-[#38BDF8]/65 bg-[#38BDF8]/18 text-[#BAE6FD]'
+                    : 'border-[#E2E8F0]/14 text-slate-300 hover:text-[#F1F5F9]'
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Fermer la carte"
+              className="ml-1 flex h-8 w-8 items-center justify-center rounded-md border border-[#E2E8F0]/14 text-slate-300 hover:text-[#F1F5F9]"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+
+        {/* Interactive 3D Map Viewport */}
+        <div className="relative flex-1 overflow-hidden">
+          <canvas
+            ref={canvasRef}
+            onPointerDown={handleCanvasPointerDown}
+            onPointerMove={handleCanvasPointerMove}
+            onPointerUp={handleCanvasPointerUp}
+            onPointerCancel={handleCanvasPointerUp}
+            onWheel={handleWheel}
+            className="h-full w-full touch-none cursor-grab active:cursor-grabbing"
+          />
+
+          {/* Zoom & Camera Controls */}
+          <div className="absolute right-3 top-3 flex flex-col gap-1.5">
+            <button
+              type="button"
+              onClick={() => setViewSpan((prev) => Math.max(1.5e7, prev * 0.55))}
+              aria-label="Zoomer"
+              className="flex h-9 w-9 items-center justify-center rounded-md border border-[#E2E8F0]/18 bg-[#080C14]/84 text-slate-200 hover:text-[#38BDF8]"
+            >
+              <Plus className="h-4 w-4" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewSpan((prev) => Math.min(350 * LY_METERS, prev * 1.8))}
+              aria-label="Dézoomer"
+              className="flex h-9 w-9 items-center justify-center rounded-md border border-[#E2E8F0]/18 bg-[#080C14]/84 text-slate-200 hover:text-[#38BDF8]"
+            >
+              <Minus className="h-4 w-4" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={recenterOnShip}
+              aria-label="Centrer sur le vaisseau"
+              title="Centrer sur le vaisseau"
+              className={`flex h-9 w-9 items-center justify-center rounded-md border bg-[#080C14]/84 transition-colors ${
+                focusedOnShip
+                  ? 'border-[#38BDF8]/65 text-[#38BDF8]'
+                  : 'border-[#E2E8F0]/18 text-slate-200 hover:text-[#38BDF8]'
+              }`}
+            >
+              <Crosshair className="h-4 w-4" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={resetView}
+              aria-label="Réinitialiser la vue"
+              title="Réinitialiser la vue"
+              className="flex h-9 w-9 items-center justify-center rounded-md border border-[#E2E8F0]/18 bg-[#080C14]/84 text-slate-200 hover:text-[#38BDF8]"
+            >
+              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
+
+          <div className="pointer-events-none absolute left-3 top-3 text-[10px] text-slate-400">
+            Glisser : pivoter 3D · Toucher un astre : sélectionner
+          </div>
+        </div>
+
+        {/* Horizontal Quick-Select Celestial Bar (Mobile Friendly) */}
+        {quickChips.length > 0 && (
+          <div className="flex items-center gap-1.5 overflow-x-auto border-t border-[#E2E8F0]/10 bg-[#060A12] px-3 py-2 no-scrollbar">
+            {quickChips.map((chip) => {
+              const isSelected = activeId === chip.id;
+              return (
+                <button
+                  key={chip.id}
+                  type="button"
+                  onClick={() => focusAndSelect(chip.id)}
+                  className={`flex shrink-0 items-center gap-1.5 rounded-md border px-2.5 py-1 text-[10.5px] transition-colors ${
+                    isSelected
+                      ? 'border-[#38BDF8]/65 bg-[#38BDF8]/16 text-[#BAE6FD]'
+                      : 'border-[#E2E8F0]/12 bg-[#0B111C]/80 text-slate-300 hover:text-[#F1F5F9]'
+                  }`}
+                >
+                  <span
+                    className="h-2 w-2 rounded-full"
+                    style={{ backgroundColor: hexToCss(chip.colorHex, 1) }}
+                    aria-hidden="true"
+                  />
+                  <span className="font-medium">{chip.name}</span>
+                  <span className="font-telemetry text-[9.5px] text-slate-400">{chip.dist}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Bottom Selection Action Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E2E8F0]/12 bg-[#05080F] px-3.5 py-2.5 sm:px-4">
+          {selectedSummary ? (
+            <>
+              <div className="min-w-0">
+                <div className="truncate text-[12px] font-medium text-[#F1F5F9]">
+                  {selectedSummary.name}
+                </div>
+                <div className="font-telemetry text-[10px] text-slate-400">
+                  {selectedSummary.kindLabel} · {selectedSummary.dist}
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSelectTarget(selectedSummary.id);
+                    onClose();
+                  }}
+                  className="rounded-md border border-[#E2E8F0]/18 px-3 py-1.5 text-[11px] text-slate-200 hover:text-[#F1F5F9]"
+                >
+                  Cibler
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onJumpToTarget(selectedSummary.id);
+                    onClose();
+                  }}
+                  className="flex items-center gap-1.5 rounded-md border border-[#38BDF8]/55 bg-[#38BDF8]/18 px-3 py-1.5 text-[11px] font-medium text-[#BAE6FD] hover:bg-[#38BDF8]/28"
+                >
+                  <Navigation className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Saut hyperespace</span>
+                </button>
+              </div>
+            </>
+          ) : (
+            <div className="text-[11px] text-slate-400">
+              Touchez un astre sur la carte ou dans la barre rapide pour définir votre cap.
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

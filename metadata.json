@@ -1,0 +1,6 @@
+{
+  "name": "ASTRAEA — Navigation Spatiale 3D",
+  "description": "Jeu web 3D de pure navigation spatiale contemplative avec pilotage semi-newtonien, coordonnées hiérarchiques et univers procédural déterministe.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

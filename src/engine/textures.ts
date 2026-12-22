@@ -1,0 +1,321 @@
+import * as THREE from 'three';
+import { hashIntegers, hashNoise3, SeededRng } from './hash';
+
+export interface HullTextureSet {
+  albedo: THREE.CanvasTexture;
+  roughness: THREE.CanvasTexture;
+  bump: THREE.CanvasTexture;
+  dispose: () => void;
+}
+
+export interface SpaceTextureSet {
+  starCorona: THREE.CanvasTexture;
+  starPoint: THREE.CanvasTexture;
+  nebulaDome: THREE.CanvasTexture;
+  thrusterPlume: THREE.CanvasTexture;
+  rockAlbedo: THREE.CanvasTexture;
+  rockBump: THREE.CanvasTexture;
+  dispose: () => void;
+}
+
+/** Generate sleek satin brushed titanium aerospace hull maps (subtle hairlines, zero checkerboard). */
+export function createHullTextures(seed: number, wear: number, maxAnisotropy: number): HullTextureSet {
+  const size = 512;
+  const rng = new SeededRng(hashIntegers(seed, 101));
+
+  const albedoCanvas = document.createElement('canvas');
+  albedoCanvas.width = size;
+  albedoCanvas.height = size;
+  const actx = albedoCanvas.getContext('2d')!;
+
+  const roughCanvas = document.createElement('canvas');
+  roughCanvas.width = size;
+  roughCanvas.height = size;
+  const rctx = roughCanvas.getContext('2d')!;
+
+  const bumpCanvas = document.createElement('canvas');
+  bumpCanvas.width = size;
+  bumpCanvas.height = size;
+  const bctx = bumpCanvas.getContext('2d')!;
+
+  // Smooth neutral aerospace satin base
+  actx.fillStyle = '#dfe5ec';
+  actx.fillRect(0, 0, size, size);
+
+  rctx.fillStyle = '#686868';
+  rctx.fillRect(0, 0, size, size);
+
+  bctx.fillStyle = '#808080';
+  bctx.fillRect(0, 0, size, size);
+
+  // Delicate lengthwise brushed grain
+  for (let i = 0; i < 900; i++) {
+    const y = rng.range(0, size);
+    const len = rng.range(60, 260);
+    const x = rng.range(-40, size);
+    const v = rng.int(214, 240);
+    actx.strokeStyle = `rgba(${v},${v},${v},0.055)`;
+    actx.lineWidth = rng.range(0.5, 1.3);
+    actx.beginPath();
+    actx.moveTo(x, y);
+    actx.lineTo(x + len, y);
+    actx.stroke();
+
+    const rv = rng.int(84, 124);
+    rctx.strokeStyle = `rgba(${rv},${rv},${rv},0.10)`;
+    rctx.beginPath();
+    rctx.moveTo(x, y);
+    rctx.lineTo(x + len, y);
+    rctx.stroke();
+  }
+
+  // Ultra-subtle large aerospace panel seams (never high-contrast checkerboard)
+  const panelSplits = [0, 172, 340, 512];
+  for (let i = 0; i < panelSplits.length - 1; i++) {
+    const x0 = panelSplits[i];
+    const w = panelSplits[i + 1] - x0;
+    const tone = rng.int(218, 232);
+    actx.fillStyle = `rgba(${tone},${tone + 2},${tone + 5},0.10)`;
+    actx.fillRect(x0 + 1, 0, w - 2, size);
+
+    // Thin crisp hairline seam
+    actx.strokeStyle = 'rgba(28, 36, 48, 0.14)';
+    actx.lineWidth = 1;
+    actx.beginPath();
+    actx.moveTo(x0, 0);
+    actx.lineTo(x0, size);
+    actx.stroke();
+
+    bctx.strokeStyle = 'rgba(92, 92, 92, 0.45)';
+    bctx.lineWidth = 1.2;
+    bctx.beginPath();
+    bctx.moveTo(x0, 0);
+    bctx.lineTo(x0, size);
+    bctx.stroke();
+  }
+
+  // Sparse cross-bulkhead hairlines
+  for (const hy of [128, 286, 412]) {
+    actx.strokeStyle = 'rgba(28, 36, 48, 0.11)';
+    actx.lineWidth = 1;
+    actx.beginPath();
+    actx.moveTo(0, hy);
+    actx.lineTo(size, hy);
+    actx.stroke();
+
+    bctx.strokeStyle = 'rgba(96, 96, 96, 0.35)';
+    bctx.lineWidth = 1;
+    bctx.beginPath();
+    bctx.moveTo(0, hy);
+    bctx.lineTo(size, hy);
+    bctx.stroke();
+  }
+
+  // Very subtle micro-scratches based on wear
+  const scratchCount = Math.floor(35 + wear * 110);
+  for (let i = 0; i < scratchCount; i++) {
+    const x = rng.range(0, size);
+    const y = rng.range(0, size);
+    const len = rng.range(10, 32);
+    const ang = rng.range(-0.18, 0.18);
+    actx.strokeStyle = `rgba(30, 38, 48, ${0.03 + wear * 0.06})`;
+    actx.lineWidth = rng.range(0.5, 1.0);
+    actx.beginPath();
+    actx.moveTo(x, y);
+    actx.lineTo(x + Math.cos(ang) * len, y + Math.sin(ang) * len);
+    actx.stroke();
+
+    rctx.strokeStyle = `rgba(180, 180, 180, ${0.08 + wear * 0.16})`;
+    rctx.beginPath();
+    rctx.moveTo(x, y);
+    rctx.lineTo(x + Math.cos(ang) * len, y + Math.sin(ang) * len);
+    rctx.stroke();
+  }
+
+  const configure = (canvas: HTMLCanvasElement, isColor: boolean): THREE.CanvasTexture => {
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(0.65, 0.65);
+    tex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    tex.anisotropy = Math.min(8, maxAnisotropy);
+    tex.needsUpdate = true;
+    return tex;
+  };
+
+  const albedo = configure(albedoCanvas, true);
+  const roughness = configure(roughCanvas, false);
+  const bump = configure(bumpCanvas, false);
+
+  return {
+    albedo,
+    roughness,
+    bump,
+    dispose: () => {
+      albedo.dispose();
+      roughness.dispose();
+      bump.dispose();
+    },
+  };
+}
+
+/** Generate clean deep-space textures: smooth Milky Way dome, circular star dot, star corona, soft plasma plume, basalt maps. */
+export function createSpaceTextures(seed: number, maxAnisotropy: number): SpaceTextureSet {
+  // 1. Soft circular star point sprite (eliminates harsh square quads on WebGPU/Retina!)
+  const ptSize = 64;
+  const ptCanvas = document.createElement('canvas');
+  ptCanvas.width = ptSize;
+  ptCanvas.height = ptSize;
+  const pCtx = ptCanvas.getContext('2d')!;
+  const pHalf = ptSize / 2;
+  const ptGrad = pCtx.createRadialGradient(pHalf, pHalf, 0, pHalf, pHalf, pHalf);
+  ptGrad.addColorStop(0.0, 'rgba(255, 255, 255, 1.0)');
+  ptGrad.addColorStop(0.18, 'rgba(255, 255, 255, 0.85)');
+  ptGrad.addColorStop(0.45, 'rgba(210, 228, 255, 0.25)');
+  ptGrad.addColorStop(1.0, 'rgba(0, 0, 0, 0.0)');
+  pCtx.fillStyle = ptGrad;
+  pCtx.fillRect(0, 0, ptSize, ptSize);
+  const starPoint = new THREE.CanvasTexture(ptCanvas);
+  starPoint.colorSpace = THREE.SRGBColorSpace;
+
+  // 2. Star corona radial glow
+  const coronaSize = 256;
+  const coronaCanvas = document.createElement('canvas');
+  coronaCanvas.width = coronaSize;
+  coronaCanvas.height = coronaSize;
+  const cctx = coronaCanvas.getContext('2d')!;
+  const half = coronaSize / 2;
+  const grad = cctx.createRadialGradient(half, half, 2, half, half, half);
+  grad.addColorStop(0, 'rgba(255, 253, 246, 1.0)');
+  grad.addColorStop(0.08, 'rgba(255, 243, 218, 0.90)');
+  grad.addColorStop(0.22, 'rgba(235, 210, 178, 0.28)');
+  grad.addColorStop(0.48, 'rgba(128, 165, 215, 0.07)');
+  grad.addColorStop(1, 'rgba(0, 0, 0, 0.0)');
+  cctx.fillStyle = grad;
+  cctx.fillRect(0, 0, coronaSize, coronaSize);
+
+  cctx.save();
+  cctx.translate(half, half);
+  const drawSpike = (angle: number, length: number, width: number, alpha: number) => {
+    cctx.save();
+    cctx.rotate(angle);
+    const sg = cctx.createLinearGradient(-length, 0, length, 0);
+    sg.addColorStop(0, 'rgba(255, 246, 224, 0)');
+    sg.addColorStop(0.5, `rgba(255, 248, 232, ${alpha})`);
+    sg.addColorStop(1, 'rgba(255, 246, 224, 0)');
+    cctx.fillStyle = sg;
+    cctx.fillRect(-length, -width * 0.5, length * 2, width);
+    cctx.restore();
+  };
+  drawSpike(0.18, half * 0.92, 2.0, 0.24);
+  drawSpike(0.18 + Math.PI * 0.5, half * 0.70, 1.6, 0.16);
+  cctx.restore();
+
+  const starCorona = new THREE.CanvasTexture(coronaCanvas);
+  starCorona.colorSpace = THREE.SRGBColorSpace;
+
+  // 3. Lightweight placeholder (actual Milky Way, nebulae & distant galaxies render via GPU shader in spaceEnvironment.ts)
+  const skyCanvas = document.createElement('canvas');
+  skyCanvas.width = 4;
+  skyCanvas.height = 4;
+  const nebulaDome = new THREE.CanvasTexture(skyCanvas);
+  nebulaDome.colorSpace = THREE.SRGBColorSpace;
+
+  // 4. Feathered thruster plasma plume texture (soft fade along BOTH length and edge!)
+  const pCanvas = document.createElement('canvas');
+  pCanvas.width = 128;
+  pCanvas.height = 256;
+  const pctx = pCanvas.getContext('2d')!;
+  const pData = pctx.createImageData(128, 256);
+  for (let y = 0; y < 256; y++) {
+    // v = 0 nozzle root (bottom y=255) -> v = 1 tip (top y=0)
+    const v = 1 - y / 255;
+    const lenFade = Math.pow(Math.max(0, 1 - v), 1.85) * Math.min(1, v * 14.0 + 0.35);
+    for (let x = 0; x < 128; x++) {
+      const u = (x / 127) * 2 - 1;
+      // Soft radial core intensity around cone seam
+      const edgeFade = Math.pow(Math.max(0, 1 - Math.abs(Math.sin(u * Math.PI)) * 0.42), 1.1);
+      const a = Math.max(0, Math.min(1, lenFade * edgeFade));
+      const idx = (y * 128 + x) * 4;
+      const heat = Math.pow(Math.max(0, 1 - v), 1.3);
+      pData.data[idx] = 255;
+      pData.data[idx + 1] = Math.floor(205 + heat * 50);
+      pData.data[idx + 2] = Math.floor(145 + heat * 110);
+      pData.data[idx + 3] = Math.floor(a * 235);
+    }
+  }
+  pctx.putImageData(pData, 0, 0);
+
+  const thrusterPlume = new THREE.CanvasTexture(pCanvas);
+  thrusterPlume.colorSpace = THREE.SRGBColorSpace;
+
+  // 5. Asteroid basalt maps
+  const rSize = 256;
+  const rAlbedoCanvas = document.createElement('canvas');
+  rAlbedoCanvas.width = rSize;
+  rAlbedoCanvas.height = rSize;
+  const ractx = rAlbedoCanvas.getContext('2d')!;
+  const rBumpCanvas = document.createElement('canvas');
+  rBumpCanvas.width = rSize;
+  rBumpCanvas.height = rSize;
+  const rbctx = rBumpCanvas.getContext('2d')!;
+
+  const raData = ractx.createImageData(rSize, rSize);
+  const rbData = rbctx.createImageData(rSize, rSize);
+  const rSeed = hashIntegers(seed, 555);
+
+  for (let y = 0; y < rSize; y++) {
+    for (let x = 0; x < rSize; x++) {
+      const u = (x / rSize) * Math.PI * 2;
+      const v = (y / rSize) * Math.PI * 2;
+      const sx = Math.cos(u) * 1.4;
+      const sy = Math.sin(u) * 1.4;
+      const sz = Math.cos(v) * 1.4;
+      const n1 = hashNoise3(sx * 2.5, sy * 2.5, sz * 2.5, rSeed);
+      const n2 = hashNoise3(sx * 6.0, sy * 6.0, sz * 6.0, rSeed + 19);
+      const val = n1 * 0.65 + n2 * 0.35;
+      const idx = (y * rSize + x) * 4;
+      const base = 60 + val * 58;
+      raData.data[idx] = base + 4;
+      raData.data[idx + 1] = base + 2;
+      raData.data[idx + 2] = base;
+      raData.data[idx + 3] = 255;
+
+      const bVal = Math.min(255, Math.max(0, val * 255));
+      rbData.data[idx] = bVal;
+      rbData.data[idx + 1] = bVal;
+      rbData.data[idx + 2] = bVal;
+      rbData.data[idx + 3] = 255;
+    }
+  }
+  ractx.putImageData(raData, 0, 0);
+  rbctx.putImageData(rbData, 0, 0);
+
+  const rockAlbedo = new THREE.CanvasTexture(rAlbedoCanvas);
+  rockAlbedo.colorSpace = THREE.SRGBColorSpace;
+  rockAlbedo.wrapS = THREE.RepeatWrapping;
+  rockAlbedo.wrapT = THREE.RepeatWrapping;
+  rockAlbedo.anisotropy = Math.min(4, maxAnisotropy);
+
+  const rockBump = new THREE.CanvasTexture(rBumpCanvas);
+  rockBump.colorSpace = THREE.NoColorSpace;
+  rockBump.wrapS = THREE.RepeatWrapping;
+  rockBump.wrapT = THREE.RepeatWrapping;
+
+  return {
+    starCorona,
+    starPoint,
+    nebulaDome,
+    thrusterPlume,
+    rockAlbedo,
+    rockBump,
+    dispose: () => {
+      starCorona.dispose();
+      starPoint.dispose();
+      nebulaDome.dispose();
+      thrusterPlume.dispose();
+      rockAlbedo.dispose();
+      rockBump.dispose();
+    },
+  };
+}

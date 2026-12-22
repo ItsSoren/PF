@@ -1,0 +1,670 @@
+import {
+  createCoords,
+  type HierarchicalCoords,
+  type IntVec3,
+  SYSTEM_CELL_METERS,
+} from './coordinates';
+import { hashIntegers, SeededRng } from './hash';
+import type { PlanetBiomeId, PlanetParams } from './planetNoise';
+
+export type SpectralClass = 'O' | 'B' | 'A' | 'F' | 'G' | 'K' | 'M';
+
+export interface HostStarSpec {
+  id: string;
+  name: string;
+  spectralClass: SpectralClass;
+  colorHex: number;
+  lightHex: number;
+  coronaHex: number;
+  radius: number; // meters (visual radius in thousands of km)
+  lightIntensity: number;
+  coords: HierarchicalCoords;
+}
+
+export interface OrbitalBodySpec {
+  params: PlanetParams;
+  coords: HierarchicalCoords;
+  orbitRadius: number;
+  orbitAngle: number;
+  orbitInclination: number;
+}
+
+export interface StarSystemSpec {
+  key: string;
+  name: string;
+  galaxy: IntVec3;
+  sector: IntVec3;
+  system: IntVec3;
+  star: HostStarSpec;
+  bodies: OrbitalBodySpec[]; // planets + moons flattened with parentPlanetId on moons
+  planetCount: number;
+  heroPlanetId: string;
+}
+
+export interface NeighborStarSpec {
+  id: string;
+  name: string;
+  spectralClass: SpectralClass;
+  colorHex: number;
+  galaxy: IntVec3;
+  sector: IntVec3;
+  system: IntVec3;
+  coords: HierarchicalCoords;
+  apparentMag?: number;
+}
+
+const STAR_PREFIXES = [
+  'Solis',
+  'Aurelia',
+  'Vespera',
+  'Lyraea',
+  'Kaelen',
+  'Thalassa',
+  'Cygni',
+  'Altairis',
+  'Nereid',
+  'Hyperion',
+  'Orphea',
+  'Caelum',
+  'Draconis',
+  'Valkor',
+  'Siren',
+  'Tethys',
+  'Aethel',
+  'Helios',
+  'Ophiuchus',
+  'Zephira',
+];
+
+const STAR_SUFFIXES = ['Prime', 'Major', 'Minor', 'A', 'B', 'IX', 'IV', 'VII', 'Nord', 'Vega'];
+const ROMAN = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X'];
+const MOON_LETTERS = ['a', 'b', 'c'];
+
+const SPECTRAL_TABLE: Array<{
+  cls: SpectralClass;
+  weight: number;
+  tempK: number;
+  colorHex: number;
+  lightHex: number;
+  coronaHex: number;
+  radiusKm: [number, number];
+  intensity: number;
+}> = [
+  { cls: 'O', weight: 4, tempK: 34000, colorHex: 0xa8ccff, lightHex: 0xcbe0ff, coronaHex: 0x7cb4ff, radiusKm: [3600, 4800], intensity: 2.35 },
+  { cls: 'B', weight: 9, tempK: 18500, colorHex: 0xc4ddff, lightHex: 0xdceaff, coronaHex: 0x9bc4ff, radiusKm: [3100, 4100], intensity: 2.3 },
+  { cls: 'A', weight: 14, tempK: 9200, colorHex: 0xedf4ff, lightHex: 0xf4f8ff, coronaHex: 0xcce0ff, radiusKm: [2700, 3500], intensity: 2.22 },
+  { cls: 'F', weight: 18, tempK: 6700, colorHex: 0xfff8e8, lightHex: 0xfff6e5, coronaHex: 0xffe8c2, radiusKm: [2400, 3100], intensity: 2.15 },
+  { cls: 'G', weight: 22, tempK: 5800, colorHex: 0xfff1d0, lightHex: 0xfff3dd, coronaHex: 0xffd796, radiusKm: [2200, 2900], intensity: 2.1 },
+  { cls: 'K', weight: 19, tempK: 4400, colorHex: 0xffd2a0, lightHex: 0xffe1bd, coronaHex: 0xffb36b, radiusKm: [1850, 2450], intensity: 1.98 },
+  { cls: 'M', weight: 14, tempK: 3200, colorHex: 0xff9e70, lightHex: 0xffb894, coronaHex: 0xff7742, radiusKm: [1550, 2100], intensity: 1.85 },
+];
+
+export interface DistantGalaxySpec {
+  id: string;
+  name: string;
+  kindLabel: string;
+  dir: [number, number, number]; // Unit direction matching COSMIC_SKY_FRAG
+  galaxy: IntVec3;
+  sector: IntVec3;
+  system: IntVec3;
+  colorHex: number;
+}
+
+export const DISTANT_GALAXIES: DistantGalaxySpec[] = [
+  {
+    id: 'galaxy:andromede-ix',
+    name: 'Galaxie Andromède-IX',
+    kindLabel: 'Galaxie spirale majeure',
+    dir: [0.42, 0.72, 0.55],
+    galaxy: { x: 1, y: 2, z: 1 },
+    sector: { x: 420, y: 720, z: 550 },
+    system: { x: 0, y: 0, z: 0 },
+    colorHex: 0xaad4ff,
+  },
+  {
+    id: 'galaxy:sombrero-v',
+    name: 'Galaxie Sombrero-V',
+    kindLabel: 'Galaxie spirale dorée',
+    dir: [-0.74, -0.52, 0.42],
+    galaxy: { x: -2, y: -1, z: 1 },
+    sector: { x: 260, y: 480, z: 420 },
+    system: { x: 0, y: 0, z: 0 },
+    colorHex: 0xffd79e,
+  },
+  {
+    id: 'galaxy:cygnus-a',
+    name: 'Galaxie Cygnus-A',
+    kindLabel: 'Galaxie elliptique violette',
+    dir: [-0.28, -0.78, -0.56],
+    galaxy: { x: -1, y: -2, z: -2 },
+    sector: { x: 720, y: 220, z: 440 },
+    system: { x: 0, y: 0, z: 0 },
+    colorHex: 0xd8b4ff,
+  },
+  {
+    id: 'galaxy:triangulum-k',
+    name: 'Galaxie Triangulum-K',
+    kindLabel: 'Galaxie spirale nacrée',
+    dir: [0.84, 0.36, -0.40],
+    galaxy: { x: 2, y: 1, z: -1 },
+    sector: { x: 840, y: 360, z: 600 },
+    system: { x: 0, y: 0, z: 0 },
+    colorHex: 0xe6efff,
+  },
+  {
+    id: 'galaxy:aether-omega',
+    name: 'Galaxie Éther-Oméga',
+    kindLabel: 'Galaxie lointaine azurée',
+    dir: [-0.46, 0.68, 0.56],
+    galaxy: { x: -1, y: 2, z: 2 },
+    sector: { x: 540, y: 680, z: 560 },
+    system: { x: 0, y: 0, z: 0 },
+    colorHex: 0x8cc8ff,
+  },
+];
+
+export function getSpectralTempK(cls: SpectralClass): number {
+  return SPECTRAL_TABLE.find((s) => s.cls === cls)?.tempK ?? 5800;
+}
+
+export function systemCellKey(g: IntVec3, s: IntVec3, sys: IntVec3): string {
+  return `${g.x},${g.y},${g.z}|${s.x},${s.y},${s.z}|${sys.x},${sys.y},${sys.z}`;
+}
+
+export function pickStarIdentity(
+  universeSeed: number,
+  galaxy: IntVec3,
+  sector: IntVec3,
+  system: IntVec3,
+): { name: string; spec: (typeof SPECTRAL_TABLE)[number]; rng: SeededRng; sysSeed: number } {
+  const isOrigin =
+    galaxy.x === 0 && galaxy.y === 0 && galaxy.z === 0 &&
+    sector.x === 0 && sector.y === 0 && sector.z === 0 &&
+    system.x === 0 && system.y === 0 && system.z === 0;
+
+  const sysSeed = hashIntegers(
+    universeSeed,
+    galaxy.x,
+    galaxy.y,
+    galaxy.z,
+    sector.x,
+    sector.y,
+    sector.z,
+    system.x,
+    system.y,
+    system.z,
+    991,
+  );
+  const rng = new SeededRng(sysSeed);
+
+  if (isOrigin) {
+    return {
+      name: 'Hélios-01',
+      spec: SPECTRAL_TABLE[4], // Warm G-class sun
+      rng,
+      sysSeed,
+    };
+  }
+
+  const pIdx = rng.int(0, STAR_PREFIXES.length - 1);
+  const sIdx = rng.int(0, STAR_SUFFIXES.length - 1);
+  const num = rng.int(10, 99);
+  const name = rng.nextFloat() < 0.55
+    ? `${STAR_PREFIXES[pIdx]}-${num}`
+    : `${STAR_PREFIXES[pIdx]} ${STAR_SUFFIXES[sIdx]}`;
+
+  const totalW = SPECTRAL_TABLE.reduce((acc, item) => acc + item.weight, 0);
+  let roll = rng.range(0, totalW);
+  let chosen = SPECTRAL_TABLE[4];
+  for (const item of SPECTRAL_TABLE) {
+    roll -= item.weight;
+    if (roll <= 0) {
+      chosen = item;
+      break;
+    }
+  }
+
+  return { name, spec: chosen, rng, sysSeed };
+}
+
+function getBiomePalette(biome: PlanetBiomeId, seed: number): {
+  atmoColor: number;
+  pointColor: number;
+  cloudOpacity: number;
+} {
+  switch (biome) {
+    case 'temperate-ocean':
+      return { atmoColor: 0x45a3ff, pointColor: 0x72c5ff, cloudOpacity: 0.80 };
+    case 'icy-world':
+      return { atmoColor: 0x95dcff, pointColor: 0xbce8ff, cloudOpacity: 0.34 };
+    case 'desert-world':
+      return { atmoColor: 0xd9894e, pointColor: 0xf1b67e, cloudOpacity: 0.24 };
+    case 'gas-giant': {
+      // Exact palette index parity with ORBITAL_PLANET_FRAG (uPaletteVariant = Math.abs(seed % 3))
+      const idx = Math.abs(seed % 3);
+      if (idx === 1) return { atmoColor: 0x4fa6e8, pointColor: 0x8ad0ff, cloudOpacity: 0.0 };
+      if (idx === 2) return { atmoColor: 0xd8c8a2, pointColor: 0xe5dac7, cloudOpacity: 0.0 };
+      return { atmoColor: 0xd4965d, pointColor: 0xf4c48c, cloudOpacity: 0.0 };
+    }
+    default:
+      return { atmoColor: 0x9a9186, pointColor: 0xb5bcc7, cloudOpacity: 0.0 };
+  }
+}
+
+/**
+ * Deterministically builds a complete star system (1 star, 4–10 diverse planets at thousands of km,
+ * and orbiting moons) purely from CPU integer hashes.
+ */
+export function generateStarSystem(
+  universeSeed: number,
+  galaxy: IntVec3,
+  sector: IntVec3,
+  system: IntVec3,
+): StarSystemSpec {
+  const { name, spec, rng, sysSeed } = pickStarIdentity(universeSeed, galaxy, sector, system);
+  const isOrigin =
+    galaxy.x === 0 && galaxy.y === 0 && galaxy.z === 0 &&
+    sector.x === 0 && sector.y === 0 && sector.z === 0 &&
+    system.x === 0 && system.y === 0 && system.z === 0;
+
+  const starRadius = rng.range(spec.radiusKm[0], spec.radiusKm[1]) * 1000;
+  const starCoords = createCoords(galaxy, sector, system, { x: 0, y: 0, z: 0 });
+  const star: HostStarSpec = {
+    id: `star:${systemCellKey(galaxy, sector, system)}`,
+    name,
+    spectralClass: spec.cls,
+    colorHex: spec.colorHex,
+    lightHex: spec.lightHex,
+    coronaHex: spec.coronaHex,
+    radius: starRadius,
+    lightIntensity: spec.intensity,
+    coords: starCoords,
+  };
+
+  const bodies: OrbitalBodySpec[] = [];
+  const planetCount = isOrigin ? 7 : rng.int(4, 10);
+
+  // Guaranteed archetype variety in every system (4..10 planets)
+  const originBiomes: Array<{ biome: PlanetBiomeId; rings: boolean; name: string; radiusKm: number; orbitKm: number; angle: number }> = [
+    { biome: 'rocky-arid', rings: false, name: 'Pyros I', radiusKm: 72, orbitKm: 6200, angle: 0.55 },
+    { biome: 'desert-world', rings: false, name: 'Duneia II', radiusKm: 98, orbitKm: 10800, angle: -0.45 },
+    { biome: 'temperate-ocean', rings: true, name: 'Aurelia IV', radiusKm: 132, orbitKm: 16200, angle: 0.0 },
+    { biome: 'icy-world', rings: false, name: 'Cryos V', radiusKm: 90, orbitKm: 22400, angle: 0.42 },
+    { biome: 'gas-giant', rings: true, name: 'Jovian VI', radiusKm: 540, orbitKm: 31800, angle: -0.28 },
+    { biome: 'gas-giant', rings: false, name: 'Tempestas VII', radiusKm: 390, orbitKm: 42500, angle: 1.15 },
+    { biome: 'rocky-arid', rings: false, name: 'Nyx VIII', radiusKm: 64, orbitKm: 52000, angle: -1.45 },
+  ];
+
+  let prevOrbitKm = (starRadius / 1000) + rng.range(3600, 5200);
+  let heroPlanetId = '';
+
+  for (let i = 0; i < planetCount; i++) {
+    const pSeed = hashIntegers(sysSeed, 400 + i * 31);
+    const pRng = new SeededRng(pSeed);
+
+    let biome: PlanetBiomeId;
+    let hasRings = false;
+    let radiusKm: number;
+    let orbitKm: number;
+    let angle: number;
+    let pName: string;
+
+    if (isOrigin) {
+      const preset = originBiomes[i];
+      biome = preset.biome;
+      hasRings = preset.rings;
+      radiusKm = preset.radiusKm;
+      orbitKm = preset.orbitKm;
+      angle = preset.angle;
+      pName = preset.name;
+    } else {
+      const frac = i / Math.max(1, planetCount - 1);
+      if (frac < 0.22) {
+        biome = pRng.nextFloat() < 0.55 ? 'rocky-arid' : 'desert-world';
+      } else if (frac < 0.52) {
+        const pick = pRng.nextFloat();
+        biome = pick < 0.4 ? 'temperate-ocean' : pick < 0.72 ? 'desert-world' : 'rocky-arid';
+      } else if (frac < 0.8) {
+        biome = pRng.nextFloat() < 0.58 ? 'gas-giant' : 'icy-world';
+      } else {
+        biome = pRng.nextFloat() < 0.65 ? 'icy-world' : 'rocky-arid';
+      }
+
+      hasRings = biome === 'gas-giant' ? pRng.nextFloat() < 0.6 : pRng.nextFloat() < 0.2;
+      radiusKm =
+        biome === 'gas-giant'
+          ? pRng.range(320, 620)
+          : biome === 'temperate-ocean'
+            ? pRng.range(95, 165)
+            : pRng.range(54, 130);
+
+      orbitKm = prevOrbitKm + pRng.range(3600, 7400) + (biome === 'gas-giant' ? 2800 : 0);
+      prevOrbitKm = orbitKm;
+      angle = pRng.range(-Math.PI, Math.PI);
+      pName = `${name.split(' ')[0]} ${ROMAN[i] ?? String(i + 1)}`;
+    }
+
+    const inclination = pRng.range(-0.075, 0.075);
+    const orbitMeters = orbitKm * 1000;
+    const px = Math.cos(angle) * orbitMeters;
+    const py = Math.sin(inclination) * orbitMeters;
+    const pz = Math.sin(angle) * orbitMeters;
+
+    const palette = getBiomePalette(biome, pSeed);
+    const radiusMeters = radiusKm * 1000;
+    // Terrain height scale ~2.4% of radius (2–4 km mountains on a 130 km world)
+    const heightScale = biome === 'gas-giant' ? 0 : Math.max(1400, radiusMeters * 0.024);
+    const planetId = `planet:${systemCellKey(galaxy, sector, system)}:${i}`;
+
+    const planetCoords = createCoords(galaxy, sector, system, { x: px, y: py, z: pz });
+    const params: PlanetParams = {
+      id: planetId,
+      name: pName,
+      seed: pSeed,
+      radius: radiusMeters,
+      heightScale,
+      seaLevel: 0,
+      biome,
+      hasRings,
+      ringInnerRatio: biome === 'gas-giant' ? 1.42 : 1.5,
+      ringOuterRatio: biome === 'gas-giant' ? 2.45 : 2.28,
+      ringTiltRad: pRng.range(0.18, 0.44) * (pRng.nextFloat() < 0.5 ? 1 : -1),
+      cloudOpacity: palette.cloudOpacity,
+      atmosphereColor: palette.atmoColor,
+      pointColor: palette.pointColor,
+      isMoon: false,
+    };
+
+    bodies.push({
+      params,
+      coords: planetCoords,
+      orbitRadius: orbitMeters,
+      orbitAngle: angle,
+      orbitInclination: inclination,
+    });
+
+    if (isOrigin && i === 2) {
+      heroPlanetId = planetId;
+    } else if (!heroPlanetId && (biome === 'temperate-ocean' || i === Math.min(2, planetCount - 1))) {
+      heroPlanetId = planetId;
+    }
+
+    // Generate 0..2 orbiting moons around planets (guaranteed moons on Aurelia IV, Duneia II, Jovian VI, etc.)
+    let moonCount = 0;
+    if (isOrigin) {
+      moonCount = i === 4 ? 2 : i === 1 || i === 2 || i === 3 || i === 5 ? 1 : 0;
+    } else {
+      moonCount = biome === 'gas-giant' ? pRng.int(1, 2) : pRng.nextFloat() < 0.52 ? 1 : 0;
+    }
+
+    for (let m = 0; m < moonCount; m++) {
+      const mSeed = hashIntegers(pSeed, 700 + m * 19);
+      const mRng = new SeededRng(mSeed);
+      const mBiome: PlanetBiomeId = mRng.nextFloat() < 0.48 ? 'icy-world' : 'rocky-arid';
+      const mRadiusKm = Math.min(radiusKm * 0.28, mRng.range(16, 42));
+      const mRadius = mRadiusKm * 1000;
+      const minClear = hasRings ? radiusMeters * (params.ringOuterRatio + 0.55) : radiusMeters * 3.1;
+      const mOrbit = minClear + (m + 1) * mRng.range(420_000, 950_000);
+      const mAngle = mRng.range(0, Math.PI * 2);
+      const mIncl = mRng.range(-0.18, 0.18);
+      const mPal = getBiomePalette(mBiome, mSeed);
+
+      const mx = px + Math.cos(mAngle) * mOrbit;
+      const my = py + Math.sin(mIncl) * mOrbit;
+      const mz = pz + Math.sin(mAngle) * mOrbit;
+
+      const moonId = `moon:${systemCellKey(galaxy, sector, system)}:${i}:${m}`;
+      bodies.push({
+        params: {
+          id: moonId,
+          name: `${pName}-${MOON_LETTERS[m] ?? m + 1}`,
+          seed: mSeed,
+          radius: mRadius,
+          heightScale: Math.max(450, mRadius * 0.032),
+          seaLevel: 0,
+          biome: mBiome,
+          hasRings: false,
+          ringInnerRatio: 1.5,
+          ringOuterRatio: 2.0,
+          ringTiltRad: 0,
+          cloudOpacity: 0,
+          atmosphereColor: mPal.atmoColor,
+          pointColor: mPal.pointColor,
+          isMoon: true,
+          parentPlanetId: planetId,
+        },
+        coords: createCoords(galaxy, sector, system, { x: mx, y: my, z: mz }),
+        orbitRadius: mOrbit,
+        orbitAngle: mAngle,
+        orbitInclination: mIncl,
+      });
+    }
+  }
+
+  return {
+    key: systemCellKey(galaxy, sector, system),
+    name,
+    galaxy: { ...galaxy },
+    sector: { ...sector },
+    system: { ...system },
+    star,
+    bodies,
+    planetCount,
+    heroPlanetId: heroPlanetId || bodies[0].params.id,
+  };
+}
+
+/**
+ * Generates deterministic reachable neighboring stars in adjacent system cells around the ship.
+ * Each star corresponds to a real star system that can be targeted and reached via hyperspace.
+ */
+export function generateNeighborStars(
+  universeSeed: number,
+  currentCoords: HierarchicalCoords,
+): NeighborStarSpec[] {
+  const neighbors: NeighborStarSpec[] = [];
+  const baseG = currentCoords.galaxy;
+  const baseS = currentCoords.sector;
+  const baseSys = currentCoords.system;
+
+  for (let dx = -2; dx <= 2; dx++) {
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dz = -2; dz <= 2; dz++) {
+        if (dx === 0 && dy === 0 && dz === 0) continue;
+        // Deterministic spatial sparsity (~38% of neighbor cells host a bright reachable star)
+        const cellCoord = createCoords(baseG, baseS, {
+          x: baseSys.x + dx,
+          y: baseSys.y + dy,
+          z: baseSys.z + dz,
+        });
+        const presenceHash = hashIntegers(
+          universeSeed,
+          cellCoord.galaxy.x,
+          cellCoord.galaxy.y,
+          cellCoord.galaxy.z,
+          cellCoord.sector.x,
+          cellCoord.sector.y,
+          cellCoord.sector.z,
+          cellCoord.system.x,
+          cellCoord.system.y,
+          cellCoord.system.z,
+          1777,
+        );
+        const distManhattan = Math.abs(dx) + Math.abs(dy) + Math.abs(dz);
+        const keep = distManhattan === 1 ? (presenceHash % 100) < 62 : (presenceHash % 100) < 28;
+        if (!keep) continue;
+
+        const { name, spec, rng } = pickStarIdentity(
+          universeSeed,
+          cellCoord.galaxy,
+          cellCoord.sector,
+          cellCoord.system,
+        );
+        // Subtle deterministic jitter within each cell so neighboring stars look organic in the sky
+        const jScale = SYSTEM_CELL_METERS * 0.28;
+        const starCoords = createCoords(
+          cellCoord.galaxy,
+          cellCoord.sector,
+          cellCoord.system,
+          {
+            x: rng.range(-jScale, jScale),
+            y: rng.range(-jScale * 0.65, jScale * 0.65),
+            z: rng.range(-jScale, jScale),
+          },
+        );
+
+        neighbors.push({
+          id: `neighbor:${systemCellKey(cellCoord.galaxy, cellCoord.sector, cellCoord.system)}`,
+          name,
+          spectralClass: spec.cls,
+          colorHex: spec.colorHex,
+          galaxy: { ...cellCoord.galaxy },
+          sector: { ...cellCoord.sector },
+          system: { ...cellCoord.system },
+          coords: starCoords,
+          apparentMag: 0.88,
+        });
+      }
+    }
+  }
+
+  return neighbors;
+}
+
+/**
+ * Generates the entire visible 3D galactic catalog of real, deterministic stars:
+ * - Local solar neighborhood (adjacent system cells, ~0.001..0.01 AL)
+ * - Sector clusters & tilted Milky Way galactic arms / halo across the galaxy
+ * EVERY single rendered star dot belongs to a genuine visitable star system!
+ */
+export function generateGalacticStars(
+  universeSeed: number,
+  currentCoords: HierarchicalCoords,
+  totalCount: number,
+): NeighborStarSpec[] {
+  const stars: NeighborStarSpec[] = [];
+  const seenKeys = new Set<string>();
+  const originKey = systemCellKey(currentCoords.galaxy, currentCoords.sector, currentCoords.system);
+  seenKeys.add(originKey);
+
+  const pushStar = (
+    gal: IntVec3,
+    sec: IntVec3,
+    sys: IntVec3,
+    mag: number,
+  ) => {
+    const norm = createCoords(gal, sec, sys);
+    const key = systemCellKey(norm.galaxy, norm.sector, norm.system);
+    if (seenKeys.has(key)) return;
+    seenKeys.add(key);
+
+    const { name, spec, rng } = pickStarIdentity(
+      universeSeed,
+      norm.galaxy,
+      norm.sector,
+      norm.system,
+    );
+    const jScale = SYSTEM_CELL_METERS * 0.28;
+    const starCoords = createCoords(norm.galaxy, norm.sector, norm.system, {
+      x: rng.range(-jScale, jScale),
+      y: rng.range(-jScale * 0.65, jScale * 0.65),
+      z: rng.range(-jScale, jScale),
+    });
+
+    stars.push({
+      id: `neighbor:${key}`,
+      name,
+      spectralClass: spec.cls,
+      colorHex: spec.colorHex,
+      galaxy: { ...norm.galaxy },
+      sector: { ...norm.sector },
+      system: { ...norm.system },
+      coords: starCoords,
+      apparentMag: mag,
+    });
+  };
+
+  // 1. Complete local solar neighborhood (within 3 system cells -> closest neighbors always listed & selectable)
+  for (let dx = -3; dx <= 3; dx++) {
+    for (let dy = -2; dy <= 2; dy++) {
+      for (let dz = -3; dz <= 3; dz++) {
+        if (dx === 0 && dy === 0 && dz === 0) continue;
+        const sys = {
+          x: currentCoords.system.x + dx,
+          y: currentCoords.system.y + dy,
+          z: currentCoords.system.z + dz,
+        };
+        const h = hashIntegers(
+          universeSeed,
+          currentCoords.galaxy.x,
+          currentCoords.galaxy.y,
+          currentCoords.galaxy.z,
+          currentCoords.sector.x,
+          currentCoords.sector.y,
+          currentCoords.sector.z,
+          sys.x,
+          sys.y,
+          sys.z,
+          1777,
+        );
+        const manhattan = Math.abs(dx) + Math.abs(dy) + Math.abs(dz);
+        const thresh = manhattan <= 2 ? 52 : 18;
+        if ((h % 100) < thresh) {
+          pushStar(currentCoords.galaxy, currentCoords.sector, sys, manhattan <= 2 ? 0.96 : 0.80);
+        }
+      }
+    }
+  }
+
+  // 2. Deterministic galactic sky stars anchored in integer galactic/sector space (tilted along Milky Way + halo)
+  const skyRng = new SeededRng(
+    hashIntegers(universeSeed, currentCoords.galaxy.x, currentCoords.galaxy.y, currentCoords.galaxy.z, 4441),
+  );
+  const dir: [number, number, number] = [0, 0, 0];
+  let safety = 0;
+
+  while (stars.length < totalCount && safety < totalCount * 4) {
+    safety++;
+    skyRng.unitVector(dir);
+
+    // 58% aligned softly along the tilted Milky Way galactic plane matching spaceEnvironment.ts
+    if (stars.length < totalCount * 0.58) {
+      const spread = skyRng.range(0.04, 0.30);
+      const yFlat = dir[1] * spread;
+      const d = Math.hypot(dir[0], yFlat, dir[2]) || 1;
+      const nx = dir[0] / d;
+      const ny = yFlat / d;
+      const nz = dir[2] / d;
+      dir[0] = nx;
+      dir[1] = ny * 0.88 - nz * 0.31 + nx * 0.25;
+      dir[2] = nz * 0.92 + ny * 0.22;
+      const d2 = Math.hypot(dir[0], dir[1], dir[2]) || 1;
+      dir[0] /= d2;
+      dir[1] /= d2;
+      dir[2] /= d2;
+    }
+
+    // Span nearby sectors (0.3 AL) up to deep galactic spiral arms (60+ AL)
+    const radialSec = Math.pow(skyRng.nextFloat(), 1.65) * 48 + 0.25;
+    const sxFloat = currentCoords.sector.x + dir[0] * radialSec;
+    const syFloat = currentCoords.sector.y + dir[1] * radialSec;
+    const szFloat = currentCoords.sector.z + dir[2] * radialSec;
+
+    const sec = {
+      x: Math.floor(sxFloat),
+      y: Math.floor(syFloat),
+      z: Math.floor(szFloat),
+    };
+    const sys = {
+      x: Math.min(999, Math.max(0, Math.floor((sxFloat - sec.x) * 1000))),
+      y: Math.min(999, Math.max(0, Math.floor((syFloat - sec.y) * 1000))),
+      z: Math.min(999, Math.max(0, Math.floor((szFloat - sec.z) * 1000))),
+    };
+
+    const mag = 0.34 + Math.pow(skyRng.nextFloat(), 2.1) * 0.66;
+    pushStar(currentCoords.galaxy, sec, sys, mag);
+  }
+
+  return stars;
+}
+

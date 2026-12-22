@@ -1,0 +1,165 @@
+import type { HierarchicalCoords, IntVec3 } from './coordinates';
+
+export type FlightMode = 'maneuver' | 'cruise' | 'brake' | 'hyperspace';
+export type TargetKind = 'planet' | 'moon' | 'star' | 'galaxy';
+export type HyperspacePhase = 'idle' | 'charge' | 'tunnel' | 'exit';
+export type CameraMode = 'chase' | 'cockpit';
+
+export interface ShipConfig {
+  hullPreset: 'interceptor' | 'explorer' | 'dart';
+  wingPreset: 'delta' | 'swept' | 'twin';
+  enginePreset: 'dual-ion' | 'vector' | 'plasma';
+  primaryColor: string;
+  accentColor: string;
+  thrusterColor: string;
+  cruiseThrusterColor: string;
+  wear: number;
+  lightsEnabled: boolean;
+}
+
+export const DEFAULT_SHIP_CONFIG: ShipConfig = {
+  hullPreset: 'interceptor',
+  wingPreset: 'delta',
+  enginePreset: 'dual-ion',
+  primaryColor: '#C9D0D8',
+  accentColor: '#2B3544',
+  thrusterColor: '#F59E0B',
+  cruiseThrusterColor: '#38BDF8',
+  wear: 0.22,
+  lightsEnabled: true,
+};
+
+export interface BeaconInfo {
+  id: string;
+  name: string;
+  coords: HierarchicalCoords;
+  kind: 'relay' | 'marker' | 'monolith' | 'deep';
+}
+
+export interface DestinationItem {
+  id: string;
+  kind: TargetKind;
+  name: string;
+  kindLabel: string;
+  distance: string;
+}
+
+export interface MapBodyNode {
+  id: string;
+  kind: 'planet' | 'moon' | 'star';
+  name: string;
+  kindLabel: string;
+  xMeters: number;
+  yMeters: number;
+  zMeters: number;
+  orbitRadiusMeters: number;
+  radiusMeters: number;
+  colorHex: number;
+  hasRings: boolean;
+  distanceLabel: string;
+}
+
+export interface MapStarNode {
+  id: string;
+  name: string;
+  spectralClass: string;
+  kindLabel: string;
+  xMeters: number;
+  yMeters: number;
+  zMeters: number;
+  colorHex: number;
+  distanceLabel: string;
+}
+
+export interface MapGalaxyNode {
+  id: string;
+  name: string;
+  kindLabel: string;
+  dir: [number, number, number];
+  galaxy: IntVec3;
+  colorHex: number;
+  distanceLabel: string;
+}
+
+export interface MapSnapshot {
+  systemName: string;
+  starTempK: number;
+  starSpectralClass: string;
+  galaxyCoords: IntVec3;
+  sectorCoords: IntVec3;
+  systemCoords: IntVec3;
+  shipLocalFromStar: { x: number; y: number; z: number };
+  shipForward: { x: number; y: number; z: number };
+  targetId: string | null;
+  systemBodies: MapBodyNode[];
+  neighborStars: MapStarNode[];
+  galaxies: MapGalaxyNode[];
+}
+
+export interface FlightTelemetry {
+  speed: number;
+  speedValue: string;
+  speedUnit: string;
+  throttleLimit: number;
+  mode: FlightMode;
+  flightAssist: boolean;
+  cruiseToggle: boolean;
+  systemName: string;
+  systemStarType: string;
+  systemPlanetCount: number;
+  targetId: string | null;
+  targetKind: TargetKind | null;
+  targetName: string;
+  targetKindLabel: string;
+  targetDistance: string;
+  targetOnScreen: boolean;
+  targetScreenX: number;
+  targetScreenY: number;
+  targetEdgeX: number;
+  targetEdgeY: number;
+  targetOffscreenAngle: number;
+  canHyperspace: boolean;
+  hyperspacePhase: HyperspacePhase;
+  hyperspaceFlash: number;
+  progradeOnScreen: boolean;
+  progradeScreenX: number;
+  progradeScreenY: number;
+  coordsCompact: string;
+  localOffset: string;
+  sectorJumpCount: number;
+  originShifts: number;
+  audioEnabled: boolean;
+  cameraMode: CameraMode;
+  pointerSteer: boolean;
+  gyroEnabled: boolean;
+  activeInput: boolean;
+  backend: 'WebGPU' | 'WebGL2';
+  seedLabel: string;
+  planetName: string;
+  planetAltitude: string;
+  planetInAtmosphere: boolean;
+  inGasGiant: boolean;
+  planetLod: number;
+  planetPatches: number;
+  destinations: DestinationItem[];
+}
+
+export interface RcsInput {
+  forward: number;
+  right: number;
+  up: number;
+  pitch: number;
+  yaw: number;
+  roll: number;
+}
+
+export interface TouchFlightInput {
+  moveX: number; // -1..1 strafe
+  moveY: number; // -1..1 forward/reverse
+  steerYaw: number; // -1..1 hold-to-turn yaw rate
+  steerPitch: number; // -1..1 hold-to-turn pitch rate
+  vertical: number; // -1..1 up/down
+  roll: number; // -1..1 roll left/right
+  brake: boolean;
+  boost: boolean;
+}
