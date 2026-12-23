@@ -418,17 +418,52 @@ export const TacticalReticleOverlay = forwardRef<TacticalReticleHandle>(
           for (let i = 0; i < markers.length; i++) {
             const m = markers[i];
             if (Boolean(m.isLocked) !== wantLocked) continue;
+            const isWeakpoint = m.kind === 'weakpoint';
             const isHostile = m.kind === 'enemy' || m.kind === 'aerial';
             if (!m.onScreen) continue;
 
             const mx = (m.screenX / 100) * w;
             const my = (m.screenY / 100) * h;
+            if (isWeakpoint) {
+              const wr = compact ? 7.5 : 9.5;
+              ctx.strokeStyle = m.colorHex;
+              ctx.lineWidth = 1.65;
+              ctx.beginPath();
+              ctx.moveTo(mx, my - wr);
+              ctx.lineTo(mx + wr, my);
+              ctx.lineTo(mx, my + wr);
+              ctx.lineTo(mx - wr, my);
+              ctx.closePath();
+              ctx.stroke();
+
+              ctx.fillStyle = m.colorHex;
+              ctx.beginPath();
+              ctx.arc(mx, my, 2.0, 0, Math.PI * 2);
+              ctx.fill();
+
+              const barW = compact ? 22 : 28;
+              const bx = mx - barW * 0.5;
+              const by = my - wr - 6;
+              ctx.fillStyle = 'rgba(2, 6, 14, 0.85)';
+              ctx.fillRect(bx - 1, by - 1, barW + 2, 4);
+              ctx.fillStyle = m.colorHex;
+              ctx.fillRect(bx, by, barW * Math.max(0, Math.min(1, m.hpRatio)), 2);
+              continue;
+            }
             if (m.isLocked) {
               lockedMarkerX = mx;
               lockedMarkerY = my;
               hasLockedOnScreen = true;
             }
-            const r = m.isLocked ? (compact ? 21 : 26) : isHostile ? (compact ? 14 : 17) : 11;
+            const r = m.isCapital
+              ? m.isLocked
+                ? compact ? 30 : 38
+                : compact ? 24 : 30
+              : m.isLocked
+                ? compact ? 21 : 26
+                : isHostile
+                  ? compact ? 14 : 17
+                  : 11;
 
             if (m.isLocked) {
               // Crisp double-layer lock frame: outer bold crimson brackets + inner amber/red diamond
@@ -466,13 +501,13 @@ export const TacticalReticleOverlay = forwardRef<TacticalReticleHandle>(
               }
             } else {
               ctx.strokeStyle = m.colorHex;
-              ctx.lineWidth = isHostile ? 1.55 : 1.25;
+              ctx.lineWidth = m.isCapital ? 2.1 : isHostile ? 1.55 : 1.25;
               drawCornerBrackets(ctx, mx, my, r, Math.max(4, r * 0.36));
             }
 
             if (isHostile) {
-              const barW = m.isLocked ? (compact ? 38 : 48) : (compact ? 28 : 36);
-              const barH = m.isLocked ? 3.5 : 2.5;
+              const barW = m.isCapital ? (compact ? 48 : 66) : m.isLocked ? (compact ? 38 : 48) : (compact ? 28 : 36);
+              const barH = m.isCapital ? 4 : m.isLocked ? 3.5 : 2.5;
               const bx = mx - barW * 0.5;
               let by = my - r - (m.isLocked ? 12 : 9);
 
@@ -678,22 +713,23 @@ export const TacticalReticleOverlay = forwardRef<TacticalReticleHandle>(
         for (let i = 0; i < markers.length; i++) {
           const m = markers[i];
           if (m.isLocked) continue;
+          const isWeakpoint = m.kind === 'weakpoint';
           const isHostile = m.kind === 'enemy' || m.kind === 'aerial';
           if (m.onScreen) {
-            if (!isHostile && compact) continue;
+            if (!isHostile && !isWeakpoint && compact) continue;
             const mx = (m.screenX / 100) * w;
             const my = (m.screenY / 100) * h;
-            const r = isHostile ? (compact ? 13 : 16) : 11;
+            const r = isWeakpoint ? (compact ? 8 : 10) : m.isCapital ? (compact ? 24 : 30) : isHostile ? (compact ? 13 : 16) : 11;
             drawDeclutteredLabel(
               ctx,
               pool,
-              m.distanceLabel,
+              isWeakpoint ? m.label : m.isCapital ? `${m.label} · ${m.distanceLabel}` : m.distanceLabel,
               mx,
               my + r + 4,
               FONT_MONO_SM,
               m.colorHex,
               false,
-              false,
+              Boolean(m.isCapital),
               w,
               topSafeY,
               bottomSafeY,

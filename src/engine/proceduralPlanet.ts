@@ -786,8 +786,8 @@ export class ProceduralPlanet {
               : 0xff8d4d,
       );
 
-      this.atmoBaseOuterIntensity = isGasGiant ? 0.24 : isDesert ? 0.22 : isIcyAtmo ? 0.16 : 0.42;
-      this.atmoBaseInnerIntensity = isGasGiant ? 0.12 : isDesert ? 0.11 : isIcyAtmo ? 0.09 : 0.22;
+      this.atmoBaseOuterIntensity = isGasGiant ? 0.30 : isDesert ? 0.28 : isIcyAtmo ? 0.22 : 0.52;
+      this.atmoBaseInnerIntensity = isGasGiant ? 0.16 : isDesert ? 0.15 : isIcyAtmo ? 0.12 : 0.30;
 
       const outerGeo = new THREE.SphereGeometry(
         params.radius * outerScale,
@@ -1320,7 +1320,7 @@ export class ProceduralPlanet {
       }
     }
     if (this.nightLightsMesh && this.nightLightsMat) {
-      const nlVisible = showBodyGlobe && realDist > r * 1.18 && realDist < r * 90;
+      const nlVisible = showBodyGlobe && realDist > r * 1.18 && realDist < r * 48;
       this.nightLightsMesh.visible = nlVisible;
       if (nlVisible && syncHeavy) {
         (this.nightLightsMat.uniforms.uSunDir.value as THREE.Vector3).copy(sunDir);
@@ -1329,7 +1329,7 @@ export class ProceduralPlanet {
       }
     }
     if (this.auroraMesh && this.auroraMat) {
-      const aurVisible = showBodyGlobe && realDist > r * 1.06 && realDist < r * 95;
+      const aurVisible = showBodyGlobe && realDist > r * 1.06 && realDist < r * 50;
       this.auroraMesh.visible = aurVisible;
       if (aurVisible && syncHeavy) {
         (this.auroraMat.uniforms.uSunDir.value as THREE.Vector3).copy(sunDir);
@@ -1363,12 +1363,13 @@ export class ProceduralPlanet {
         0,
         1,
       );
-      this.cloudMesh.visible = showBodyGlobe && approachFade > 0.02;
+      const farCloudFade = THREE.MathUtils.clamp((r * 52 - realDist) / (r * 14), 0, 1);
+      this.cloudMesh.visible = showBodyGlobe && approachFade > 0.02 && farCloudFade > 0.02;
       if (this.cloudMesh.visible) {
         this.cloudMesh.rotation.y = elapsed * 0.0045;
         (this.cloudMat.uniforms.uSunDir.value as THREE.Vector3).copy(sunDir);
         this.cloudMat.uniforms.uTime.value = elapsed;
-        this.cloudMat.uniforms.uOpacity.value = this.params.cloudOpacity * approachFade;
+        this.cloudMat.uniforms.uOpacity.value = this.params.cloudOpacity * approachFade * farCloudFade;
       }
     }
 

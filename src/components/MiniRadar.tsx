@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import type { RemotePilot } from '../multiplayer/turbowarpCloud';
 import type { MapSnapshot, RadarTacticalBlip } from '../engine/types';
 import type { ViewportLayoutMode } from '../hooks/useViewportMode';
+import { tapProps } from '../utils/tap';
 
 interface MiniRadarProps {
   visible: boolean;
@@ -310,29 +311,31 @@ export function MiniRadar({
   const isLandscapeMobile = touchLayout && viewportMode === 'mobile-landscape';
   const isPortraitMobile = touchLayout && !isLandscapeMobile;
 
+  const openMapTap = tapProps(onOpenMap);
+
   return (
     <button
       type="button"
-      onClick={onOpenMap}
+      {...openMapTap}
       aria-label="Ouvrir la carte spatiale"
       title="Ouvrir la carte spatiale (M)"
-      className={`group pointer-events-auto absolute z-20 flex items-center justify-center rounded-full transition-transform duration-150 hover:scale-[1.03] active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/80 ${
+      className={`group pointer-events-auto absolute z-20 flex touch-manipulation items-center justify-center rounded-full transition-transform duration-150 hover:scale-[1.03] active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/80 ${
         isLandscapeMobile
           ? 'h-[58px] w-[58px]'
           : isPortraitMobile
-            ? 'h-[64px] w-[64px]'
+            ? 'h-[62px] w-[62px]'
             : 'h-[98px] w-[98px]'
       }`}
       style={
         isLandscapeMobile
           ? {
               left: 'calc(10px + var(--safe-left))',
-              top: 'calc(48px + var(--safe-top))',
+              top: 'calc(50px + var(--safe-top))',
             }
           : isPortraitMobile
             ? {
                 right: 'calc(10px + var(--safe-right))',
-                top: 'calc(108px + var(--safe-top))',
+                top: 'calc(114px + var(--safe-top))',
               }
             : {
                 right: 'calc(20px + var(--safe-right))',

@@ -3,10 +3,26 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createShipPbrSuite, type ShipPbrSuite } from './shipTextures';
 import type { RcsInput, ShipConfig } from './types';
 
+export interface TurretRig {
+  yawPivot: THREE.Object3D;
+  pitchPivot: THREE.Object3D;
+  muzzleLocal: THREE.Vector3;
+  basePosLocal: THREE.Vector3;
+  /** Current smoothed local yaw/pitch angles in radians */
+  yaw: number;
+  pitch: number;
+  cooldown: number;
+  isVentral?: boolean;
+}
+
 export interface SpacecraftAssembly {
   group: THREE.Group;
   /** Local-space blaster muzzle positions (already scaled by ship scale). */
   weaponHardpoints?: THREE.Vector3[];
+  /** Articulated 360-degree rotating turret mounts for large ships & carriers. */
+  turretGroups?: TurretRig[];
+  /** Local-space hangar launch/dock coordinates for carrier fighter squadrons (already scaled). */
+  hangarBayPoints?: THREE.Vector3[];
   updateThrusters: (
     throttle: number,
     cruiseFactor: number,
@@ -1947,7 +1963,7 @@ export function buildSpacecraft(
       opacity: 0.0,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
-      side: THREE.DoubleSide,
+      side: THREE.FrontSide,
       toneMapped: false,
     }),
   );
@@ -2117,31 +2133,31 @@ export function buildSpacecraft(
     outerPlumeMat.uniforms.uColor.value.copy(_tmpColor);
     outerPlumeMat.uniforms.uTurnBend.value.set(bendX, bendY);
 
-    engineGlowMat.color.copy(_tmpColor).multiplyScalar(0.32 + power * 0.72 + cruiseT * 0.35);
-    auxGlowMat.color.copy(_tmpColor).multiplyScalar(0.38 + power * 0.65 + cruiseT * 0.38);
-    thermalRingMat.color.copy(_tmpColor).multiplyScalar(0.42 + power * 0.72 + cruiseT * 0.38);
-    thermalRingMat.opacity = Math.min(0.92, 0.16 + power * 0.46 + cruiseT * 0.22);
+    engineGlowMat.color.copy(_tmpColor).multiplyScalar(0.48 + power * 1.02 + cruiseT * 0.55);
+    auxGlowMat.color.copy(_tmpColor).multiplyScalar(0.55 + power * 0.95 + cruiseT * 0.58);
+    thermalRingMat.color.copy(_tmpColor).multiplyScalar(0.58 + power * 1.05 + cruiseT * 0.58);
+    thermalRingMat.opacity = Math.min(0.96, 0.26 + power * 0.52 + cruiseT * 0.20);
     engineLight.color.copy(_tmpColor);
 
-    const coreLen = (0.55 + power * 2.45 + cruiseT * 2.85) * flicker;
-    const outerLen = (0.78 + power * 3.45 + cruiseT * 4.20) * flicker;
-    const coreRad = 0.72 + Math.min(0.32, power * 0.15 + cruiseT * 0.10);
-    const outerRad = 0.78 + Math.min(0.38, power * 0.18 + cruiseT * 0.12);
+    const coreLen = (0.85 + power * 3.85 + cruiseT * 4.20) * flicker;
+    const outerLen = (1.15 + power * 5.20 + cruiseT * 5.80) * flicker;
+    const coreRad = 0.88 + Math.min(0.48, power * 0.28 + cruiseT * 0.22);
+    const outerRad = 0.95 + Math.min(0.56, power * 0.34 + cruiseT * 0.26);
 
     for (let i = 0; i < plumesCore.length; i++) {
       plumesCore[i].scale.set(coreRad, coreRad, coreLen);
       plumesOuter[i].scale.set(outerRad, outerRad, outerLen);
     }
 
-    engineGlowMat.opacity = Math.min(0.92, 0.14 + power * 0.48 + cruiseT * 0.20);
+    engineGlowMat.opacity = Math.min(0.96, 0.24 + power * 0.54 + cruiseT * 0.20);
 
-    nozzleGlowSpriteMat.color.copy(_tmpColor).multiplyScalar(0.55 + power * 0.68 + cruiseT * 0.38);
-    nozzleGlowSpriteMat.opacity = Math.min(0.80, 0.08 + power * 0.36 + cruiseT * 0.22) * flicker;
-    const spriteScale = (0.68 + power * 0.46 + cruiseT * 0.48) * flicker;
+    nozzleGlowSpriteMat.color.copy(_tmpColor).multiplyScalar(0.75 + power * 0.95 + cruiseT * 0.55);
+    nozzleGlowSpriteMat.opacity = Math.min(0.90, 0.16 + power * 0.44 + cruiseT * 0.24) * flicker;
+    const spriteScale = (0.85 + power * 0.65 + cruiseT * 0.62) * flicker;
     for (let i = 0; i < nozzleSprites.length; i++) {
       nozzleSprites[i].scale.setScalar(spriteScale);
     }
-    engineLight.intensity = 0.25 + power * 2.2 + cruiseT * 2.6;
+    engineLight.intensity = 0.45 + power * 3.1 + cruiseT * 3.4;
 
     // Rhythmic aviation double-blink dorsal anti-collision strobe beacon
     if (config.lightsEnabled) {

@@ -98,37 +98,42 @@ export interface UpgradeDefinition {
 
 export const RESOURCE_META: Record<
   ResourceKey,
-  { label: string; short: string; color: string; source: string }
+  { label: string; short: string; color: string; source: string; usage: string }
 > = {
   titane: {
     label: 'Titane',
     short: 'Ti',
     color: '#CBD5E1',
-    source: 'Corsaires, drones & épaves',
+    source: 'Chasseurs, croiseurs ennemis et épaves dérivantes',
+    usage: 'Renforce les lasers, la coque, la propulsion, l’aimant et les réparations.',
   },
   silicium: {
     label: 'Silicium',
     short: 'Si',
     color: '#38BDF8',
-    source: 'Drones aériens & épaves',
+    source: 'Drones aériens, croiseurs et épaves',
+    usage: 'Améliore les boucliers, les missiles, la coque et l’aimant de soute.',
   },
   plasma: {
     label: 'Cristal Plasma',
     short: 'Pl',
     color: '#F59E0B',
-    source: 'Pirates & corvettes lourdes',
+    source: 'Pirates, corvettes, croiseurs et points faibles détruits',
+    usage: 'Alimente la puissance des lasers, des missiles et de la post-combustion.',
   },
   quantique: {
     label: 'Noyau Quantique',
     short: 'Nq',
     color: '#A78BFA',
-    source: 'Épaves de frégates & corvettes',
+    source: 'Points faibles de croiseurs, corvettes lourdes et épaves rares',
+    usage: 'Requis pour les boucliers, missiles avancés et nouveaux emplacements de flotte.',
   },
   credits: {
     label: 'Crédits',
     short: 'Cr',
     color: '#34D399',
-    source: 'Primes de combat & conteneurs',
+    source: 'Primes sur ennemis, croiseurs, points faibles et épaves',
+    usage: 'Monnaie principale : paie chaque amélioration, les réparations et les baies de flotte.',
   },
 };
 

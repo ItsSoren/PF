@@ -165,28 +165,68 @@ export class SpaceAudio {
     this.miningGain.gain.setTargetAtTime(hitting ? 0.22 : 0.11, now, 0.05);
   }
 
-  public playLaser(isEnemy = false): void {
+  public playLaser(isEnemy = false, weaponKind: 'laser' | 'burst' | 'heavy' = 'laser'): void {
     if (!this.enabled || !this.ctx || !this.sfxGain) return;
     const nowMs = performance.now();
-    if (nowMs - this.lastLaserMs < (isEnemy ? 110 : 55)) return;
+    const minGap = isEnemy ? 110 : weaponKind === 'burst' ? 42 : weaponKind === 'heavy' ? 140 : 52;
+    if (nowMs - this.lastLaserMs < minGap) return;
     this.lastLaserMs = nowMs;
 
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
-    osc.type = isEnemy ? 'sawtooth' : 'triangle';
-    const startFreq = isEnemy ? 580 : 940;
-    const endFreq = isEnemy ? 170 : 210;
-    osc.frequency.setValueAtTime(startFreq, now);
-    osc.frequency.exponentialRampToValueAtTime(endFreq, now + 0.11);
 
-    gain.gain.setValueAtTime(isEnemy ? 0.12 : 0.26, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+    if (isEnemy) {
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(560, now);
+      osc.frequency.exponentialRampToValueAtTime(165, now + 0.11);
+      gain.gain.setValueAtTime(0.12, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+      osc.connect(gain);
+      gain.connect(this.sfxGain);
+      osc.start(now);
+      osc.stop(now + 0.13);
+      return;
+    }
 
+    if (weaponKind === 'burst') {
+      // Punchy staccato autocannon dart
+      osc.type = 'square';
+      osc.frequency.setValueAtTime(680, now);
+      osc.frequency.exponentialRampToValueAtTime(190, now + 0.065);
+      gain.gain.setValueAtTime(0.18, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
+      osc.connect(gain);
+      gain.connect(this.sfxGain);
+      osc.start(now);
+      osc.stop(now + 0.085);
+      return;
+    }
+
+    if (weaponKind === 'heavy') {
+      // Deep resonant heavy plasma thump
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(340, now);
+      osc.frequency.exponentialRampToValueAtTime(64, now + 0.24);
+      gain.gain.setValueAtTime(0.32, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
+      osc.connect(gain);
+      gain.connect(this.sfxGain);
+      osc.start(now);
+      osc.stop(now + 0.28);
+      return;
+    }
+
+    // Crisp high-velocity light laser needle
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(1320, now);
+    osc.frequency.exponentialRampToValueAtTime(380, now + 0.09);
+    gain.gain.setValueAtTime(0.22, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.10);
     osc.connect(gain);
     gain.connect(this.sfxGain);
     osc.start(now);
-    osc.stop(now + 0.13);
+    osc.stop(now + 0.11);
   }
 
   public playMissileLaunch(): void {

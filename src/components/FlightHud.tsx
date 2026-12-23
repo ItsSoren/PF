@@ -1,8 +1,10 @@
 import {
+  Aperture,
   Camera,
   Compass,
   Crosshair,
   EyeOff,
+  Focus,
   Gauge,
   Globe,
   Hammer,
@@ -10,6 +12,7 @@ import {
   Map as MapIcon,
   MousePointer2,
   Navigation,
+  Plane,
   Radio,
   RotateCcw,
   Shield,
@@ -22,14 +25,46 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
-import type { FlightTelemetry, QualityMode } from '../engine/types';
+import { memo, useEffect, useRef, useState } from 'react';
+import type { FlightTelemetry, PlayerWeaponId, QualityMode } from '../engine/types';
 import type { ViewportLayoutMode } from '../hooks/useViewportMode';
+import { tapProps } from '../utils/tap';
+
+const DESKTOP_WEAPONS: Array<{
+  id: PlayerWeaponId;
+  label: string;
+  keyLabel: string;
+  activeCls: string;
+  idleCls: string;
+}> = [
+  {
+    id: 'laser',
+    label: 'Laser',
+    keyLabel: '1',
+    activeCls: 'border-sky-300/90 bg-sky-400/24 text-sky-50',
+    idleCls: 'border-sky-300/18 text-sky-200/65 hover:border-sky-300/45 hover:text-sky-100',
+  },
+  {
+    id: 'burst',
+    label: 'Rafale',
+    keyLabel: '2',
+    activeCls: 'border-emerald-300/90 bg-emerald-400/24 text-emerald-50',
+    idleCls: 'border-emerald-300/18 text-emerald-200/65 hover:border-emerald-300/45 hover:text-emerald-100',
+  },
+  {
+    id: 'heavy',
+    label: 'Lourd',
+    keyLabel: '3',
+    activeCls: 'border-orange-300/90 bg-orange-400/24 text-orange-50',
+    idleCls: 'border-orange-300/18 text-orange-200/65 hover:border-orange-300/45 hover:text-orange-100',
+  },
+];
 
 interface FlightHudProps {
   telemetry: FlightTelemetry;
   viewportMode?: ViewportLayoutMode;
   zenMode: boolean;
+  photoMode?: boolean;
   touchControlsVisible: boolean;
   onlineCount: number;
   relayConnected: boolean;
@@ -37,6 +72,7 @@ interface FlightHudProps {
   onToggleTouchControls: () => void;
   onToggleGyro: () => void;
   onToggleZen: () => void;
+  onEnterPhotoMode: () => void;
   onToggleCruise: () => void;
   onToggleAssist: () => void;
   onTogglePointerSteer: () => void;
@@ -49,6 +85,9 @@ interface FlightHudProps {
   onOpenWorkshop: () => void;
   onSpawnCombatWave: () => void;
   onToggleAutoPursuit: () => void;
+  onToggleCarrierFighters?: () => void;
+  onCycleEnemyTarget: () => void;
+  onSelectWeapon: (id: PlayerWeaponId) => void;
   onCycleTarget: () => void;
   onSelectTarget: (id: string) => void;
   onSelectAlly: (slot: number) => void;
@@ -74,10 +113,11 @@ function KeyCap({ children }: { children: string }) {
   );
 }
 
-export function FlightHud({
+function FlightHudInner({
   telemetry,
   viewportMode = 'desktop',
   zenMode,
+  photoMode = false,
   touchControlsVisible,
   onlineCount,
   relayConnected,
@@ -85,6 +125,7 @@ export function FlightHud({
   onToggleTouchControls,
   onToggleGyro,
   onToggleZen,
+  onEnterPhotoMode,
   onToggleCruise,
   onToggleAssist,
   onTogglePointerSteer,
@@ -97,6 +138,9 @@ export function FlightHud({
   onOpenWorkshop,
   onSpawnCombatWave,
   onToggleAutoPursuit,
+  onToggleCarrierFighters,
+  onCycleEnemyTarget,
+  onSelectWeapon,
   onCycleTarget,
   onSelectTarget,
   onAlignTarget,
@@ -126,11 +170,13 @@ export function FlightHud({
   const rampPct = Math.round((telemetry.thrustRampRatio ?? 0) * 100);
   const blasterCount = telemetry.blasterCount ?? 2;
 
-  // Logarithmic speed meter fill spanning 0 m/s -> 0.10 al/s (~9.46e14 m/s => log10 ~ 14.98)
+  // Logarithmic speed meter fill spanning 0 m/s -> c (~3e8 m/s) smoothly, up to overdrive
   const speedBarPct = Math.min(
     100,
-    Math.max(2, Math.round((Math.log10(Math.max(1, telemetry.speed + 1)) / 15.0) * 100)),
+    Math.max(2, Math.round((Math.log10(Math.max(1, telemetry.speed + 1)) / 9.2) * 100)),
   );
+  const autoSlowdown = Boolean(telemetry.autoSlowdown);
+  const nearEntityMode = telemetry.nearEntityMode ?? 'none';
 
   const topRightTitle = telemetry.targetId
     ? telemetry.targetName
@@ -382,44 +428,49 @@ export function FlightHud({
             <span className="holo-text hidden sm:inline font-telemetry text-[9.5px] text-sky-200/80 whitespace-nowrap">
               {telemetry.systemName}
             </span>
+            {(telemetry.mode === 'brake' || autoSlowdown) && (
+              <span className="holo-text font-telemetry text-[8.5px] uppercase tracking-wider text-amber-300 whitespace-nowrap">
+                {telemetry.mode === 'brake' ? 'Frein' : 'Décél.'}
+              </span>
+            )}
           </div>
 
-          {/* Landscape Center: Slim Action Bar */}
+          {/* Landscape Center: Touch-Friendly Action Bar */}
           <div className="hud-holo pointer-events-auto flex items-center gap-0.5 rounded-[3px] p-0.5 shrink-0">
             <button
               type="button"
-              onClick={() => setMenuOpen((prev) => !prev)}
+              {...tapProps(() => setMenuOpen((prev) => !prev))}
               aria-expanded={menuOpen}
               aria-label={menuOpen ? 'Fermer les options' : 'Ouvrir les options'}
-              className="flex h-8 w-8 items-center justify-center rounded-[2px] text-sky-100/85 hover:bg-sky-400/14"
+              className="flex h-9 w-9 touch-manipulation items-center justify-center rounded-[2px] text-sky-100/90 hover:bg-sky-400/14"
             >
-              {menuOpen ? <X className="h-3.5 w-3.5" aria-hidden="true" /> : <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />}
+              {menuOpen ? <X className="h-4 w-4" aria-hidden="true" /> : <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />}
             </button>
             <button
               type="button"
-              onClick={onOpenWorkshop}
+              {...tapProps(onOpenWorkshop)}
               aria-label="Ouvrir l'atelier et la flotte"
-              className="flex h-8 w-8 items-center justify-center rounded-[2px] text-sky-300 hover:bg-sky-400/14"
+              className="flex h-9 w-9 touch-manipulation items-center justify-center rounded-[2px] text-sky-300 hover:bg-sky-400/14"
             >
-              <Hammer className="h-3.5 w-3.5" aria-hidden="true" />
+              <Hammer className="h-4 w-4" aria-hidden="true" />
             </button>
             <button
               type="button"
-              onClick={onOpenHangar}
+              {...tapProps(onOpenHangar)}
               aria-label="Ouvrir le hangar 3D"
-              className="flex h-8 w-8 items-center justify-center rounded-[2px] text-amber-300 hover:bg-amber-400/14"
+              className="flex h-9 w-9 touch-manipulation items-center justify-center rounded-[2px] text-amber-300 hover:bg-amber-400/14"
             >
-              <Wrench className="h-3.5 w-3.5" aria-hidden="true" />
+              <Wrench className="h-4 w-4" aria-hidden="true" />
             </button>
             <button
               type="button"
-              onClick={onOpenNetwork}
+              {...tapProps(onOpenNetwork)}
               aria-label="Ouvrir le panneau pilote et réseau"
-              className={`flex h-8 items-center gap-1 rounded-[2px] px-1.5 font-telemetry text-[10px] ${
-                relayConnected ? 'text-emerald-300 bg-emerald-400/12' : 'text-sky-100/80'
+              className={`flex h-9 touch-manipulation items-center gap-1 rounded-[2px] px-2 font-telemetry text-[10.5px] ${
+                relayConnected ? 'text-emerald-300 bg-emerald-400/12' : 'text-sky-100/85'
               }`}
             >
-              <Radio className="h-3 w-3" aria-hidden="true" />
+              <Radio className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{onlineCount}</span>
             </button>
           </div>
@@ -428,8 +479,8 @@ export function FlightHud({
           <div className="pointer-events-auto pr-2 border-r border-sky-300/45 shrink-0 text-right">
             <button
               type="button"
-              onClick={onCycleTarget}
-              className="holo-text flex items-center justify-end gap-1 text-[10.5px] text-sky-50 whitespace-nowrap ml-auto"
+              {...tapProps(onCycleTarget)}
+              className="holo-text flex min-h-[36px] touch-manipulation items-center justify-end gap-1 text-[10.5px] text-sky-50 whitespace-nowrap ml-auto"
             >
               <Compass className="h-3 w-3 text-sky-300 shrink-0" aria-hidden="true" />
               <span className="font-medium whitespace-nowrap">{topRightTitle}</span>
@@ -477,38 +528,38 @@ export function FlightHud({
             <div className="hud-holo pointer-events-auto flex items-center gap-0.5 rounded-[3px] p-0.5 shrink-0">
               <button
                 type="button"
-                onClick={() => setMenuOpen((prev) => !prev)}
+                {...tapProps(() => setMenuOpen((prev) => !prev))}
                 aria-expanded={menuOpen}
                 aria-label={menuOpen ? 'Fermer les options' : 'Ouvrir les options'}
-                className="flex h-8 w-8 items-center justify-center rounded-[2px] text-sky-100/85"
+                className="flex h-10 w-10 touch-manipulation items-center justify-center rounded-[2px] text-sky-100/90"
               >
-                {menuOpen ? <X className="h-3.5 w-3.5" aria-hidden="true" /> : <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />}
+                {menuOpen ? <X className="h-4 w-4" aria-hidden="true" /> : <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />}
               </button>
               <button
                 type="button"
-                onClick={onOpenWorkshop}
+                {...tapProps(onOpenWorkshop)}
                 aria-label="Ouvrir l'atelier"
-                className="flex h-8 w-8 items-center justify-center rounded-[2px] text-sky-300"
+                className="flex h-10 w-10 touch-manipulation items-center justify-center rounded-[2px] text-sky-300"
               >
-                <Hammer className="h-3.5 w-3.5" aria-hidden="true" />
+                <Hammer className="h-4 w-4" aria-hidden="true" />
               </button>
               <button
                 type="button"
-                onClick={onOpenHangar}
+                {...tapProps(onOpenHangar)}
                 aria-label="Ouvrir le hangar 3D"
-                className="flex h-8 w-8 items-center justify-center rounded-[2px] text-amber-300"
+                className="flex h-10 w-10 touch-manipulation items-center justify-center rounded-[2px] text-amber-300"
               >
-                <Wrench className="h-3.5 w-3.5" aria-hidden="true" />
+                <Wrench className="h-4 w-4" aria-hidden="true" />
               </button>
               <button
                 type="button"
-                onClick={onOpenNetwork}
+                {...tapProps(onOpenNetwork)}
                 aria-label="Ouvrir le réseau"
-                className={`flex h-8 items-center gap-1 rounded-[2px] px-1.5 font-telemetry text-[10px] ${
-                  relayConnected ? 'text-emerald-300 bg-emerald-400/12' : 'text-sky-100/80'
+                className={`flex h-10 touch-manipulation items-center gap-1 rounded-[2px] px-2 font-telemetry text-[10.5px] ${
+                  relayConnected ? 'text-emerald-300 bg-emerald-400/12' : 'text-sky-100/85'
                 }`}
               >
-                <Radio className="h-3 w-3" aria-hidden="true" />
+                <Radio className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{onlineCount}</span>
               </button>
             </div>
@@ -530,9 +581,17 @@ export function FlightHud({
                   {telemetry.speedValue}
                 </span>
                 <span className="font-telemetry text-[9px] text-sky-200/75">{telemetry.speedUnit}</span>
-                {rampPct > 4 && (
+                {telemetry.mode === 'brake' ? (
+                  <span className="font-telemetry text-[8.5px] uppercase text-amber-300">· Frein</span>
+                ) : autoSlowdown ? (
+                  <span className="font-telemetry text-[8.5px] uppercase text-amber-200">· Décél.</span>
+                ) : nearEntityMode === 'player' ? (
+                  <span className="font-telemetry text-[8.5px] text-emerald-300">· Formation</span>
+                ) : nearEntityMode === 'combat' ? (
+                  <span className="font-telemetry text-[8.5px] text-rose-300">· Combat</span>
+                ) : rampPct > 4 ? (
                   <span className="font-telemetry text-[8.5px] text-violet-300">· {rampPct}%</span>
-                )}
+                ) : null}
               </div>
               {combat && (
                 <div className="flex items-center gap-2 whitespace-nowrap">
@@ -558,8 +617,8 @@ export function FlightHud({
             <div className="pointer-events-auto pr-2 border-r border-sky-300/35 flex flex-col items-end text-right shrink-0">
               <button
                 type="button"
-                onClick={onCycleTarget}
-                className="holo-text flex items-center justify-end gap-1 text-[10.5px] text-sky-50 whitespace-nowrap"
+                {...tapProps(onCycleTarget)}
+                className="holo-text flex min-h-[32px] touch-manipulation items-center justify-end gap-1 text-[10.5px] text-sky-50 whitespace-nowrap"
               >
                 <Compass className="h-3 w-3 text-sky-300 shrink-0" aria-hidden="true" />
                 <span className="font-medium whitespace-nowrap">{topRightTitle}</span>
@@ -686,6 +745,16 @@ export function FlightHud({
               <div className="h-4 w-px bg-sky-300/18" aria-hidden="true" />
               <button
                 type="button"
+                {...tapProps(onEnterPhotoMode)}
+                aria-label="Ouvrir le mode photo"
+                title="Mode photo"
+                className="flex h-9 w-9 items-center justify-center rounded-[2px] text-sky-200/80 hover:bg-sky-400/12 hover:text-white transition-colors"
+              >
+                <Aperture className="h-4 w-4" aria-hidden="true" />
+              </button>
+              <div className="h-4 w-px bg-sky-300/18" aria-hidden="true" />
+              <button
+                type="button"
                 onClick={onToggleZen}
                 aria-label="Activer le mode cinéma"
                 title="Mode cinéma (H)"
@@ -709,12 +778,12 @@ export function FlightHud({
               ? {
                   left: '50%',
                   transform: 'translateX(-50%)',
-                  top: 'calc(44px + var(--safe-top))',
+                  top: 'calc(48px + var(--safe-top))',
                 }
               : isPortraitMobile
                 ? {
                     left: 'calc(10px + var(--safe-left))',
-                    top: 'calc(102px + var(--safe-top))',
+                    top: 'calc(112px + var(--safe-top))',
                   }
                 : {
                     left: '50%',
@@ -726,15 +795,14 @@ export function FlightHud({
           {(!isAllyTarget || telemetry.targetSameSystem !== false) && (
             <button
               type="button"
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={onAlignTarget}
+              {...tapProps(onAlignTarget)}
               aria-pressed={telemetry.autoAlignActive}
               aria-label={`Aligner le vaisseau vers ${telemetry.targetName}`}
-              className={`hud-holo flex items-center gap-1 rounded-[3px] font-medium transition-colors whitespace-nowrap ${
+              className={`hud-holo flex touch-manipulation items-center gap-1 rounded-[3px] font-medium transition-colors whitespace-nowrap ${
                 isLandscapeMobile
-                  ? 'min-h-[32px] px-2.5 text-[10.5px]'
+                  ? 'min-h-[38px] px-3 text-[11px]'
                   : isPortraitMobile
-                    ? 'min-h-[34px] px-2.5 text-[11px]'
+                    ? 'min-h-[38px] px-3 text-[11px]'
                     : 'min-h-[38px] px-3.5 text-[11.5px]'
               } ${
                 telemetry.autoAlignActive && !telemetry.autoCruiseActive
@@ -750,15 +818,14 @@ export function FlightHud({
           {(!isAllyTarget || telemetry.targetSameSystem !== false) && (
             <button
               type="button"
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={onToggleAutoCruise}
+              {...tapProps(onToggleAutoCruise)}
               aria-pressed={Boolean(telemetry.autoCruiseActive)}
               aria-label={`Croisière automatique vers ${telemetry.targetName}`}
-              className={`hud-holo flex items-center gap-1 rounded-[3px] font-medium transition-colors whitespace-nowrap ${
+              className={`hud-holo flex touch-manipulation items-center gap-1 rounded-[3px] font-medium transition-colors whitespace-nowrap ${
                 isLandscapeMobile
-                  ? 'min-h-[32px] px-2.5 text-[10.5px]'
+                  ? 'min-h-[38px] px-3 text-[11px]'
                   : isPortraitMobile
-                    ? 'min-h-[34px] px-2.5 text-[11px]'
+                    ? 'min-h-[38px] px-3 text-[11px]'
                     : 'min-h-[38px] px-3.5 text-[11.5px]'
               } ${
                 telemetry.autoCruiseActive
@@ -774,14 +841,13 @@ export function FlightHud({
           {telemetry.canHyperspace ? (
             <button
               type="button"
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={onTriggerHyperspace}
+              {...tapProps(onTriggerHyperspace)}
               aria-label={`Saut hyperespace vers ${telemetry.targetName}`}
-              className={`hud-holo flex items-center gap-1 rounded-[3px] font-medium transition-colors whitespace-nowrap ${
+              className={`hud-holo flex touch-manipulation items-center gap-1 rounded-[3px] font-medium transition-colors whitespace-nowrap ${
                 isLandscapeMobile
-                  ? 'min-h-[32px] px-2.5 text-[10.5px]'
+                  ? 'min-h-[38px] px-3 text-[11px]'
                   : isPortraitMobile
-                    ? 'min-h-[34px] px-2.5 text-[11px]'
+                    ? 'min-h-[38px] px-3 text-[11px]'
                     : 'min-h-[38px] px-3.5 text-[11.5px]'
               } ${
                 isStarTarget
@@ -800,14 +866,13 @@ export function FlightHud({
             telemetry.targetKind === 'planet' && (
               <button
                 type="button"
-                onPointerDown={(e) => e.stopPropagation()}
-                onClick={onGoToLowOrbit}
+                {...tapProps(onGoToLowOrbit)}
                 aria-label="Rejoindre l’orbite basse"
-                className={`hud-holo flex items-center gap-1 rounded-[3px] border-sky-300/55 font-medium text-sky-100 hover:bg-sky-400/16 transition-colors whitespace-nowrap ${
+                className={`hud-holo flex touch-manipulation items-center gap-1 rounded-[3px] border-sky-300/55 font-medium text-sky-100 hover:bg-sky-400/16 transition-colors whitespace-nowrap ${
                   isLandscapeMobile
-                    ? 'min-h-[32px] px-2.5 text-[10.5px]'
+                    ? 'min-h-[38px] px-3 text-[11px]'
                     : isPortraitMobile
-                      ? 'min-h-[34px] px-2.5 text-[11px]'
+                      ? 'min-h-[38px] px-3 text-[11px]'
                       : 'min-h-[38px] px-3.5 text-[11.5px]'
                 }`}
               >
@@ -863,12 +928,27 @@ export function FlightHud({
               style={{ width: `${speedBarPct}%` }}
             />
           </div>
-          {rampPct > 3 && (
+          {autoSlowdown && telemetry.mode !== 'brake' ? (
+            <div className="holo-text mt-1 flex items-center justify-between font-telemetry text-[9.5px] text-amber-200/90">
+              <span>Ralentissement d’approche</span>
+              <span>Auto</span>
+            </div>
+          ) : nearEntityMode === 'player' ? (
+            <div className="holo-text mt-1 flex items-center justify-between font-telemetry text-[9.5px] text-emerald-200/90">
+              <span>Proximité pilote</span>
+              <span>Précision</span>
+            </div>
+          ) : nearEntityMode === 'combat' ? (
+            <div className="holo-text mt-1 flex items-center justify-between font-telemetry text-[9.5px] text-rose-200/90">
+              <span>Zone de combat</span>
+              <span>Allure réduite</span>
+            </div>
+          ) : rampPct > 3 ? (
             <div className="holo-text mt-1 flex items-center justify-between font-telemetry text-[9.5px] text-violet-200/85">
               <span>Accélération continue</span>
               <span>{rampPct}% · 0,1 al/s</span>
             </div>
-          )}
+          ) : null}
 
           <div className="holo-text mt-2 flex items-center gap-2 text-[11px] text-sky-200/75">
             <button
@@ -912,80 +992,151 @@ export function FlightHud({
         >
           {/* Weightless Holographic Ship Vitals & Armament Telemetry */}
           {combat && (
-            <div className="hud-holo flex items-center gap-4 rounded-[3px] px-4 py-2">
-              {/* Shield Gauge */}
-              <div className="w-[106px]">
-                <div className="holo-text flex items-center justify-between text-[10px] mb-1">
-                  <span className="font-medium text-sky-300 tracking-wide">Bouclier</span>
-                  <span className="font-telemetry text-sky-50">{shieldPct}%</span>
+            <div className="hud-holo flex flex-col gap-2 rounded-[3px] px-4 py-2">
+              <div className="flex items-center gap-4">
+                {/* Shield Gauge */}
+                <div className="w-[106px]">
+                  <div className="holo-text flex items-center justify-between text-[10px] mb-1">
+                    <span className="font-medium text-sky-300 tracking-wide">Bouclier</span>
+                    <span className="font-telemetry text-sky-50">{shieldPct}%</span>
+                  </div>
+                  <div className="holo-bar-track">
+                    <div
+                      className={`holo-bar-fill ${
+                        shieldPct < 25 ? 'bg-rose-400' : shieldPct < 55 ? 'bg-amber-400' : 'bg-sky-400'
+                      }`}
+                      style={{ width: `${shieldPct}%` }}
+                    />
+                  </div>
                 </div>
-                <div className="holo-bar-track">
-                  <div
-                    className={`holo-bar-fill ${
-                      shieldPct < 25 ? 'bg-rose-400' : shieldPct < 55 ? 'bg-amber-400' : 'bg-sky-400'
-                    }`}
-                    style={{ width: `${shieldPct}%` }}
-                  />
+
+                <div className="h-6 w-px bg-sky-300/18" aria-hidden="true" />
+
+                {/* Center Armament & Credits */}
+                <div className="flex flex-col items-center min-w-[116px]">
+                  <div className="holo-text flex items-center gap-2 font-telemetry text-[10.5px] whitespace-nowrap">
+                    <span className={combat.overheated ? 'text-rose-300 font-medium holo-glow-rose' : 'text-amber-300'}>
+                      {combat.overheated ? 'Surchauffe' : `MSL ${combat.missileAmmo}/${combat.missileMaxAmmo}`}
+                    </span>
+                    <span aria-hidden="true" className="text-sky-300/35">·</span>
+                    <span className="text-sky-100">{credits.toLocaleString('fr-FR')} Cr</span>
+                  </div>
+                  <div className="holo-bar-track mt-1.5 w-full !h-[3px]">
+                    <div
+                      className={`holo-bar-fill ${
+                        combat.overheated ? 'bg-rose-400' : heatPct > 65 ? 'bg-amber-400' : 'bg-sky-300/85'
+                      }`}
+                      style={{ width: `${Math.max(4, heatPct)}%` }}
+                    />
+                  </div>
+                </div>
+
+                <div className="h-6 w-px bg-sky-300/18" aria-hidden="true" />
+
+                {/* Hull Gauge */}
+                <div className="w-[106px]">
+                  <div className="holo-text flex items-center justify-between text-[10px] mb-1">
+                    <span className="font-medium text-emerald-300 tracking-wide">Coque</span>
+                    <span className="font-telemetry text-sky-50">{hullPct}%</span>
+                  </div>
+                  <div className="holo-bar-track">
+                    <div
+                      className={`holo-bar-fill ${hullPct < 35 ? 'bg-rose-400' : 'bg-emerald-400'}`}
+                      style={{ width: `${hullPct}%` }}
+                    />
+                  </div>
                 </div>
               </div>
 
-              <div className="h-6 w-px bg-sky-300/18" aria-hidden="true" />
-
-              {/* Center Armament & Credits */}
-              <div className="flex flex-col items-center min-w-[116px]">
-                <div className="holo-text flex items-center gap-2 font-telemetry text-[10.5px] whitespace-nowrap">
-                  <span className={combat.overheated ? 'text-rose-300 font-medium holo-glow-rose' : 'text-amber-300'}>
-                    {combat.overheated ? 'Surchauffe' : `MSL ${combat.missileAmmo}/${combat.missileMaxAmmo}`}
-                  </span>
-                  <span aria-hidden="true" className="text-sky-300/35">·</span>
-                  <span className="text-sky-100">{credits.toLocaleString('fr-FR')} Cr</span>
+              {/* Compact Weapon Selector + War Robots Cible + Auto-Pursuit Row */}
+              <div className="flex items-center justify-between gap-2 border-t border-sky-300/14 pt-1.5">
+                <div className="flex items-center gap-1" role="group" aria-label="Sélection d'arme">
+                  {DESKTOP_WEAPONS.map((w) => {
+                    const isActive = (combat.activeWeapon ?? 'laser') === w.id;
+                    return (
+                      <button
+                        key={w.id}
+                        type="button"
+                        aria-pressed={isActive}
+                        {...tapProps(() => onSelectWeapon(w.id))}
+                        className={`flex h-6 items-center gap-1 rounded-[2px] border px-2 text-[10px] font-medium transition-colors whitespace-nowrap ${
+                          isActive ? w.activeCls : w.idleCls
+                        }`}
+                      >
+                        <span>{w.label}</span>
+                        <span className="font-telemetry text-[9px] opacity-70">{w.keyLabel}</span>
+                      </button>
+                    );
+                  })}
                 </div>
-                <div className="holo-bar-track mt-1.5 w-full !h-[3px]">
-                  <div
-                    className={`holo-bar-fill ${
-                      combat.overheated ? 'bg-rose-400' : heatPct > 65 ? 'bg-amber-400' : 'bg-sky-300/85'
-                    }`}
-                    style={{ width: `${Math.max(4, heatPct)}%` }}
-                  />
-                </div>
-              </div>
 
-              <div className="h-6 w-px bg-sky-300/18" aria-hidden="true" />
-
-              {/* Hull Gauge */}
-              <div className="w-[106px]">
-                <div className="holo-text flex items-center justify-between text-[10px] mb-1">
-                  <span className="font-medium text-emerald-300 tracking-wide">Coque</span>
-                  <span className="font-telemetry text-sky-50">{hullPct}%</span>
-                </div>
-                <div className="holo-bar-track">
-                  <div
-                    className={`holo-bar-fill ${hullPct < 35 ? 'bg-rose-400' : 'bg-emerald-400'}`}
-                    style={{ width: `${hullPct}%` }}
-                  />
-                </div>
-              </div>
-
-              {/* Contextual Auto-Pursuit toggle inside combat strip when hostiles are present */}
-              {(hasHostiles || combat.autoPursuitActive) && (
-                <>
-                  <div className="h-6 w-px bg-sky-300/18" aria-hidden="true" />
+                <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={onToggleAutoPursuit}
-                    aria-pressed={combat.autoPursuitActive}
-                    title="Poursuite automatique de la cible (touche P)"
-                    className={`flex h-8 items-center gap-1.5 rounded-[2px] border px-2.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
-                      combat.autoPursuitActive
-                        ? 'border-sky-300/80 bg-sky-400/22 text-white shadow-[inset_0_0_12px_rgba(56,189,248,0.28)]'
-                        : 'border-rose-400/50 bg-rose-500/12 text-rose-200 hover:border-sky-300/60 hover:text-sky-100'
+                    aria-pressed={(combat.enemyLockIndex ?? 0) > 0}
+                    {...tapProps(onCycleEnemyTarget)}
+                    title="Verrouiller / changer de cible ennemie (Tab en combat)"
+                    className={`flex h-6 items-center gap-1 rounded-[2px] border px-2 text-[10px] font-medium transition-colors whitespace-nowrap ${
+                      (combat.enemyLockIndex ?? 0) > 0 && (combat.enemyTargetCount ?? 0) > 0
+                        ? 'border-rose-300/90 bg-rose-500/24 text-rose-50'
+                        : (combat.enemyTargetCount ?? 0) > 0 || hasHostiles
+                          ? 'border-amber-300/65 bg-amber-400/14 text-amber-100 hover:border-rose-300/75'
+                          : 'border-sky-300/24 text-sky-200/70 hover:border-sky-300/50 hover:text-sky-100'
                     }`}
                   >
-                    <Target className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    <span>Poursuite auto (P)</span>
+                    <Focus className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span>
+                      {(combat.enemyLockIndex ?? 0) > 0 && (combat.enemyTargetCount ?? 0) > 0
+                        ? `Cible ${combat.enemyLockIndex}/${combat.enemyTargetCount}`
+                        : (combat.enemyTargetCount ?? 0) > 0
+                          ? `Cible (${combat.enemyTargetCount})`
+                          : 'Cible'}
+                    </span>
                   </button>
-                </>
-              )}
+
+                  {(combat.fighterBayCapacity ?? 0) > 0 && onToggleCarrierFighters && (
+                    <button
+                      type="button"
+                      {...tapProps(onToggleCarrierFighters)}
+                      aria-pressed={(combat.deployedFighterCount ?? 0) > 0 && !combat.fightersRecalling}
+                      title="Déployer ou rappeler les chasseurs embarqués"
+                      className={`flex h-6 items-center gap-1 rounded-[2px] border px-2 text-[10px] font-medium transition-colors whitespace-nowrap ${
+                        (combat.deployedFighterCount ?? 0) > 0
+                          ? combat.fightersRecalling
+                            ? 'border-amber-300/80 bg-amber-400/18 text-amber-100'
+                            : 'border-cyan-300/85 bg-cyan-400/22 text-cyan-50 shadow-[inset_0_0_10px_rgba(34,211,238,0.24)]'
+                          : 'border-sky-300/35 bg-sky-500/10 text-sky-100 hover:border-cyan-300/70'
+                      }`}
+                    >
+                      <Plane className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      <span>
+                        {(combat.deployedFighterCount ?? 0) > 0
+                          ? combat.fightersRecalling
+                            ? `Rappel ${combat.deployedFighterCount}/${combat.fighterBayCapacity}`
+                            : `Rappeler ${combat.deployedFighterCount}/${combat.fighterBayCapacity}`
+                          : `Chasseurs ${combat.dockedFighterCount ?? combat.fighterBayCapacity}/${combat.fighterBayCapacity}`}
+                      </span>
+                    </button>
+                  )}
+
+                  {(hasHostiles || combat.autoPursuitActive) && (
+                    <button
+                      type="button"
+                      {...tapProps(onToggleAutoPursuit)}
+                      aria-pressed={combat.autoPursuitActive}
+                      title="Poursuite automatique de la cible (touche P)"
+                      className={`flex h-6 items-center gap-1 rounded-[2px] border px-2 text-[10px] font-medium transition-colors whitespace-nowrap ${
+                        combat.autoPursuitActive
+                          ? 'border-sky-300/80 bg-sky-400/22 text-white shadow-[inset_0_0_12px_rgba(56,189,248,0.28)]'
+                          : 'border-rose-400/50 bg-rose-500/12 text-rose-200 hover:border-sky-300/60 hover:text-sky-100'
+                      }`}
+                    >
+                      <Target className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      <span>Poursuite (P)</span>
+                    </button>
+                  )}
+                </div>
+              </div>
             </div>
           )}
 
@@ -1128,7 +1279,11 @@ export function FlightHud({
                   Combat &amp; Récupération
                 </div>
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-sky-100/80">Lasers gimbal</span>
+                  <span className="text-sky-100/80">Arme principale</span>
+                  <KeyCap>1 / 2 / 3</KeyCap>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sky-100/80">Tir principal</span>
                   <KeyCap>G / Clic G</KeyCap>
                 </div>
                 <div className="flex items-center justify-between gap-2">
@@ -1138,10 +1293,6 @@ export function FlightHud({
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-sky-100/80">Poursuite auto</span>
                   <KeyCap>P</KeyCap>
-                </div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-sky-100/80">Récupération épaves</span>
-                  <KeyCap>Auto</KeyCap>
                 </div>
               </div>
 
@@ -1203,8 +1354,8 @@ export function FlightHud({
               </div>
               <button
                 type="button"
-                onClick={() => setMenuOpen(false)}
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[2px] border border-sky-300/20 text-sky-200/80 hover:border-sky-300/50 hover:bg-sky-400/10 hover:text-white transition-colors"
+                {...tapProps(() => setMenuOpen(false))}
+                className="flex h-10 w-10 shrink-0 touch-manipulation items-center justify-center rounded-[2px] border border-sky-300/20 text-sky-200/80 hover:border-sky-300/50 hover:bg-sky-400/10 hover:text-white transition-colors"
                 aria-label="Fermer le panneau"
               >
                 <X className="h-4 w-4" aria-hidden="true" />
@@ -1221,8 +1372,8 @@ export function FlightHud({
                 type="button"
                 role="tab"
                 aria-selected={menuTab === 'options'}
-                onClick={() => setMenuTab('options')}
-                className={`flex min-h-[40px] items-center justify-center gap-2 text-xs font-medium transition-colors ${
+                {...tapProps(() => setMenuTab('options'))}
+                className={`flex min-h-[42px] touch-manipulation items-center justify-center gap-2 text-xs font-medium transition-colors ${
                   menuTab === 'options'
                     ? 'text-sky-50 shadow-[inset_0_-2px_0_rgba(125,211,252,0.92)]'
                     : 'text-sky-200/55 hover:text-sky-100'
@@ -1235,8 +1386,8 @@ export function FlightHud({
                 type="button"
                 role="tab"
                 aria-selected={menuTab === 'destinations'}
-                onClick={() => setMenuTab('destinations')}
-                className={`flex min-h-[40px] items-center justify-center gap-2 text-xs font-medium transition-colors ${
+                {...tapProps(() => setMenuTab('destinations'))}
+                className={`flex min-h-[42px] touch-manipulation items-center justify-center gap-2 text-xs font-medium transition-colors ${
                   menuTab === 'destinations'
                     ? 'text-sky-50 shadow-[inset_0_-2px_0_rgba(125,211,252,0.92)]'
                     : 'text-sky-200/55 hover:text-sky-100'
@@ -1296,6 +1447,18 @@ export function FlightHud({
                     >
                       <Camera className="h-3.5 w-3.5 shrink-0 text-sky-300" aria-hidden="true" />
                       <span>{telemetry.cameraMode === 'cockpit' ? 'Cockpit' : 'Vue externe'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onEnterPhotoMode();
+                      }}
+                      className="holo-card flex min-h-[42px] items-center justify-center gap-2 rounded-[2px] border px-3 text-xs font-medium text-sky-100/85 hover:text-white transition-colors whitespace-nowrap"
+                    >
+                      <Aperture className="h-3.5 w-3.5 shrink-0 text-sky-300" aria-hidden="true" />
+                      <span>Mode photo</span>
                     </button>
 
                     <button
@@ -1395,6 +1558,44 @@ export function FlightHud({
                         );
                       })}
                     </div>
+                    {telemetry.perf && (
+                      <div className="mt-2.5 grid grid-cols-2 gap-x-3 gap-y-1 border-t border-sky-300/14 pt-2 font-telemetry text-[10.5px] text-sky-100/80">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-sky-200/55">Cadence</span>
+                          <span className="text-sky-100">
+                            {telemetry.perf.paused
+                              ? `Pause · max ${telemetry.perf.targetFps}`
+                              : `${telemetry.perf.fps}/${telemetry.perf.targetFps} img/s`}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-sky-200/55">Image</span>
+                          <span className="text-sky-100">
+                            {telemetry.perf.paused ? '—' : `${telemetry.perf.frameMs.toFixed(1)} ms`}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-sky-200/55">Coût max</span>
+                          <span className="text-amber-200">{telemetry.perf.topCost}</span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-sky-200/55">Scène</span>
+                          <span className="text-sky-100">
+                            {telemetry.perf.drawCalls} appels ·{' '}
+                            {telemetry.perf.triangles >= 1000
+                              ? `${Math.round(telemetry.perf.triangles / 1000)}k`
+                              : telemetry.perf.triangles}{' '}
+                            tri
+                          </span>
+                        </div>
+                        <div className="col-span-2 flex items-center justify-between gap-2 text-[9.5px] text-sky-200/55 pt-0.5">
+                          <span>Rendu {telemetry.perf.renderMs.toFixed(1)}ms</span>
+                          <span>Planètes {telemetry.perf.planetsMs.toFixed(1)}ms</span>
+                          <span>Combat {telemetry.perf.combatMs.toFixed(1)}ms</span>
+                          <span>Phys. {telemetry.perf.physicsMs.toFixed(1)}ms</span>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -1551,11 +1752,11 @@ export function FlightHud({
       )}
 
       {/* Discreet recovery button when Cinema/Zen mode hides all HUD */}
-      {zenMode && (
+      {zenMode && !photoMode && (
         <button
           type="button"
-          onClick={onToggleZen}
-          className="hud-holo pointer-events-auto absolute bottom-4 right-5 flex min-h-[44px] items-center gap-1.5 rounded-[3px] px-3.5 text-xs font-medium text-sky-200/85 opacity-55 hover:opacity-100 transition-opacity"
+          {...tapProps(onToggleZen)}
+          className="hud-holo pointer-events-auto absolute bottom-4 right-5 flex min-h-[44px] touch-manipulation items-center gap-1.5 rounded-[3px] px-3.5 text-xs font-medium text-sky-200/85 opacity-55 hover:opacity-100 transition-opacity"
         >
           <span>Afficher le HUD (H)</span>
         </button>
@@ -1563,3 +1764,5 @@ export function FlightHud({
     </div>
   );
 }
+
+export const FlightHud = memo(FlightHudInner);

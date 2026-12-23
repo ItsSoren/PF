@@ -4,11 +4,12 @@ import {
   computeShipMetrics,
   type CustomShipBlueprint,
   DETAIL_MAX,
+  getBlueprintGridSize,
+  getBlueprintStyles,
   SHIP_CUBE_METERS,
-  SHIP_GRID,
   THRUSTER_TINTS,
 } from './shipBlueprint';
-import type { SpacecraftAssembly } from './shipBuilder';
+import type { SpacecraftAssembly, TurretRig } from './shipBuilder';
 import { createShipPbrSuite, type ShipPbrSuite } from './shipTextures';
 import type { RcsInput } from './types';
 
@@ -28,10 +29,20 @@ import type { RcsInput } from './types';
 const BASE_W = SHIP_CUBE_METERS;
 const BASE_H = SHIP_CUBE_METERS;
 const BASE_L = SHIP_CUBE_METERS;
-const DX = BASE_W / SHIP_GRID;
-const DY = BASE_H / SHIP_GRID;
-const DZ = BASE_L / SHIP_GRID;
-const PAD = SHIP_GRID + 2;
+// Active build-time grid dimensions (dynamically set per ship: 24..36). JS build is strictly synchronous.
+let SHIP_GRID = 24;
+let DX = BASE_W / 24;
+let DY = BASE_H / 24;
+let DZ = BASE_L / 24;
+let PAD = 26;
+
+function setActiveGrid(size: number): void {
+  SHIP_GRID = Math.max(24, Math.min(36, Math.round(size)));
+  DX = BASE_W / SHIP_GRID;
+  DY = BASE_H / SHIP_GRID;
+  DZ = BASE_L / SHIP_GRID;
+  PAD = SHIP_GRID + 2;
+}
 
 const CUSTOM_PLUME_VERT = /* glsl */ `
 #include <common>
@@ -242,9 +253,15 @@ function carveOccupancy(bp: CustomShipBlueprint): Uint8Array {
     }
   }
   if (count === 0) {
-    for (let iy = 10; iy <= 13; iy++) {
-      for (let iz = 6; iz <= 17; iz++) {
-        for (let ix = 8; ix <= 15; ix++) {
+    const a = Math.floor(SHIP_GRID * 0.42);
+    const b = Math.min(SHIP_GRID - 1, Math.ceil(SHIP_GRID * 0.58));
+    const z0 = Math.floor(SHIP_GRID * 0.25);
+    const z1 = Math.min(SHIP_GRID - 1, Math.ceil(SHIP_GRID * 0.75));
+    const x0 = Math.floor(SHIP_GRID * 0.33);
+    const x1 = Math.min(SHIP_GRID - 1, Math.ceil(SHIP_GRID * 0.67));
+    for (let iy = a; iy <= b; iy++) {
+      for (let iz = z0; iz <= z1; iz++) {
+        for (let ix = x0; ix <= x1; ix++) {
           occ[vIndex(ix, iy, iz)] = 1;
         }
       }
@@ -359,10 +376,11 @@ function buildSculptedAerospaceHull(
   const isBoxyVolume = fillRatio >= 0.68;
 
   const smoothLevel = Math.max(0, Math.min(3, bp.hullSmooth | 0));
+  const isCapitalOpt = bp.scale >= 6 || SHIP_GRID > 28;
   const rawBevelK = [0.0, 0.14, 0.36, 0.62][smoothLevel] ?? 0.36;
   const bevelK = isBoxyVolume ? Math.min(rawBevelK, smoothLevel === 0 ? 0.0 : 0.16) : rawBevelK;
   const rawTaubin = [0, 0, 2, 4][smoothLevel] ?? 2;
-  const taubinIters = isBoxyVolume ? 0 : rawTaubin;
+  const taubinIters = isBoxyVolume ? 0 : isCapitalOpt ? Math.min(1, rawTaubin) : rawTaubin;
   const creaseCos = [0.96, 0.88, 0.74, 0.54][smoothLevel] ?? 0.74;
   const panelNorm = Math.max(0, Math.min(1, (bp.panelDetail ?? 5) / 7));
   const tileMeters = 5.0 - panelNorm * 2.85; // 5.0m (clean) .. 2.15m (ultra dense panels)
@@ -757,6 +775,12 @@ export function buildCustomSpacecraft(
   isMobile = false,
   lightweight = false,
 ): SpacecraftAssembly {
+  setActiveGrid(getBlueprintGridSize(bp));
+  const midL = Math.floor((SHIP_GRID - 1) / 2);
+  const midR = Math.min(SHIP_GRID - 1, midL + 1);
+  const isCapitalOpt = bp.scale >= 6 || SHIP_GRID > 28;
+  const isHugeShip = bp.scale >= 10;
+
   const root = new THREE.Group();
   root.name = 'CustomSpacecraftRoot';
 
@@ -771,7 +795,8 @@ export function buildCustomSpacecraft(
   const seedInt = (salt: number, count: number) => Math.min(count - 1, Math.floor(seedFloat(salt) * count));
   const seedRange = (salt: number, min: number, max: number) => min + seedFloat(salt) * (max - min);
 
-  // 0..15 fine sliders (0..1 normalized)
+  // 0..15 fine sliders + explicit 0..3 style selectors packed inside detailSeed
+  const { engineStyle, weaponStyle, detailStyle } = getBlueprintStyles(bp.detailSeed ?? 4096);
   const thrLvl = Math.max(0, Math.min(DETAIL_MAX, bp.thrusterDensity ?? 10));
   const finLvl = Math.max(0, Math.min(DETAIL_MAX, bp.finStyle ?? 10));
   const antLvl = Math.max(0, Math.min(DETAIL_MAX, bp.antennaStyle ?? 10));
@@ -1029,8 +1054,8 @@ export function buildCustomSpacecraft(
     return g;
   };
 
-  // 4 Seed-Selected Main Fusion Nacelle Profiles!
-  const nacelleVariant = seedInt(101, 4);
+  // 4 Explicit Main Fusion Nacelle Profiles (0: Fusion, 1: Blindé, 2: Vectoriel, 3: Quad-Ion)
+  const nacelleVariant = engineStyle;
   const nacelleProfilePts: THREE.Vector2[][] = [
     // 0: Classic Éole-X multi-stage ribbed fusion barrel
     [
@@ -1136,8 +1161,8 @@ export function buildCustomSpacecraft(
     }
   };
 
-  // Seed-selected Sensor / Point-Defense Turret helper (3 distinct architectures!)
-  const turretVariant = seedInt(207, 3);
+  // Sensor / Point-Defense Turret helper (driven by detailStyle: 0 Standard, 1 Industriel, 2 Aéro, 3 Tactique)
+  const turretVariant = detailStyle === 3 ? 0 : detailStyle === 2 ? 1 : detailStyle === 1 ? 2 : seedInt(207, 3);
   const addSensorTurret = (x: number, y: number, z: number, scale = 1.0, flipY = false) => {
     const dirY = flipY ? -1 : 1;
     // Armored turret collar ring + rotating dome
@@ -1171,6 +1196,7 @@ export function buildCustomSpacecraft(
   const frontFaces: Array<{ ix: number; iy: number; iz: number }> = [];
   const sideFaces: Array<{ ix: number; iy: number; iz: number; side: -1 | 1 }> = [];
   const dorsalFaces: Array<{ ix: number; iy: number; iz: number }> = [];
+  const ventralFaces: Array<{ ix: number; iy: number; iz: number }> = [];
 
   let maxRightX = 1.2;
   const wingtipPos = new THREE.Vector3(3.4, 0, 1.5);
@@ -1178,6 +1204,12 @@ export function buildCustomSpacecraft(
   const nosePos = new THREE.Vector3(0, 0, -5.8);
   let maxRearZ = -999;
   let sternCenterY = 0;
+
+  const wingZMin = Math.floor(SHIP_GRID * 0.2);
+  const wingZMax = Math.ceil(SHIP_GRID * 0.84);
+  const frontZMin = Math.floor(SHIP_GRID * 0.08);
+  const frontZMax = Math.ceil(SHIP_GRID * 0.54);
+  const centerFloat = (SHIP_GRID - 1) * 0.5;
 
   for (let iy = 0; iy < SHIP_GRID; iy++) {
     for (let iz = 0; iz < SHIP_GRID; iz++) {
@@ -1187,739 +1219,104 @@ export function buildCustomSpacecraft(
         const cy = cellCenterY(iy);
         const cz = cellCenterZ(iz);
 
-        if (cx >= maxRightX && iz >= 5 && iz <= 20) {
+        if (cx >= maxRightX && iz >= wingZMin && iz <= wingZMax) {
           maxRightX = cx;
           wingtipPos.set(cx + DX * 0.45, cy, cz);
         }
-        if ((ix === 11 || ix === 12) && cz < bestNoseZ) {
+        if ((ix === midL || ix === midR) && cz < bestNoseZ) {
           bestNoseZ = cz;
           nosePos.set(0, cy, cz - DZ * 0.45);
         }
-        if ((ix === 11 || ix === 12) && cz > maxRearZ) {
+        if ((ix === midL || ix === midR) && cz > maxRearZ) {
           maxRearZ = cz;
           sternCenterY = cy;
         }
         if (!isOcc(ix, iy, iz + 1)) {
-          const distC = Math.hypot(ix - 11.5, iy - 11.5);
+          const distC = Math.hypot(ix - centerFloat, iy - centerFloat);
           const depthBonus = isOcc(ix, iy, iz - 1) && isOcc(ix, iy, iz - 2) ? 28 : 0;
           const seedBias = detHash(ix, iy, iz, uSeed + 5) * 6;
           rearFaces.push({ ix, iy, iz, score: iz * 12 + depthBonus - distC * 1.1 + seedBias });
         }
-        if (!isOcc(ix, iy, iz - 1) && iz >= 2 && iz <= 13) frontFaces.push({ ix, iy, iz });
-        if (!isOcc(ix + 1, iy, iz) && ix >= 13) sideFaces.push({ ix, iy, iz, side: 1 });
-        if (!isOcc(ix - 1, iy, iz) && ix <= 10) sideFaces.push({ ix, iy, iz, side: -1 });
-        if (!isOcc(ix, iy - 1, iz) && iz >= 5 && iz <= 20) dorsalFaces.push({ ix, iy, iz });
+        if (!isOcc(ix, iy, iz - 1) && iz >= frontZMin && iz <= frontZMax) frontFaces.push({ ix, iy, iz });
+        if (!isOcc(ix + 1, iy, iz) && ix >= midR + 1) sideFaces.push({ ix, iy, iz, side: 1 });
+        if (!isOcc(ix - 1, iy, iz) && ix <= midL - 1) sideFaces.push({ ix, iy, iz, side: -1 });
+        if (!isOcc(ix, iy - 1, iz) && iz >= wingZMin && iz <= wingZMax) dorsalFaces.push({ ix, iy, iz });
+        if (!isOcc(ix, iy + 1, iz) && iz >= frontZMin && iz <= wingZMax) ventralFaces.push({ ix, iy, iz });
       }
     }
   }
 
   // =========================================================================
-  // 5. 8-STYLE MULTI-LAYER COCKPIT MODULE
+  // 4B. ANTI-OVERLAP 3D AABB ACCESSORY REGISTRY (zero interpenetration!)
   // =========================================================================
-  const cockpitPos = new THREE.Vector3(0, 1.0, -2.2);
-  let cockpitFound = false;
-  for (let iz = 3; iz < SHIP_GRID - 6 && !cockpitFound; iz++) {
-    const iyL = topOccupiedIy(11, iz);
-    const iyR = topOccupiedIy(12, iz);
-    const iy = iyL >= 0 && iyR >= 0 ? Math.min(iyL, iyR) : Math.max(iyL, iyR);
-    if (iy >= 0) {
-      cockpitPos.set(0, cellCenterY(iy) + DY * 0.42, cellCenterZ(iz) + DZ * 1.4);
-      cockpitFound = true;
-    }
+  interface PlacedBox {
+    minX: number; maxX: number;
+    minY: number; maxY: number;
+    minZ: number; maxZ: number;
+    tag: string;
   }
-
-  const cStyle = Math.max(0, Math.min(7, bp.cockpitStyle ?? 2));
-  // [Intégré, Chasseur, Passerelle, Furtif, Double Pont, Observatoire, Blindé, Course]
-  const cWidth = [0.98, 0.88, 1.18, 0.92, 1.24, 1.32, 1.08, 0.80][cStyle] ?? 1.0;
-  const cHeight = [0.42, 0.46, 0.56, 0.32, 0.68, 0.64, 0.44, 0.36][cStyle] ?? 0.46;
-  const cLen = [1.55, 2.08, 1.48, 1.78, 1.92, 1.65, 1.52, 2.35][cStyle] ?? 1.7;
-
-  // Command deck surround collar + interior dark tub + twin seats + cyan holo-HUD
-  stamp(buckets.midArmor, bevelPlateGeo, 0, cockpitPos.y - cHeight * 0.30, cockpitPos.z + cLen * 0.34, 0, 0, 0, cWidth * 1.42, cHeight * 0.66, cLen * 1.38);
-  stamp(buckets.heatShield, bevelPlateGeo, 0, cockpitPos.y - 0.05, cockpitPos.z, 0, 0, 0, cWidth * 0.92, 0.22, cLen * 0.62);
-  for (const s of [-1, 1]) {
-    stamp(buckets.ceramic, bevelPlateGeo, s * cWidth * 0.22, cockpitPos.y + 0.06, cockpitPos.z + 0.14, 0.22, 0, 0, 0.2, 0.22, 0.11);
-  }
-  stamp(buckets.bayStrip, bevelPlateGeo, 0, cockpitPos.y + 0.03, cockpitPos.z - cLen * 0.24, -0.34, 0, 0, cWidth * 0.56, 0.036, 0.18);
-
-  const canopyGeos: THREE.BufferGeometry[] = [];
-  const canopySides = cStyle === 3 || cStyle === 6 ? 4 : cStyle === 5 ? 14 : cStyle === 2 || cStyle === 4 ? 6 : 8;
-  const mainCanopyGeo = new THREE.CylinderGeometry(cWidth * 0.42, cWidth * 0.68, cLen, canopySides);
-  mainCanopyGeo.rotateX(Math.PI / 2);
-  if (canopySides === 6) mainCanopyGeo.rotateZ(Math.PI / 6);
-  if (canopySides === 4) mainCanopyGeo.rotateZ(Math.PI / 4);
-  mainCanopyGeo.scale(1.06, cHeight / (cWidth * 0.68), 1.0);
-  canopyGeos.push(mainCanopyGeo);
-  const canopyMesh = new THREE.Mesh(mainCanopyGeo, canopyMat);
-  canopyMesh.position.set(0, cockpitPos.y + cHeight * 0.24, cockpitPos.z);
-  canopyMesh.rotation.x = cStyle === 2 || cStyle === 4 ? 0.2 : 0.14;
-  bodyRoot.add(canopyMesh);
-
-  // Extra style-specific cockpit superstructures!
-  if (cStyle === 4) {
-    // Double Pont: elevated upper command bridge deck + 2nd canopy tier!
-    stamp(buckets.primary, bevelPlateGeo, 0, cockpitPos.y + cHeight * 0.52, cockpitPos.z + 0.62, 0, 0, 0, cWidth * 0.96, 0.26, 1.35);
-    const upperGlaze = new THREE.CylinderGeometry(cWidth * 0.28, cWidth * 0.44, 0.95, 6);
-    upperGlaze.rotateX(Math.PI / 2);
-    upperGlaze.rotateZ(Math.PI / 6);
-    upperGlaze.scale(1.0, 0.42, 1.0);
-    canopyGeos.push(upperGlaze);
-    const upperMesh = new THREE.Mesh(upperGlaze, canopyMat);
-    upperMesh.position.set(0, cockpitPos.y + cHeight * 0.72, cockpitPos.z + 0.36);
-    upperMesh.rotation.x = 0.22;
-    bodyRoot.add(upperMesh);
-  } else if (cStyle === 6) {
-    // Blindé: heavy armored blast cheek plates + top visor brow shield
-    for (const s of [-1, 1]) {
-      stamp(buckets.ceramic, bevelPlateGeo, s * cWidth * 0.54, cockpitPos.y + cHeight * 0.22, cockpitPos.z + 0.08, 0, s * 0.18, 0, 0.22, 0.32, cLen * 0.92);
-    }
-    stamp(buckets.midArmor, bevelPlateGeo, 0, cockpitPos.y + cHeight * 0.54, cockpitPos.z + 0.12, 0.12, 0, 0, cWidth * 1.1, 0.14, cLen * 0.75);
-  }
-
-  // Machined titanium mullions & armored brow bar
-  for (const s of [-1, 1]) {
-    stamp(buckets.engineMetal, bevelPlateGeo, s * cWidth * 0.42, cockpitPos.y + cHeight * 0.36, cockpitPos.z - 0.02, 0.16, s * 0.16, 0, 0.058, 0.052, cLen * 0.88);
-    if (cStyle === 2 || cStyle === 4 || cStyle === 5) {
-      stamp(buckets.ceramic, bevelPlateGeo, s * cWidth * 0.64, cockpitPos.y + 0.08, cockpitPos.z + cLen * 0.55, 0, 0, 0, 0.09, 0.10, 0.85);
-    }
-  }
-  stamp(buckets.engineMetal, bevelPlateGeo, 0, cockpitPos.y + cHeight * 0.58, cockpitPos.z + cLen * 0.34, 0, 0, 0, cWidth * 1.04, 0.085, 0.16);
-
-  // =========================================================================
-  // 6. PROPULSION, NACELLES EXTERNES & SOUS-RÉACTEURS (thrusterDensity 0..15)
-  // =========================================================================
-  rearFaces.sort((a, b) => b.score - a.score);
-  const maxMainEngines = isMobile
-    ? Math.min(6, 2 + Math.floor(thrLvl * 0.3))
-    : Math.min(8, 2 + Math.floor(thrLvl * 0.45));
-  const mainEngineAnchors: Array<{ x: number; y: number; z: number; radius: number; outboard?: boolean }> = [];
-
-  for (let i = 0; i < rearFaces.length && mainEngineAnchors.length < maxMainEngines; i++) {
-    const f = rearFaces[i];
-    const mirrorIx = SHIP_GRID - 1 - f.ix;
-    if (f.ix > 11) continue;
-    if (!isOcc(mirrorIx, f.iy, f.iz) || isOcc(mirrorIx, f.iy, f.iz + 1)) continue;
-
-    const cx = cellCenterX(f.ix);
-    const cy = cellCenterY(f.iy);
-    const cz = cellCenterZ(f.iz) + DZ * 0.22;
-    const minSep = thrLvl >= 12 ? 0.96 : 1.15;
-    if (mainEngineAnchors.some((a) => Math.hypot(a.x - cx, a.y - cy) < minSep && Math.abs(a.z - cz) < 1.5)) continue;
-
-    const rScale = Math.abs(cx) < DX * 2.2 ? 1.06 : 0.90;
-    if (Math.abs(cx) < DX * 0.9) {
-      mainEngineAnchors.push({ x: 0, y: cy, z: cz, radius: rScale * 1.12 });
-    } else {
-      mainEngineAnchors.push({ x: cx, y: cy, z: cz, radius: rScale });
-      mainEngineAnchors.push({ x: -cx, y: cy, z: cz, radius: rScale });
-    }
-  }
-  if (mainEngineAnchors.length === 0) {
-    mainEngineAnchors.push({ x: -1.35, y: sternCenterY, z: Math.max(2.4, maxRearZ), radius: 1.0 });
-    mainEngineAnchors.push({ x: 1.35, y: sternCenterY, z: Math.max(2.4, maxRearZ), radius: 1.0 });
-  }
-
-  // ULTRA (>= 8 / ~53%): Outboard Wing-Mounted Auxiliary Booster Nacelles on armored pylons (Éole-X signature!)
-  if (thrLvl >= 8) {
-    const outX = Math.max(2.2, wingtipPos.x * seedRange(301, 0.72, 0.92));
-    const outY = wingtipPos.y + seedRange(302, -0.22, 0.14);
-    const outZ = wingtipPos.z + seedRange(303, 0.15, 0.75);
-    const outR = thrLvl >= 13 ? 0.78 : 0.66;
-    for (const s of [-1, 1]) {
-      // Armored booster pod housing + pylon strut anchored into main wing (never floats!)
-      stamp(buckets.midArmor, bevelPlateGeo, s * outX, outY, outZ - 0.55, 0, 0, 0, 0.68 * outR, 0.64 * outR, 2.3 * outR);
-      stamp(buckets.ceramic, bevelPlateGeo, s * outX, outY, outZ - 1.55 * outR, 0, 0, 0, 0.72 * outR, 0.56 * outR, 0.42 * outR);
-      stamp(buckets.accent, bevelPlateGeo, s * outX, outY + 0.36 * outR, outZ - 0.45, 0, 0, 0, 0.32 * outR, 0.08 * outR, 1.45 * outR);
-      const pylonSpan = Math.max(0.95, Math.abs(outX - wingtipPos.x * 0.56) + 0.65);
-      stamp(buckets.ceramic, bevelPlateGeo, s * (outX - pylonSpan * 0.46), outY, outZ - 0.35, 0, 0, 0, pylonSpan, 0.24, 1.25);
-      mainEngineAnchors.push({ x: s * outX, y: outY, z: outZ + 0.45 * outR, radius: outR, outboard: true });
-    }
-  }
-
-  // Plume shaders (exact Éole-X volumetric Mach shock diamonds + turn-banking bend)
-  const plumeOuterMat = trackMat(
-    new THREE.ShaderMaterial({
-      vertexShader: CUSTOM_PLUME_VERT,
-      fragmentShader: CUSTOM_PLUME_FRAG,
-      transparent: true,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      side: THREE.DoubleSide,
-      uniforms: {
-        uTime: { value: 0 }, uPower: { value: 0.4 }, uCruise: { value: 0 },
-        uColor: { value: thrusterColor.clone() }, uIsCore: { value: 0.0 },
-        uTurnBend: { value: new THREE.Vector2(0, 0) },
-      },
-    }),
-  );
-  const plumeCoreMat = trackMat(
-    new THREE.ShaderMaterial({
-      vertexShader: CUSTOM_PLUME_VERT,
-      fragmentShader: CUSTOM_PLUME_FRAG,
-      transparent: true,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      side: THREE.DoubleSide,
-      uniforms: {
-        uTime: { value: 0 }, uPower: { value: 0.4 }, uCruise: { value: 0 },
-        uColor: { value: thrusterColor.clone() }, uIsCore: { value: 1.0 },
-        uTurnBend: { value: new THREE.Vector2(0, 0) },
-      },
-    }),
-  );
-
-  const plumeCoreGeo = new THREE.CylinderGeometry(0.04, 0.21, 1.0, 12, 5, true);
-  plumeCoreGeo.rotateX(Math.PI / 2);
-  plumeCoreGeo.translate(0, 0, 0.5);
-  const plumeOuterGeo = new THREE.CylinderGeometry(0.08, 0.31, 1.0, 14, 5, true);
-  plumeOuterGeo.rotateX(Math.PI / 2);
-  plumeOuterGeo.translate(0, 0, 0.5);
-
-  const plumeGroups: THREE.Group[] = [];
-  const clampCount = nacelleVariant === 2 ? 4 : 3;
-
-  for (const eng of mainEngineAnchors) {
-    const r = eng.radius;
-    stamp(buckets.engineMetal, mainNacelleGeo, eng.x, eng.y, eng.z - 0.48 * r, 0, 0, 0, r, r, r);
-    stamp(buckets.ceramic, mainNozzleRingGeo, eng.x, eng.y, eng.z + 1.02 * r, 0, 0, 0, r, r, r);
-    stamp(buckets.heatShield, mainNozzleInnerGeo, eng.x, eng.y, eng.z + 0.92 * r, 0, 0, 0, r, r, r);
-    stamp(buckets.thermalRing, mainThermalRingGeo, eng.x, eng.y, eng.z + 1.05 * r, 0, 0, 0, r, r, r);
-    stamp(buckets.auxGlow, mainCoreDiscGeo, eng.x, eng.y, eng.z + 0.88 * r, 0, 0, 0, r, r, 1);
-
-    // Armored clamp brackets (and squared shroud paddles for variant 1)
-    for (let k = 0; k < clampCount; k++) {
-      const a = (k / clampCount) * Math.PI * 2 + Math.PI * 0.5;
-      stamp(
-        buckets.accent,
-        bevelPlateGeo,
-        eng.x + Math.cos(a) * 0.46 * r,
-        eng.y + Math.sin(a) * 0.46 * r,
-        eng.z + 0.48 * r,
-        0, 0, a,
-        0.10 * r, 0.16 * r, 0.62 * r,
-      );
-    }
-    if (nacelleVariant === 1) {
-      for (const s of [-1, 1]) {
-        stamp(buckets.midArmor, bevelPlateGeo, eng.x, eng.y + s * 0.48 * r, eng.z + 0.88 * r, s * -0.14, 0, 0, 0.58 * r, 0.08 * r, 0.52 * r);
+  const placedBoxes: PlacedBox[] = [];
+  const boxOverlaps = (
+    cx: number, cy: number, cz: number,
+    hx: number, hy: number, hz: number,
+    pad = 0.04,
+    ignoreTags?: ReadonlySet<string>,
+  ): boolean => {
+    const aMinX = cx - hx - pad;
+    const aMaxX = cx + hx + pad;
+    const aMinY = cy - hy - pad;
+    const aMaxY = cy + hy + pad;
+    const aMinZ = cz - hz - pad;
+    const aMaxZ = cz + hz + pad;
+    for (let i = 0; i < placedBoxes.length; i++) {
+      const b = placedBoxes[i];
+      if (ignoreTags && ignoreTags.has(b.tag)) continue;
+      if (
+        aMinX < b.maxX && aMaxX > b.minX &&
+        aMinY < b.maxY && aMaxY > b.minY &&
+        aMinZ < b.maxZ && aMaxZ > b.minZ
+      ) {
+        return true;
       }
     }
+    return false;
+  };
+  const reserveBox = (
+    cx: number, cy: number, cz: number,
+    hx: number, hy: number, hz: number,
+    tag: string,
+  ): void => {
+    placedBoxes.push({
+      minX: cx - hx, maxX: cx + hx,
+      minY: cy - hy, maxY: cy + hy,
+      minZ: cz - hz, maxZ: cz + hz,
+      tag,
+    });
+  };
+  const isSymClear = (
+    cx: number, cy: number, cz: number,
+    hx: number, hy: number, hz: number,
+    pad = 0.05,
+    ignoreTags?: ReadonlySet<string>,
+  ): boolean => {
+    if (boxOverlaps(cx, cy, cz, hx, hy, hz, pad, ignoreTags)) return false;
+    if (Math.abs(cx) > 0.02 && boxOverlaps(-cx, cy, cz, hx, hy, hz, pad, ignoreTags)) return false;
+    return true;
+  };
+  const placeSymIfClear = (
+    cx: number, cy: number, cz: number,
+    hx: number, hy: number, hz: number,
+    tag: string,
+    pad = 0.05,
+    ignoreTags?: ReadonlySet<string>,
+  ): boolean => {
+    if (!isSymClear(cx, cy, cz, hx, hy, hz, pad, ignoreTags)) return false;
+    reserveBox(cx, cy, cz, hx, hy, hz, tag);
+    if (Math.abs(cx) > 0.02) reserveBox(-cx, cy, cz, hx, hy, hz, tag);
+    return true;
+  };
 
-    const pg = new THREE.Group();
-    pg.position.set(eng.x, eng.y, eng.z + 1.02 * r);
-    const outer = new THREE.Mesh(plumeOuterGeo, plumeOuterMat);
-    outer.scale.set(r * 1.12, r * 1.12, 3.6 * r);
-    const core = new THREE.Mesh(plumeCoreGeo, plumeCoreMat);
-    core.scale.set(r * 0.85, r * 0.85, 2.5 * r);
-    pg.add(outer, core);
-    bodyRoot.add(pg);
-    plumeGroups.push(pg);
-  }
-
-  // Secondary rear sub-thrusters (scales cleanly up to 14 pairs at Ultra!)
-  const rearSubMax = Math.floor(thrLvl * (isMobile ? 0.65 : 1.1));
-  let placedRearSubs = 0;
-  for (let i = 0; i < rearFaces.length && placedRearSubs < rearSubMax; i++) {
-    const f = rearFaces[i];
-    if (f.ix > 10) continue;
-    const mirrorIx = SHIP_GRID - 1 - f.ix;
-    if (!isOcc(mirrorIx, f.iy, f.iz) || isOcc(mirrorIx, f.iy, f.iz + 1)) continue;
-    const cx = cellCenterX(f.ix);
-    const cy = cellCenterY(f.iy);
-    const cz = cellCenterZ(f.iz) + DZ * 0.25;
-    if (mainEngineAnchors.some((a) => Math.hypot(a.x - cx, a.y - cy) < 0.66)) continue;
-    const thresh = 0.72 - (thrLvl / DETAIL_MAX) * 0.44;
-    if (detHash(f.ix, f.iy, f.iz, uSeed + 13) < thresh) continue;
-
-    addSubThruster(cx, cy, cz, 0.125, 0.34, 0, 0, 0);
-    addSubThruster(-cx, cy, cz, 0.125, 0.34, 0, 0, 0);
-    placedRearSubs += 2;
-  }
-
-  // Lateral RCS maneuvering pods (dense multi-axis RCS banks at Ultra!)
-  const latMax = Math.floor(thrLvl * (isMobile ? 0.55 : 0.95));
-  let placedLat = 0;
-  for (let i = 0; i < sideFaces.length && placedLat < latMax; i++) {
-    const f = sideFaces[i];
-    if (f.side !== 1) continue;
-    const thresh = 0.86 - (thrLvl / DETAIL_MAX) * 0.42;
-    if (detHash(f.ix, f.iy, f.iz, uSeed + 29) < thresh) continue;
-    const x = cellCenterX(f.ix) + DX * 0.36;
-    const y = cellCenterY(f.iy);
-    const z = cellCenterZ(f.iz);
-    addSubThruster(x, y, z, 0.085, 0.22, 0, Math.PI * 0.5, 0);
-    addSubThruster(-x, y, z, 0.085, 0.22, 0, -Math.PI * 0.5, 0);
-    placedLat += 2;
-  }
-
-  // Forward retro-braking thrusters
-  const frontMax = thrLvl >= 3 ? Math.floor(thrLvl * 0.65) : 0;
-  let placedFront = 0;
-  for (let i = 0; i < frontFaces.length && placedFront < frontMax; i++) {
-    const f = frontFaces[i];
-    if (f.ix > 10) continue;
-    const thresh = 0.82 - (thrLvl / DETAIL_MAX) * 0.42;
-    if (detHash(f.ix, f.iy, f.iz, uSeed + 41) < thresh) continue;
-    const mirrorIx = SHIP_GRID - 1 - f.ix;
-    if (!isOcc(mirrorIx, f.iy, f.iz) || isOcc(mirrorIx, f.iy, f.iz - 1)) continue;
-    const x = cellCenterX(f.ix);
-    const y = cellCenterY(f.iy);
-    const z = cellCenterZ(f.iz) - DZ * 0.32;
-    addSubThruster(x, y, z, 0.095, 0.24, 0, Math.PI, 0);
-    addSubThruster(-x, y, z, 0.095, 0.24, 0, Math.PI, 0);
-    placedFront += 2;
-  }
-
-  // =========================================================================
-  // 7. BLINDAGE, TRANCHÉES DE TUYAUX & RÉSERVOIRS CRYO (armorGreebles 0..15)
-  // =========================================================================
-  const spineZ = cockpitPos.z + seedRange(401, 2.05, 2.65);
-  const spineIz = Math.max(6, Math.min(SHIP_GRID - 4, Math.round(spineZ / DZ + (SHIP_GRID - 1) * 0.5)));
-  const spineTopIy = topOccupiedIy(11, spineIz);
-  const spineY = spineTopIy >= 0 ? cellCenterY(spineTopIy) + DY * 0.36 : cockpitPos.y + 0.1;
-
-  if (armLvl >= 1) {
-    // Stepped dorsal reactor hump + dark rear cap + accent livery rails
-    stamp(buckets.midArmor, bevelPlateGeo, 0, spineY + 0.08, spineZ, 0, 0, 0, 0.94, 0.18, 1.55);
-    stamp(buckets.ceramic, bevelPlateGeo, 0, spineY + 0.20, spineZ + 0.12, 0, 0, 0, 0.66, 0.10, 0.98);
-    for (const s of [-1, 1]) {
-      stamp(buckets.accent, bevelPlateGeo, s * 0.56, spineY + 0.06, spineZ - 0.15, 0, 0, 0, 0.11, 0.06, 1.48);
-    }
-  }
-
-  // Raised beveled dorsal wing armor deck plates (scales from 2 pairs to 10 pairs at Ultra!)
-  if (armLvl >= 2) {
-    let platePairs = 0;
-    const maxPlatePairs = Math.min(isMobile ? 7 : 10, 1 + Math.floor(armLvl * 0.65));
-    const stepZ = armLvl >= 11 ? 2 : 3;
-    const stepX = armLvl >= 11 ? 2 : 3;
-    for (let iz = 6; iz <= 19 && platePairs < maxPlatePairs; iz += stepZ) {
-      for (let ix = 13; ix <= 21 && platePairs < maxPlatePairs; ix += stepX) {
-        const ty = topOccupiedIy(ix, iz);
-        if (ty < 0 || topOccupiedIy(ix - 1, iz) !== ty) continue;
-        if (detHash(ix, ty, iz, uSeed + 411) < 0.32) continue;
-        const px = cellCenterX(ix);
-        const py = cellCenterY(ty) + DY * 0.44;
-        const pz = cellCenterZ(iz);
-        const pw = seedRange(420 + platePairs, 0.72, 1.08);
-        const pd = seedRange(440 + platePairs, 0.68, 1.04);
-        for (const s of [-1, 1]) {
-          stamp(buckets.midArmor, bevelPlateGeo, s * px, py, pz, 0, 0, 0, pw, 0.09, pd);
-          if (platePairs % 2 === 0) {
-            stamp(buckets.accent, bevelPlateGeo, s * px, py + 0.055, pz - pd * 0.25, 0, 0, 0, pw * 0.84, 0.045, 0.14);
-          } else {
-            stamp(buckets.ceramic, bevelPlateGeo, s * px, py + 0.05, pz + pd * 0.15, 0, 0, 0, pw * 0.62, 0.05, pd * 0.45);
-          }
-        }
-        platePairs += 1;
-      }
-    }
-  }
-
-  if (armLvl >= 5) {
-    // Exposed dorsal brushed-titanium coolant pipes + clamps flanking spine
-    const pipeX = seedRange(451, 0.52, 0.68);
-    for (const s of [-1, 1]) {
-      stamp(buckets.engineMetal, conduitPipeGeo, s * pipeX, spineY + 0.10, spineZ + 0.45, 0, 0, 0, 1.15, 1.15, 2.35);
-      for (const czOff of [-0.65, 0.25, 1.15]) {
-        stamp(buckets.heatShield, pipeClampGeo, s * pipeX, spineY + 0.10, spineZ + 0.45 + czOff);
-      }
-    }
-    // Ventral precision docking collar + armored keel skids
-    const midBotIy = bottomOccupiedIy(11, 12);
-    if (midBotIy >= 0) {
-      const bellyY = cellCenterY(midBotIy) - DY * 0.42;
-      stamp(buckets.engineMetal, dockRingGeo, 0, bellyY, 0.4);
-      stamp(buckets.heatShield, dockSealGeo, 0, bellyY - 0.05, 0.4);
-      for (const s of [-1, 1]) {
-        stamp(buckets.midArmor, bevelPlateGeo, s * 0.62, bellyY + 0.04, 1.1, 0, 0, 0, 0.16, 0.12, 2.45);
-      }
-    }
-  }
-
-  // ULTRA (>= 8): Éole-X Exposed Rear Trailing-Edge Conduit Trenches + Stern Cryogenic Tanks!
-  if (armLvl >= 8) {
-    const trenchSpan = Math.min(2.2, Math.max(1.1, wingtipPos.x * 0.56));
-    const trenchX = Math.max(1.25, wingtipPos.x * 0.46);
-    const trenchZ = Math.min(maxRearZ - 0.25, wingtipPos.z + 0.85);
-    const trenchY = wingtipPos.y + 0.04;
-    const trenchYaw = seedRange(461, 0.14, 0.28);
-
-    for (const s of [-1, 1]) {
-      // Recessed dark cap spar backing
-      stamp(buckets.ceramic, bevelPlateGeo, s * trenchX, trenchY, trenchZ, 0, s * -trenchYaw, 0, trenchSpan, 0.34, 0.15);
-      // Twin horizontal exposed brushed-titanium coolant/power pipes spanning wing trench!
-      for (const pyOff of [-0.095, 0.095]) {
-        stamp(
-          buckets.engineMetal,
-          conduitPipeGeo,
-          s * trenchX,
-          trenchY + pyOff,
-          trenchZ + 0.12,
-          0,
-          Math.PI * 0.5 - s * trenchYaw,
-          0,
-          1.15, 1.15, trenchSpan * 0.94,
-        );
-      }
-      // 4 crisp vertical bulkhead gusset ribs dividing the trench
-      for (const rxFrac of [-0.36, -0.12, 0.12, 0.36]) {
-        const rx = s * (trenchX + rxFrac * trenchSpan);
-        stamp(
-          Math.abs(rxFrac) > 0.25 ? buckets.midArmor : buckets.heatShield,
-          bevelPlateGeo,
-          rx,
-          trenchY,
-          trenchZ + 0.08,
-          0, s * -trenchYaw, 0,
-          0.085, 0.42, 0.24,
-        );
-      }
-      // Power junction box + accent clamp + cyan telemetry pip
-      stamp(buckets.midArmor, bevelPlateGeo, s * (trenchX - 0.22), trenchY + 0.02, trenchZ + 0.14, 0, s * -trenchYaw, 0, 0.34, 0.22, 0.20);
-      stamp(buckets.accent, pipeClampGeo, s * (trenchX + 0.32), trenchY + 0.095, trenchZ + 0.13);
-      if (lightLvl >= 6) {
-        stamp(buckets.bayStrip, ledPipGeo, s * (trenchX - 0.22), trenchY + 0.06, trenchZ + 0.26);
-      }
-    }
-
-    // Twin vertical cryogenic fuel tanks tucked neatly at stern cheeks (straight from Éole-X!)
-    const tankZ = Math.max(spineZ + 1.2, maxRearZ - 0.45);
-    const tankOrient = seedInt(470, 2); // 0 = vertical stern tanks, 1 = angled shoulder cryo pods
-    for (const s of [-1, 1]) {
-      const tx = s * 0.90;
-      const ty = sternCenterY + 0.22;
-      const rx = tankOrient === 1 ? 0.35 : 0;
-      stamp(buckets.engineMetal, tankCylGeo, tx, ty, tankZ, rx, 0, 0, 1.08, 1.08, 1.08);
-      stamp(buckets.ceramic, tankCapGeo, tx, ty + 0.24, tankZ, 0, 0, 0, 1.08, 1.08, 1.08);
-      stamp(buckets.ceramic, tankCapGeo, tx, ty - 0.24, tankZ, 0, 0, 0, 1.08, 1.08, 1.08);
-      stamp(buckets.accent, tankBandGeo, tx, ty + 0.11, tankZ, rx, 0, 0, 1.08, 1.08, 1.08);
-      stamp(buckets.heatShield, tankBandGeo, tx, ty - 0.11, tankZ, rx, 0, 0, 1.08, 1.08, 1.08);
-      stamp(buckets.ceramic, bevelPlateGeo, s * 0.72, ty, tankZ - 0.24, 0, 0, 0, 0.26, 0.58, 0.72);
-    }
-  }
-
-  // ULTRA (>= 11): Leading-edge thermal spars, diagonal truss struts, structural cuffs & extra flank cryo tanks!
-  if (armLvl >= 11) {
-    for (const s of [-1, 1]) {
-      // Heavy leading-edge thermal armor spar
-      stamp(buckets.ceramic, bevelPlateGeo, s * (wingtipPos.x * 0.54), wingtipPos.y + 0.16, wingtipPos.z - 1.15, 0, s * -0.34, s * -0.14, Math.min(2.1, wingtipPos.x * 0.62), 0.20, 0.24);
-      // Structural gunmetal root cuffs joining fuselage <-> wing
-      stamp(buckets.ceramic, bevelPlateGeo, s * 0.92, spineY - 0.28, spineZ + 0.15, 0, 0, 0, 0.28, 0.52, 1.65);
-      // Diagonal undercarriage structural truss strut
-      stamp(buckets.engineMetal, conduitPipeGeo, s * (wingtipPos.x * 0.44), wingtipPos.y - 0.34, wingtipPos.z + 0.2, 0, s * -0.22, s * -1.26, 1.5, 1.5, 1.45);
-      // Secondary horizontal flank cryogenic tank pod
-      const fx = s * Math.min(wingtipPos.x * 0.62, 2.35);
-      const fy = wingtipPos.y + 0.28;
-      const fz = wingtipPos.z - 0.15;
-      stamp(buckets.engineMetal, tankCylGeo, fx, fy, fz, Math.PI * 0.5, 0, 0, 0.95, 1.45, 0.95);
-      stamp(buckets.accent, tankBandGeo, fx, fy, fz - 0.18, 0, 0, 0, 0.98, 0.98, 0.98);
-      stamp(buckets.heatShield, tankBandGeo, fx, fy, fz + 0.18, 0, 0, 0, 0.98, 0.98, 0.98);
-    }
-  }
-
-  // ULTRA (>= 14): Armored stern bulkhead frame, bolted service flanges & overhead conduit bridge!
-  if (armLvl >= 14) {
-    stamp(buckets.ceramic, bevelPlateGeo, 0, sternCenterY + 0.12, maxRearZ + 0.04, 0, 0, 0, 1.42, 0.64, 0.34);
-    for (const s of [-1, 1]) {
-      stamp(buckets.engineMetal, boltFlangeGeo, s * 0.56, spineY + 0.16, spineZ + 1.05, Math.PI * 0.5, 0, 0, 0.72, 0.72, 0.72);
-      stamp(buckets.midArmor, bevelPlateGeo, s * 1.15, spineY + 0.05, spineZ + 0.85, 0, 0, 0, 0.38, 0.26, 0.44);
-      // Ventral umbilical hose connecting stern keel to engine bay
-      stamp(buckets.engineMetal, conduitPipeGeo, s * 0.62, sternCenterY - 0.18, maxRearZ - 0.35, 0.35, 0, s * -0.45, 1.05, 1.05, 0.78);
-    }
-  }
-
-  // =========================================================================
-  // 8. BRANCHES D'AILES, DÉRIVES V, FOURCHES X & CANARDS (finStyle 0..15)
-  // =========================================================================
-  const finSweepBias = seedRange(501, 0.82, 1.24);
-  const vWingCant = seedRange(502, 0.48, 0.74);
-
-  if (finLvl >= 1) {
-    // Swept wingtip vertical winglets + dark root cuffs + accent sensor caps
-    const wingletR = trackProto(createSweptFinGeo(1.02 * finSweepBias, 1.32, 0.62, 0.42, 0.11, 1));
-    const wingletL = trackProto(createSweptFinGeo(1.02 * finSweepBias, 1.32, 0.62, 0.42, 0.11, -1));
-    stamp(buckets.primary, wingletR, wingtipPos.x - 0.12, wingtipPos.y, wingtipPos.z, 0, 0, 0.96);
-    stamp(buckets.primary, wingletL, -wingtipPos.x + 0.12, wingtipPos.y, wingtipPos.z, 0, 0, -0.96);
-    for (const s of [-1, 1]) {
-      stamp(buckets.ceramic, bevelPlateGeo, s * (wingtipPos.x - 0.04), wingtipPos.y, wingtipPos.z + 0.12, 0, 0, 0, 0.24, 0.24, 1.32);
-      stamp(buckets.accent, bevelPlateGeo, s * (wingtipPos.x + 0.42), wingtipPos.y + 0.52, wingtipPos.z + 0.34, 0, 0, s * 0.96, 0.16, 0.16, 0.85);
-    }
-  }
-
-  if (finLvl >= 4) {
-    // Éole-X Twin Bold Dorsal Angled V-Wings / Radiator Sails!
-    const vSpan = 1.48 * seedRange(505, 0.92, 1.18);
-    const vWingR = trackProto(createSweptFinGeo(vSpan, 1.45, 0.86, 0.52 * finSweepBias, 0.11, 1));
-    const vWingL = trackProto(createSweptFinGeo(vSpan, 1.45, 0.86, 0.52 * finSweepBias, 0.11, -1));
-    const vZ = Math.min(maxRearZ - 0.62, spineZ + 0.72);
-    const vX = Math.min(maxRightX * 0.48, 0.82);
-    stamp(buckets.primary, vWingR, vX, spineY + 0.08, vZ, 0, 0, vWingCant);
-    stamp(buckets.primary, vWingL, -vX, spineY + 0.08, vZ, 0, 0, -vWingCant);
-
-    for (const s of [-1, 1]) {
-      const cosC = Math.cos(vWingCant);
-      const sinC = Math.sin(vWingCant);
-      stamp(buckets.ceramic, bevelPlateGeo, s * vX, spineY + 0.08, vZ + 0.12, 0, 0, s * vWingCant, 0.26, 0.22, 1.24);
-      stamp(buckets.midArmor, bevelPlateGeo, s * (vX + cosC * vSpan * 0.48), spineY + 0.08 + sinC * vSpan * 0.48, vZ + 0.32, 0, s * -0.22, s * vWingCant, 0.72, 0.18, 0.48);
-      stamp(buckets.ceramic, bevelPlateGeo, s * (vX + cosC * vSpan), spineY + 0.08 + sinC * vSpan, vZ + 0.54, 0, 0, s * vWingCant, 0.18, 0.18, 0.98);
-      stamp(buckets.accent, bevelPlateGeo, s * (vX + cosC * vSpan), spineY + 0.18 + sinC * vSpan, vZ + 0.54, 0, 0, s * vWingCant, 0.14, 0.06, 0.70);
-      if (lightLvl >= 8) {
-        stamp(s === -1 ? buckets.navPort : buckets.navStbd, ledPipGeo, s * (vX + cosC * vSpan), spineY + 0.08 + sinC * vSpan, vZ + 1.06);
-      }
-    }
-  }
-
-  if (finLvl >= 7) {
-    // Forward swept prow canards + shoulder ear finlets
-    const canardR = trackProto(createSweptFinGeo(1.08 * finSweepBias, 0.86, 0.38, 0.36, 0.08, 1));
-    const canardL = trackProto(createSweptFinGeo(1.08 * finSweepBias, 0.86, 0.38, 0.36, 0.08, -1));
-    const canardZ = nosePos.z + 2.15;
-    const canardIz = Math.max(2, Math.min(SHIP_GRID - 2, Math.round(canardZ / DZ + (SHIP_GRID - 1) * 0.5)));
-    let canardX = 0.68;
-    for (let ix = SHIP_GRID - 1; ix >= 12; ix--) {
-      if (topOccupiedIy(ix, canardIz) >= 0) {
-        canardX = Math.max(0.55, cellCenterX(ix) - 0.1);
-        break;
-      }
-    }
-    stamp(buckets.midArmor, canardR, canardX, nosePos.y + 0.04, canardZ, 0, 0, -0.14);
-    stamp(buckets.midArmor, canardL, -canardX, nosePos.y + 0.04, canardZ, 0, 0, 0.14);
-    for (const s of [-1, 1]) {
-      stamp(buckets.midArmor, bevelPlateGeo, s * 0.92, cockpitPos.y + 0.12, cockpitPos.z + 0.72, 0.18, s * -0.25, s * -0.56, 0.07, 0.28, 0.54);
-    }
-  }
-
-  // ULTRA (>= 10): Outer Main-Wing Extension Branches with Tip Sensor Pods (Éole-X multi-branch span!)
-  if (finLvl >= 10) {
-    const extSpan = seedRange(510, 1.35, 1.95);
-    const extDihedral = seedRange(511, -0.16, 0.18);
-    const extWingR = trackProto(createSweptFinGeo(extSpan, 1.55, 0.72, 0.68 * finSweepBias, 0.15, 1));
-    const extWingL = trackProto(createSweptFinGeo(extSpan, 1.55, 0.72, 0.68 * finSweepBias, 0.15, -1));
-    stamp(buckets.primary, extWingR, wingtipPos.x - 0.22, wingtipPos.y - 0.04, wingtipPos.z - 0.12, 0, 0, extDihedral);
-    stamp(buckets.primary, extWingL, -wingtipPos.x + 0.22, wingtipPos.y - 0.04, wingtipPos.z - 0.12, 0, 0, -extDihedral);
-
-    const tipX = wingtipPos.x - 0.22 + Math.cos(extDihedral) * extSpan;
-    const tipY = wingtipPos.y - 0.04 + Math.sin(extDihedral) * extSpan;
-    const tipZ = wingtipPos.z + 0.56 * finSweepBias;
-    for (const s of [-1, 1]) {
-      // Tip sensor pod + accent livery collar + leading edge spar
-      stamp(buckets.ceramic, bevelPlateGeo, s * tipX, tipY, tipZ, 0, 0, 0, 0.24, 0.24, 1.38);
-      stamp(buckets.accent, bevelPlateGeo, s * tipX, tipY + 0.14, tipZ, 0, 0, 0, 0.20, 0.07, 0.95);
-      stamp(buckets.midArmor, bevelPlateGeo, s * (wingtipPos.x + extSpan * 0.45), tipY + 0.08, tipZ - 0.15, 0, s * -0.25, s * extDihedral, extSpan * 0.52, 0.19, 0.55);
-      if (lightLvl >= 6) {
-        stamp(s === -1 ? buckets.navPort : buckets.navStbd, bulbGeo, s * (tipX + 0.14), tipY, tipZ - 0.58);
-      }
-    }
-  }
-
-  // ULTRA (>= 13): Éole-X Lower Ventral X-Fork Stabilizer Blades + Mid-Wing Vertical Fences!
-  if (finLvl >= 13) {
-    const forkR = trackProto(createSweptFinGeo(1.28, 1.25, 0.58, 0.55, 0.10, 1));
-    const forkL = trackProto(createSweptFinGeo(1.28, 1.25, 0.58, 0.55, 0.10, -1));
-    const forkAngle = -seedRange(515, 0.56, 0.82);
-    const keelY = sternCenterY - 0.34;
-    stamp(buckets.ceramic, forkR, 0.64, keelY, maxRearZ - 1.15, 0, 0, forkAngle);
-    stamp(buckets.ceramic, forkL, -0.64, keelY, maxRearZ - 1.15, 0, 0, -forkAngle);
-
-    // Mid-wing vertical boundary-layer aerodynamic fences
-    const fenceX = Math.max(1.4, wingtipPos.x * 0.62);
-    const fenceR = trackProto(createSweptFinGeo(0.68, 1.35, 0.62, 0.34, 0.08, 1));
-    const fenceL = trackProto(createSweptFinGeo(0.68, 1.35, 0.62, 0.34, 0.08, -1));
-    stamp(buckets.midArmor, fenceR, fenceX, wingtipPos.y + 0.12, wingtipPos.z + 0.08, 0, 0, 1.45);
-    stamp(buckets.midArmor, fenceL, -fenceX, wingtipPos.y + 0.12, wingtipPos.z + 0.08, 0, 0, -1.45);
-  }
-
-  // =========================================================================
-  // 9. TOURELLES, RADAR & ANTENNES (antennaStyle 0..15)
-  // =========================================================================
-  const asymWhipSide = seedFloat(601) > 0.5 ? -1 : 1;
-
-  if (antLvl >= 1) {
-    // Forward machined pitot nose probe seated inside prow
-    stamp(buckets.engineMetal, pitotGeo, 0, nosePos.y, nosePos.z - 0.45);
-    stamp(buckets.ceramic, bevelPlateGeo, 0, nosePos.y, nosePos.z + 0.25, 0, 0, 0, 0.18, 0.16, 0.32);
-  }
-
-  if (antLvl >= 4) {
-    // Éole-X dorsal circular radar turret drum sitting cleanly atop fuselage spine
-    const dishZ = cockpitPos.z + 1.42;
-    const dishIz = Math.max(4, Math.min(SHIP_GRID - 4, Math.round(dishZ / DZ + (SHIP_GRID - 1) * 0.5)));
-    const dishIy = topOccupiedIy(11, dishIz);
-    const dishY = (dishIy >= 0 ? cellCenterY(dishIy) + DY * 0.46 : spineY + 0.16) + 0.06;
-    stamp(buckets.ceramic, dishBaseGeo, 0, dishY, dishZ);
-    stamp(buckets.engineMetal, dishHubGeo, 0, dishY + 0.11, dishZ);
-    stamp(buckets.engineMetal, dishRimGeo, 0, dishY + 0.06, dishZ);
-
-    // Swept dorsal comms mast with T-bar crossbar
-    const mx = -asymWhipSide * 0.36;
-    const my = spineY + 0.26;
-    const mz = spineZ + 0.18;
-    stamp(buckets.ceramic, bevelPlateGeo, mx, my, mz, 0, 0, 0, 0.16, 0.10, 0.26);
-    stamp(buckets.engineMetal, mastWhipGeo, mx, my + 0.32, mz + 0.1, 0.28, 0, 0, 1.0, 0.65, 1.0);
-    stamp(buckets.accent, bevelPlateGeo, mx, my + 0.58, mz + 0.20, 0, 0, 0, 0.36, 0.04, 0.06);
-  }
-
-  if (antLvl >= 7) {
-    // Asymmetric long swept aft whip antenna with glowing cyan sensor bead + blade antennas
-    stamp(buckets.engineMetal, mastWhipGeo, asymWhipSide * 0.62, spineY + 0.56, spineZ + 0.55, 0.32, 0, -asymWhipSide * 0.14, 0.9, 1.24, 0.9);
-    stamp(buckets.bayStrip, bulbGeo, asymWhipSide * 0.71, spineY + 1.15, spineZ + 0.76, 0, 0, 0, 0.55, 0.55, 0.55);
-    for (const s of [-1, 1]) {
-      stamp(buckets.engineMetal, bladeAntGeo, s * 0.48, spineY + 0.24, cockpitPos.z + 1.42, 0.2, 0, 0);
-    }
-  }
-
-  // ULTRA (>= 9): Twin Dorsal Wing-Shoulder Sensor/Point-Defense Turrets (seed-selected variant!)
-  if (antLvl >= 9) {
-    const tIz = Math.max(7, Math.min(18, Math.round(seedRange(610, 9, 15))));
-    const tIx = Math.max(14, Math.min(19, Math.round(seedRange(611, 14, 17))));
-    const tIy = topOccupiedIy(tIx, tIz);
-    const tx = tIy >= 0 ? cellCenterX(tIx) : Math.min(wingtipPos.x * 0.55, 1.85);
-    const ty = tIy >= 0 ? cellCenterY(tIy) + DY * 0.46 : spineY - 0.12;
-    const tz = tIy >= 0 ? cellCenterZ(tIz) : spineZ;
-    addSensorTurret(tx, ty, tz, 0.92, false);
-    addSensorTurret(-tx, ty, tz, 0.92, false);
-  }
-
-  // ULTRA (>= 12): Ventral Belly Defense/Scanner Turret + Twin Forward Sensor Whiskers + Ventral Whip!
-  if (antLvl >= 12) {
-    const bellyIz = 11;
-    const botIy = bottomOccupiedIy(11, bellyIz);
-    if (botIy >= 0) {
-      addSensorTurret(0, cellCenterY(botIy) - DY * 0.46, cellCenterZ(bellyIz), 1.0, true);
-    }
-    // Ventral trailing comms whip
-    stamp(buckets.engineMetal, mastWhipGeo, 0, sternCenterY - 0.55, maxRearZ - 0.65, -0.58, 0, 0, 0.85, 0.68, 0.85);
-    // Forward flanking prow whisker probes
-    for (const s of [-1, 1]) {
-      stamp(buckets.engineMetal, pitotGeo, s * 0.46, nosePos.y - 0.04, nosePos.z + 0.45, 0, 0, 0, 0.65, 0.65, 0.68);
-    }
-  }
-
-  // ULTRA (>= 14): Aft Dorsal Heavy Sensor Turret on rear spine!
-  if (antLvl >= 14) {
-    addSensorTurret(0, spineY + 0.24, spineZ + 0.95, 1.06, false);
-  }
-
-  // =========================================================================
-  // 10. VENTS, OUÏES & RADIATEURS (ventStyle 0..15)
-  // =========================================================================
-  if (ventLvl >= 1) {
-    for (const s of [-1, 1]) {
-      addLouverVent(s * 0.54, spineY + 0.11, spineZ - 0.65, 0.36, 0.15, 0.14, 3, -0.35, 0, 0);
-    }
-  }
-  if (ventLvl >= 4) {
-    // Stern horizontal radiator grill with central dark spine
-    addLouverVent(0, sternCenterY + 0.12, maxRearZ + 0.18, 1.08, 0.38, 0.14, 5, 0, 0, 0);
-    stamp(buckets.ceramic, bevelPlateGeo, 0, sternCenterY + 0.12, maxRearZ + 0.25, 0, 0, 0, 0.08, 0.40, 0.14);
-  }
-  if (ventLvl >= 6) {
-    // Lateral flank gill vents
-    const sideVentMax = Math.min(8, Math.floor(ventLvl * 0.55));
-    let sideVents = 0;
-    for (let i = 0; i < sideFaces.length && sideVents < sideVentMax; i++) {
-      const f = sideFaces[i];
-      if (f.side !== 1 || f.iz < 7 || f.iz > 19) continue;
-      if (detHash(f.ix, f.iy, f.iz, uSeed + 61) < 0.84 - (ventLvl / DETAIL_MAX) * 0.3) continue;
-      const x = cellCenterX(f.ix) + DX * 0.38;
-      const y = cellCenterY(f.iy);
-      const z = cellCenterZ(f.iz);
-      addLouverVent(x, y, z, 0.50, 0.26, 0.10, 3, 0, Math.PI * 0.5, 0);
-      addLouverVent(-x, y, z, 0.50, 0.26, 0.10, 3, 0, -Math.PI * 0.5, 0);
-      sideVents += 2;
-    }
-  }
-  // ULTRA (>= 9): Dorsal Wing Radiator Louver Banks + Heavy Titanium Heat-Sink Cooling Fins!
-  if (ventLvl >= 9) {
-    const topVentMax = Math.min(8, Math.floor((ventLvl - 6) * 0.9));
-    let topVents = 0;
-    for (let i = 0; i < dorsalFaces.length && topVents < topVentMax; i++) {
-      const f = dorsalFaces[i];
-      if (f.ix < 13 || f.iz < 9 || f.iz > 19) continue;
-      if (detHash(f.ix, f.iy, f.iz, uSeed + 73) < 0.85 - (ventLvl / DETAIL_MAX) * 0.22) continue;
-      const x = cellCenterX(f.ix);
-      const y = cellCenterY(f.iy) + DY * 0.44;
-      const z = cellCenterZ(f.iz);
-      addLouverVent(x, y, z, 0.44, 0.54, 0.12, 4, -Math.PI * 0.5, 0, 0);
-      addLouverVent(-x, y, z, 0.44, 0.54, 0.12, 4, -Math.PI * 0.5, 0, 0);
-      topVents += 2;
-    }
-  }
-  if (ventLvl >= 12) {
-    // Heavy stacked titanium heat-sink fin array flanking reactor spine!
-    for (const s of [-1, 1]) {
-      for (let k = 0; k < 5; k++) {
-        stamp(
-          buckets.engineMetal,
-          bevelPlateGeo,
-          s * (0.76 + k * 0.08),
-          spineY + 0.08,
-          spineZ + 0.55,
-          0, 0, s * -0.18,
-          0.035, 0.26, 1.12,
-        );
-      }
-    }
-  }
-
-  // =========================================================================
-  // 11. ÉCLAIRAGES, FEUX DE POUPE & BALISES (hullLights 0..15)
-  // =========================================================================
-  let strobeSpriteMat: THREE.SpriteMaterial | null = null;
-  if (lightLvl >= 1) {
-    stamp(buckets.navPort, bulbGeo, -wingtipPos.x - 0.08, wingtipPos.y + 0.05, wingtipPos.z - 0.12);
-    stamp(buckets.navStbd, bulbGeo, wingtipPos.x + 0.08, wingtipPos.y + 0.05, wingtipPos.z - 0.12);
-    stamp(buckets.navWhite, bevelPlateGeo, 0, spineY + 0.27, spineZ + 0.22, 0, 0, 0, 0.16, 0.065, 0.22);
-
-    strobeSpriteMat = trackMat(
-      new THREE.SpriteMaterial({
-        map: nozzleGlowTexture ?? plumeTexture,
-        color: new THREE.Color(1.4, 1.75, 2.2),
-        transparent: true,
-        opacity: 0.55,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        toneMapped: false,
-      }),
-    );
-    const strobeSprite = new THREE.Sprite(strobeSpriteMat);
-    strobeSprite.position.set(0, spineY + 0.34, spineZ + 0.22);
-    strobeSprite.scale.setScalar(0.56);
-    bodyRoot.add(strobeSprite);
-  }
-  if (lightLvl >= 5) {
-    // Twin recessed aft marker light bars with machined bezels
-    for (const s of [-1, 1]) {
-      stamp(buckets.engineMetal, bevelPlateGeo, s * 0.48, sternCenterY + 0.38, maxRearZ + 0.18, 0, 0, 0, 0.34, 0.095, 0.08);
-      stamp(buckets.tailBar, bevelPlateGeo, s * 0.48, sternCenterY + 0.38, maxRearZ + 0.23, 0, 0, 0, 0.25, 0.052, 0.06);
-    }
-    stamp(buckets.bayStrip, bevelPlateGeo, 0, sternCenterY + 0.38, maxRearZ + 0.21, 0, 0, 0, 0.32, 0.042, 0.06);
-  }
-  if (lightLvl >= 9) {
-    // Dorsal & stern telemetry pips + forward docking bay strip
-    for (const s of [-1, 1]) {
-      stamp(buckets.bayStrip, ledPipGeo, s * 0.34, spineY + 0.14, spineZ + 0.82);
-      stamp(buckets.tailBar, ledPipGeo, s * 0.52, sternCenterY - 0.18, maxRearZ + 0.22);
-    }
-    stamp(buckets.bayStrip, bevelPlateGeo, 0, sternCenterY - 0.28, maxRearZ + 0.16, 0, 0, 0, 0.84, 0.052, 0.06);
-  }
-  if (lightLvl >= 13) {
-    // Twin forward prow floodlight lenses + flank formation strips
-    for (const s of [-1, 1]) {
-      stamp(buckets.navWhite, bulbGeo, s * 0.58, nosePos.y + 0.06, nosePos.z + 1.15, 0, 0, 0, 0.85, 0.85, 0.85);
-      stamp(buckets.bayStrip, bevelPlateGeo, s * (wingtipPos.x * 0.52), wingtipPos.y + 0.24, wingtipPos.z - 0.65, 0, 0, 0, 0.42, 0.036, 0.08);
-    }
-  }
-
-  // =========================================================================
-  // 11B. STRUCTURAL ARMOR RIBS & SCALED PHYSICAL BLASTER CANNON PODS (2..8)
-  // =========================================================================
-  const metrics = computeShipMetrics(bp);
-  const blasterPairs = Math.max(1, Math.min(4, Math.floor(metrics.blasterCount / 2)));
-  const weaponHardpoints: THREE.Vector3[] = [];
-
-  // Compute occupied voxel bounds in unscaled bodyRoot meters so blasters & ribs seat flush
+  // Compute occupied voxel bounds in unscaled bodyRoot meters
   let minOccIx = SHIP_GRID, maxOccIx = -1;
   let minOccIy = SHIP_GRID, maxOccIy = -1;
   let minOccIz = SHIP_GRID, maxOccIz = -1;
@@ -1945,96 +1342,1215 @@ export function buildCustomSpacecraft(
   const rearHullZ = maxOccIz >= minOccIz ? cellCenterZ(maxOccIz) + DZ * 0.5 : 4.2;
   const hullLenZ = Math.max(2.0, rearHullZ - frontHullZ);
 
-  const gridHalf = SHIP_GRID >> 1;
+  // =========================================================================
+  // 5. 8-STYLE MULTI-LAYER COCKPIT MODULE (strictly forward-oriented -Z!)
+  // =========================================================================
+  const cStyle = Math.max(0, Math.min(7, bp.cockpitStyle ?? 2));
+  // [Intégré, Chasseur, Passerelle, Furtif, Double Pont, Observatoire, Blindé, Course]
+  const cWidth = [0.98, 0.88, 1.18, 0.92, 1.24, 1.32, 1.08, 0.80][cStyle] ?? 1.0;
+  const cHeight = [0.42, 0.46, 0.56, 0.32, 0.68, 0.64, 0.44, 0.36][cStyle] ?? 0.46;
+  const cLen = [1.55, 2.08, 1.48, 1.78, 1.92, 1.65, 1.52, 2.35][cStyle] ?? 1.7;
 
-  // Subtle armored corner/flank framing ribs for stronger silhouette read on blocky & sleek ships alike
+  // Locate true forward central fuselage section and seat cockpit flush on its upper deck
+  let firstCentralIz = -1;
+  let fallbackFrontIz = -1;
+  for (let iz = Math.max(0, minOccIz); iz <= Math.min(SHIP_GRID - 2, maxOccIz); iz++) {
+    const hasL = topOccupiedIy(midL, iz) >= 0;
+    const hasR = topOccupiedIy(midR, iz) >= 0;
+    if (hasL && hasR) {
+      firstCentralIz = iz;
+      break;
+    }
+    if (fallbackFrontIz < 0 && (hasL || hasR || topOccupiedIy(Math.max(0, midL - 1), iz) >= 0 || topOccupiedIy(Math.min(SHIP_GRID - 1, midR + 1), iz) >= 0)) {
+      fallbackFrontIz = iz;
+    }
+  }
+  const anchorIz = firstCentralIz >= 0 ? firstCentralIz : fallbackFrontIz >= 0 ? fallbackFrontIz : Math.max(1, minOccIz);
+  const desiredZ = Math.min(
+    rearHullZ - Math.max(cLen * 0.95, 1.8),
+    Math.max(frontHullZ + cLen * 0.58, cellCenterZ(anchorIz) + Math.max(cLen * 0.65, 1.15)),
+  );
+  const ckIz = Math.max(minOccIz, Math.min(maxOccIz, Math.round(desiredZ / DZ + (SHIP_GRID - 1) * 0.5)));
+
+  // Sample highest solid dorsal surface right underneath the cockpit footprint
+  let ckTopIy = -1;
+  for (let dzOff = -1; dzOff <= 1; dzOff++) {
+    const zSample = Math.max(0, Math.min(SHIP_GRID - 1, ckIz + dzOff));
+    for (const ixSample of [midL, midR, Math.max(0, midL - 1), Math.min(SHIP_GRID - 1, midR + 1)]) {
+      const ty = topOccupiedIy(ixSample, zSample);
+      if (ty >= 0 && (ckTopIy < 0 || ty < ckTopIy)) ckTopIy = ty;
+    }
+  }
+  let cockpitX = 0;
+  if (ckTopIy < 0) {
+    // Catamaran / split-hull fallback: seat on the forwardmost solid starboard deck
+    for (let iz = Math.max(0, minOccIz); iz <= maxOccIz && ckTopIy < 0; iz++) {
+      for (let ix = midR; ix < SHIP_GRID; ix++) {
+        const ty = topOccupiedIy(ix, iz);
+        if (ty >= 0) {
+          ckTopIy = ty;
+          cockpitX = cellCenterX(ix);
+          break;
+        }
+      }
+    }
+  }
+  const cockpitY = ckTopIy >= 0 ? cellCenterY(ckTopIy) + DY * 0.42 : maxHullY - 0.15;
+  const cockpitPos = new THREE.Vector3(cockpitX, cockpitY, desiredZ);
+
+  // Reserve cockpit body + clear forward pilot sightline corridor (-Z) so nothing blocks the glass!
+  reserveBox(
+    cockpitPos.x,
+    cockpitPos.y + cHeight * 0.28,
+    cockpitPos.z - cLen * 0.08,
+    cWidth * 0.80,
+    cHeight * (cStyle === 4 ? 1.15 : 0.78),
+    cLen * 0.78,
+    'cockpit',
+  );
+  // Extra forward sightline shield so no mast/radar/turret/louver parks directly in front of the windshield
+  reserveBox(
+    cockpitPos.x,
+    cockpitPos.y + cHeight * 0.26,
+    cockpitPos.z - cLen * 0.82,
+    cWidth * 0.56,
+    cHeight * 0.50,
+    0.55,
+    'cockpit-view',
+  );
+
+  // Command deck surround collar + interior dark tub + twin seats + forward cyan holo-HUD
+  stamp(buckets.midArmor, bevelPlateGeo, cockpitPos.x, cockpitPos.y - cHeight * 0.28, cockpitPos.z + cLen * 0.26, 0, 0, 0, cWidth * 1.38, cHeight * 0.62, cLen * 1.24);
+  stamp(buckets.heatShield, bevelPlateGeo, cockpitPos.x, cockpitPos.y - 0.04, cockpitPos.z + 0.04, 0, 0, 0, cWidth * 0.88, 0.20, cLen * 0.58);
+  for (const s of [-1, 1]) {
+    // Twin seats facing forward (-Z)
+    stamp(buckets.ceramic, bevelPlateGeo, cockpitPos.x + s * cWidth * 0.22, cockpitPos.y + 0.06, cockpitPos.z + 0.12, -0.18, 0, 0, 0.20, 0.22, 0.11);
+  }
+  // Forward holographic dashboard strip inside the tapered nose
+  stamp(buckets.bayStrip, bevelPlateGeo, cockpitPos.x, cockpitPos.y + 0.03, cockpitPos.z - cLen * 0.22, 0.34, 0, 0, cWidth * 0.52, 0.036, 0.18);
+
+  const canopyGeos: THREE.BufferGeometry[] = [];
+  const canopySides = cStyle === 3 || cStyle === 6 ? 4 : cStyle === 5 ? 14 : cStyle === 2 || cStyle === 4 ? 6 : 8;
+  // CylinderGeometry: radiusTop (narrow) is at +Y, radiusBottom (wide) is at -Y.
+  // Rotating X by -PI/2 maps +Y -> -Z (AVANT / NOSE) and -Y -> +Z (ARRIÈRE / TAIL)!
+  const mainCanopyGeo = new THREE.CylinderGeometry(cWidth * 0.36, cWidth * 0.66, cLen, canopySides);
+  mainCanopyGeo.rotateX(-Math.PI / 2);
+  if (canopySides === 6) mainCanopyGeo.rotateZ(Math.PI / 6);
+  if (canopySides === 4) mainCanopyGeo.rotateZ(Math.PI / 4);
+  mainCanopyGeo.scale(1.04, cHeight / (cWidth * 0.66), 1.0);
+  canopyGeos.push(mainCanopyGeo);
+  const canopyMesh = new THREE.Mesh(mainCanopyGeo, canopyMat);
+  canopyMesh.position.set(cockpitPos.x, cockpitPos.y + cHeight * 0.24, cockpitPos.z);
+  // Negative X rotation pitches the forward (-Z) canopy tip gently downward toward the prow
+  canopyMesh.rotation.x = cStyle === 2 || cStyle === 4 ? -0.18 : -0.14;
+  bodyRoot.add(canopyMesh);
+
+  // Extra style-specific cockpit superstructures (oriented forward!)
+  if (cStyle === 4) {
+    // Double Pont: elevated aft-stepped upper command bridge deck + forward-facing 2nd canopy tier
+    stamp(buckets.primary, bevelPlateGeo, cockpitPos.x, cockpitPos.y + cHeight * 0.52, cockpitPos.z + 0.56, 0, 0, 0, cWidth * 0.96, 0.24, 1.28);
+    const upperGlaze = new THREE.CylinderGeometry(cWidth * 0.26, cWidth * 0.42, 0.92, 6);
+    upperGlaze.rotateX(-Math.PI / 2);
+    upperGlaze.rotateZ(Math.PI / 6);
+    upperGlaze.scale(1.0, 0.42, 1.0);
+    canopyGeos.push(upperGlaze);
+    const upperMesh = new THREE.Mesh(upperGlaze, canopyMat);
+    upperMesh.position.set(cockpitPos.x, cockpitPos.y + cHeight * 0.72, cockpitPos.z + 0.34);
+    upperMesh.rotation.x = -0.18;
+    bodyRoot.add(upperMesh);
+  } else if (cStyle === 6) {
+    // Blindé: heavy armored blast cheek plates + top visor brow shield over the front glass
+    for (const s of [-1, 1]) {
+      stamp(buckets.ceramic, bevelPlateGeo, cockpitPos.x + s * cWidth * 0.54, cockpitPos.y + cHeight * 0.22, cockpitPos.z + 0.08, 0, s * -0.16, 0, 0.22, 0.30, cLen * 0.88);
+    }
+    stamp(buckets.midArmor, bevelPlateGeo, cockpitPos.x, cockpitPos.y + cHeight * 0.54, cockpitPos.z + 0.14, -0.12, 0, 0, cWidth * 1.08, 0.14, cLen * 0.72);
+  }
+
+  // Forward-tapered titanium mullions & rear armored brow bar
+  for (const s of [-1, 1]) {
+    stamp(buckets.engineMetal, bevelPlateGeo, cockpitPos.x + s * cWidth * 0.38, cockpitPos.y + cHeight * 0.34, cockpitPos.z - 0.04, -0.15, s * -0.15, 0, 0.056, 0.050, cLen * 0.84);
+    if (cStyle === 2 || cStyle === 4 || cStyle === 5) {
+      stamp(buckets.ceramic, bevelPlateGeo, cockpitPos.x + s * cWidth * 0.62, cockpitPos.y + 0.08, cockpitPos.z + cLen * 0.48, 0, 0, 0, 0.09, 0.10, 0.80);
+    }
+  }
+  stamp(buckets.engineMetal, bevelPlateGeo, cockpitPos.x, cockpitPos.y + cHeight * 0.56, cockpitPos.z + cLen * 0.32, 0, 0, 0, cWidth * 1.02, 0.082, 0.16);
+
+  // =========================================================================
+  // 6. ADAPTIVE PROPULSION, 4 ENGINE STYLES & OUTBOARD NACELLES (zero overlap!)
+  // =========================================================================
+  rearFaces.sort((a, b) => b.score - a.score);
+
+  // Measure actual usable stern footprint so we auto-adapt between 1 big engine or smaller spaced nozzles
+  let rearMinX = Infinity, rearMaxX = -Infinity;
+  let rearMinY = Infinity, rearMaxY = -Infinity;
+  const topRearCount = Math.min(rearFaces.length, 48);
+  for (let i = 0; i < topRearCount; i++) {
+    const f = rearFaces[i];
+    const x = cellCenterX(f.ix);
+    const y = cellCenterY(f.iy);
+    if (x < rearMinX) rearMinX = x;
+    if (x > rearMaxX) rearMaxX = x;
+    if (y < rearMinY) rearMinY = y;
+    if (y > rearMaxY) rearMaxY = y;
+  }
+  const rearWidth = rearMaxX > rearMinX ? rearMaxX - rearMinX + DX : 1.4;
+  const rearHeight = rearMaxY > rearMinY ? rearMaxY - rearMinY + DY : 1.2;
+
+  const isQuadIon = engineStyle === 3;
+  const styleRadMult = engineStyle === 1 ? 1.08 : engineStyle === 3 ? 0.72 : engineStyle === 2 ? 0.94 : 1.0;
+  const maxMainEngines = isMobile
+    ? Math.min(isQuadIon ? 8 : 6, (isQuadIon ? 4 : 2) + Math.floor(thrLvl * (isQuadIon ? 0.35 : 0.28)))
+    : Math.min(isQuadIon ? 10 : 8, (isQuadIon ? 4 : 2) + Math.floor(thrLvl * (isQuadIon ? 0.48 : 0.40)));
+  const mainEngineAnchors: Array<{ x: number; y: number; z: number; radius: number; outboard?: boolean }> = [];
+
+  const tryAddEngine = (x: number, y: number, z: number, radius: number, outboard = false): boolean => {
+    // Widest outer ring radius of mainNacelleGeo is ~0.55 * radius (+ clamps)
+    const halfW = radius * 0.58;
+    const halfH = radius * 0.58;
+    const zCenter = z + 0.38 * radius;
+    const zHalf = 0.85 * radius;
+    if (mainEngineAnchors.some((a) => {
+      const sep = Math.hypot(a.x - x, a.y - y);
+      const req = (a.radius + radius) * 0.62 + 0.22;
+      return sep < req && Math.abs(a.z - z) < 1.8;
+    })) {
+      return false;
+    }
+    if (!placeSymIfClear(x, y, zCenter, halfW, halfH, zHalf, 'engine', 0.08)) return false;
+    mainEngineAnchors.push({ x, y, z, radius, outboard });
+    if (Math.abs(x) > 0.05) {
+      mainEngineAnchors.push({ x: -x, y, z, radius, outboard });
+    }
+    return true;
+  };
+
+  // Narrow / compact stern handling: 1 large centered thruster OR 2 small cleanly spaced ones
+  if (rearWidth < 2.15 || rearFaces.length < 12) {
+    const zStern = Math.max(2.0, maxRearZ + DZ * 0.22);
+    if ((isQuadIon || thrLvl >= 9) && rearWidth >= 1.55) {
+      const smallR = Math.max(0.46, Math.min(0.68, (rearWidth * 0.28) * styleRadMult));
+      const xOff = Math.max(smallR * 0.72 + 0.14, rearWidth * 0.28);
+      tryAddEngine(xOff, sternCenterY, zStern, smallR);
+    } else {
+      const bigR = Math.max(0.62, Math.min(1.38, Math.min(rearWidth * 0.48, rearHeight * 0.48) * styleRadMult));
+      tryAddEngine(0, sternCenterY, zStern, bigR);
+    }
+  } else {
+    // 2-pass space-aware solver: normal nozzles first, then smaller compact nozzles if space is tight!
+    const runEnginePass = (radScale: number, gapExtra: number) => {
+      for (let i = 0; i < rearFaces.length && mainEngineAnchors.length < maxMainEngines; i++) {
+        const f = rearFaces[i];
+        const mirrorIx = SHIP_GRID - 1 - f.ix;
+        if (f.ix > midL) continue;
+        if (!isOcc(mirrorIx, f.iy, f.iz) || isOcc(mirrorIx, f.iy, f.iz + 1)) continue;
+
+        const cx = cellCenterX(f.ix);
+        const cy = cellCenterY(f.iy);
+        const cz = cellCenterZ(f.iz) + DZ * 0.22;
+        const rawR = (Math.abs(cx) < DX * 2.2 ? 1.02 : 0.86) * styleRadMult * radScale;
+        const fitR = Math.min(rawR, Math.max(0.42, rearHeight * 0.42));
+
+        // Centerline single nozzle needs clearance from mirror edge; paired nozzles need gap across X=0!
+        const isCenter = Math.abs(cx) < DX * 0.9;
+        if (!isCenter && Math.abs(cx) < fitR * 0.62 + 0.16 + gapExtra) continue;
+
+        if (isCenter) {
+          tryAddEngine(0, cy, cz, fitR * 1.08);
+        } else {
+          tryAddEngine(cx, cy, cz, fitR);
+        }
+      }
+    };
+
+    runEnginePass(1.0, 0.08);
+    if (mainEngineAnchors.length < (isQuadIon ? 4 : 2)) {
+      // Fall back to smaller clustered thrusters when full-size bells didn't fit cleanly
+      runEnginePass(0.68, 0.02);
+    }
+    if (mainEngineAnchors.length === 0) {
+      const singleR = Math.max(0.65, Math.min(1.32, Math.min(rearWidth * 0.44, rearHeight * 0.46)));
+      tryAddEngine(0, sternCenterY, Math.max(2.0, maxRearZ + DZ * 0.22), singleR);
+    }
+  }
+
+  // ULTRA (>= 8): Outboard Wing-Mounted Auxiliary Booster Nacelles (only if wing span is wide enough & clear!)
+  if (thrLvl >= 8 && wingtipPos.x > 2.35) {
+    const outX = Math.max(2.25, wingtipPos.x * seedRange(301, 0.72, 0.90));
+    const outY = wingtipPos.y + seedRange(302, -0.20, 0.14);
+    const outZ = wingtipPos.z + seedRange(303, 0.15, 0.68);
+    const outR = (thrLvl >= 13 ? 0.76 : 0.64) * (isQuadIon ? 0.85 : 1.0);
+    if (placeSymIfClear(outX, outY, outZ - 0.1, 0.48 * outR, 0.46 * outR, 1.45 * outR, 'outboard-engine', 0.14)) {
+      for (const s of [-1, 1]) {
+        stamp(buckets.midArmor, bevelPlateGeo, s * outX, outY, outZ - 0.55, 0, 0, 0, 0.68 * outR, 0.64 * outR, 2.2 * outR);
+        stamp(buckets.ceramic, bevelPlateGeo, s * outX, outY, outZ - 1.50 * outR, 0, 0, 0, 0.70 * outR, 0.54 * outR, 0.42 * outR);
+        stamp(buckets.accent, bevelPlateGeo, s * outX, outY + 0.36 * outR, outZ - 0.45, 0, 0, 0, 0.32 * outR, 0.08 * outR, 1.40 * outR);
+        const pylonSpan = Math.max(0.85, Math.abs(outX - wingtipPos.x * 0.56) + 0.55);
+        stamp(buckets.ceramic, bevelPlateGeo, s * (outX - pylonSpan * 0.46), outY, outZ - 0.35, 0, 0, 0, pylonSpan, 0.22, 1.18);
+        mainEngineAnchors.push({ x: s * outX, y: outY, z: outZ + 0.45 * outR, radius: outR, outboard: true });
+      }
+    }
+  }
+
+  // Plume shaders (volumetric Mach shock diamonds + turn-banking bend)
+  const plumeOuterMat = trackMat(
+    new THREE.ShaderMaterial({
+      vertexShader: CUSTOM_PLUME_VERT,
+      fragmentShader: CUSTOM_PLUME_FRAG,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.FrontSide,
+      uniforms: {
+        uTime: { value: 0 }, uPower: { value: 0.4 }, uCruise: { value: 0 },
+        uColor: { value: thrusterColor.clone() }, uIsCore: { value: 0.0 },
+        uTurnBend: { value: new THREE.Vector2(0, 0) },
+      },
+    }),
+  );
+  const plumeCoreMat = trackMat(
+    new THREE.ShaderMaterial({
+      vertexShader: CUSTOM_PLUME_VERT,
+      fragmentShader: CUSTOM_PLUME_FRAG,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.FrontSide,
+      uniforms: {
+        uTime: { value: 0 }, uPower: { value: 0.4 }, uCruise: { value: 0 },
+        uColor: { value: thrusterColor.clone() }, uIsCore: { value: 1.0 },
+        uTurnBend: { value: new THREE.Vector2(0, 0) },
+      },
+    }),
+  );
+
+  const plumeCoreGeo = new THREE.CylinderGeometry(0.04, 0.21, 1.0, 12, 5, true);
+  plumeCoreGeo.rotateX(Math.PI / 2);
+  plumeCoreGeo.translate(0, 0, 0.5);
+  const plumeOuterGeo = new THREE.CylinderGeometry(0.08, 0.31, 1.0, 14, 5, true);
+  plumeOuterGeo.rotateX(Math.PI / 2);
+  plumeOuterGeo.translate(0, 0, 0.5);
+
+  const plumeGroups: THREE.Group[] = [];
+  const clampCount = nacelleVariant === 1 ? 4 : nacelleVariant === 3 ? 6 : 3;
+
+  for (const eng of mainEngineAnchors) {
+    const r = eng.radius;
+    stamp(buckets.engineMetal, mainNacelleGeo, eng.x, eng.y, eng.z - 0.48 * r, 0, 0, 0, r, r, r);
+    stamp(buckets.ceramic, mainNozzleRingGeo, eng.x, eng.y, eng.z + 1.02 * r, 0, 0, 0, r, r, r);
+    stamp(buckets.heatShield, mainNozzleInnerGeo, eng.x, eng.y, eng.z + 0.92 * r, 0, 0, 0, r, r, r);
+    stamp(buckets.thermalRing, mainThermalRingGeo, eng.x, eng.y, eng.z + 1.05 * r, 0, 0, 0, r, r, r);
+    stamp(buckets.auxGlow, mainCoreDiscGeo, eng.x, eng.y, eng.z + 0.88 * r, 0, 0, 0, r, r, 1);
+
+    // Style-specific nozzle hardware
+    for (let k = 0; k < clampCount; k++) {
+      const a = (k / clampCount) * Math.PI * 2 + Math.PI * 0.5;
+      stamp(
+        nacelleVariant === 3 ? buckets.engineMetal : buckets.accent,
+        bevelPlateGeo,
+        eng.x + Math.cos(a) * 0.46 * r,
+        eng.y + Math.sin(a) * 0.46 * r,
+        eng.z + 0.48 * r,
+        0, 0, a,
+        0.09 * r, (nacelleVariant === 3 ? 0.11 : 0.15) * r, (nacelleVariant === 3 ? 0.48 : 0.62) * r,
+      );
+    }
+    if (nacelleVariant === 1) {
+      // Blindé: upper & lower heavy blast deflector paddles
+      for (const s of [-1, 1]) {
+        stamp(buckets.midArmor, bevelPlateGeo, eng.x, eng.y + s * 0.48 * r, eng.z + 0.88 * r, s * -0.14, 0, 0, 0.58 * r, 0.08 * r, 0.52 * r);
+      }
+    } else if (nacelleVariant === 2) {
+      // Vectoriel: twin lateral thrust-vectoring vanes
+      for (const s of [-1, 1]) {
+        stamp(buckets.midArmor, bevelPlateGeo, eng.x + s * 0.48 * r, eng.y, eng.z + 0.96 * r, 0, s * 0.18, 0, 0.08 * r, 0.44 * r, 0.62 * r);
+      }
+    } else if (nacelleVariant === 3) {
+      // Quad-Ion: glowing secondary magnetic ion ring
+      stamp(buckets.bayStrip, mainThermalRingGeo, eng.x, eng.y, eng.z + 0.72 * r, 0, 0, 0, r * 1.18, r * 1.18, r);
+    }
+
+    const pg = new THREE.Group();
+    pg.position.set(eng.x, eng.y, eng.z + 1.02 * r);
+    const outer = new THREE.Mesh(plumeOuterGeo, plumeOuterMat);
+    outer.scale.set(r * 1.12, r * 1.12, 3.6 * r);
+    const core = new THREE.Mesh(plumeCoreGeo, plumeCoreMat);
+    core.scale.set(r * 0.85, r * 0.85, 2.5 * r);
+    pg.add(outer, core);
+    bodyRoot.add(pg);
+    plumeGroups.push(pg);
+  }
+
+  // Secondary rear sub-thrusters (checked against AABB registry; throttled on capital hulls!)
+  const rearSubMax = Math.floor(thrLvl * (isMobile || isCapitalOpt ? 0.50 : 1.0));
+  let placedRearSubs = 0;
+  for (let i = 0; i < rearFaces.length && placedRearSubs < rearSubMax; i++) {
+    const f = rearFaces[i];
+    if (f.ix > midL - 1) continue;
+    const mirrorIx = SHIP_GRID - 1 - f.ix;
+    if (!isOcc(mirrorIx, f.iy, f.iz) || isOcc(mirrorIx, f.iy, f.iz + 1)) continue;
+    const cx = cellCenterX(f.ix);
+    const cy = cellCenterY(f.iy);
+    const cz = cellCenterZ(f.iz) + DZ * 0.25;
+    if (mainEngineAnchors.some((a) => Math.hypot(a.x - cx, a.y - cy) < a.radius * 0.66 + 0.22)) continue;
+    const thresh = 0.72 - (thrLvl / DETAIL_MAX) * 0.44;
+    if (detHash(f.ix, f.iy, f.iz, uSeed + 13) < thresh) continue;
+    if (!placeSymIfClear(cx, cy, cz, 0.16, 0.16, 0.26, 'sub-thruster', 0.05)) continue;
+
+    addSubThruster(cx, cy, cz, 0.125, 0.34, 0, 0, 0);
+    addSubThruster(-cx, cy, cz, 0.125, 0.34, 0, 0, 0);
+    placedRearSubs += 2;
+  }
+
+  // Lateral RCS maneuvering pods (checked against AABB registry!)
+  const latMax = Math.floor(thrLvl * (isMobile ? 0.55 : 0.95));
+  let placedLat = 0;
+  for (let i = 0; i < sideFaces.length && placedLat < latMax; i++) {
+    const f = sideFaces[i];
+    if (f.side !== 1) continue;
+    const thresh = 0.86 - (thrLvl / DETAIL_MAX) * 0.42;
+    if (detHash(f.ix, f.iy, f.iz, uSeed + 29) < thresh) continue;
+    const x = cellCenterX(f.ix) + DX * 0.36;
+    const y = cellCenterY(f.iy);
+    const z = cellCenterZ(f.iz);
+    if (!placeSymIfClear(x, y, z, 0.18, 0.12, 0.12, 'rcs', 0.05)) continue;
+    addSubThruster(x, y, z, 0.085, 0.22, 0, Math.PI * 0.5, 0);
+    addSubThruster(-x, y, z, 0.085, 0.22, 0, -Math.PI * 0.5, 0);
+    placedLat += 2;
+  }
+
+  // Forward retro-braking thrusters (checked against cockpit & AABB registry!)
+  const frontMax = thrLvl >= 3 ? Math.floor(thrLvl * (isCapitalOpt ? 0.35 : 0.65)) : 0;
+  let placedFront = 0;
+  for (let i = 0; i < frontFaces.length && placedFront < frontMax; i++) {
+    const f = frontFaces[i];
+    if (f.ix > midL - 1) continue;
+    const thresh = 0.82 - (thrLvl / DETAIL_MAX) * 0.42;
+    if (detHash(f.ix, f.iy, f.iz, uSeed + 41) < thresh) continue;
+    const mirrorIx = SHIP_GRID - 1 - f.ix;
+    if (!isOcc(mirrorIx, f.iy, f.iz) || isOcc(mirrorIx, f.iy, f.iz - 1)) continue;
+    const x = cellCenterX(f.ix);
+    const y = cellCenterY(f.iy);
+    const z = cellCenterZ(f.iz) - DZ * 0.32;
+    if (!placeSymIfClear(x, y, z, 0.13, 0.13, 0.20, 'retro-thruster', 0.06)) continue;
+    addSubThruster(x, y, z, 0.095, 0.24, 0, Math.PI, 0);
+    addSubThruster(-x, y, z, 0.095, 0.24, 0, Math.PI, 0);
+    placedFront += 2;
+  }
+
+  // Ventral hover / maneuvering sub-thrusters pointing downward (-Y, rx = +PI/2)
+  const ventralThrMax = thrLvl >= 2 ? Math.min(6, Math.max(2, Math.floor(thrLvl * (isCapitalOpt ? 0.35 : 0.45)))) : 0;
+  let placedVentralThr = 0;
+  for (let i = 0; i < ventralFaces.length && placedVentralThr < ventralThrMax; i++) {
+    const f = ventralFaces[i];
+    if (f.ix < midR + 1) continue;
+    if (f.iy !== bottomOccupiedIy(f.ix, f.iz)) continue;
+    const mirrorIx = SHIP_GRID - 1 - f.ix;
+    if (bottomOccupiedIy(mirrorIx, f.iz) !== f.iy) continue;
+    const thresh = 0.80 - (thrLvl / DETAIL_MAX) * 0.42;
+    if (detHash(f.ix, f.iy, f.iz, uSeed + 53) < thresh) continue;
+    const x = cellCenterX(f.ix);
+    const y = cellCenterY(f.iy) - DY * 0.40;
+    const z = cellCenterZ(f.iz);
+    if (!placeSymIfClear(x, y - 0.12, z, 0.18, 0.16, 0.18, 'ventral-thruster', 0.06)) continue;
+    addSubThruster(x, y, z, 0.105, 0.24, Math.PI * 0.5, 0, 0);
+    addSubThruster(-x, y, z, 0.105, 0.24, Math.PI * 0.5, 0, 0);
+    placedVentralThr += 2;
+  }
+
+  // =========================================================================
+  // 7. BLINDAGE, TRANCHÉES DE TUYAUX & RÉSERVOIRS CRYO (detailStyle modulated!)
+  // =========================================================================
+  const isIndustrial = detailStyle === 1;
+  const isAero = detailStyle === 2;
+  const isTactical = detailStyle === 3;
+  const spineZ = Math.min(rearHullZ - 1.15, cockpitPos.z + Math.max(cLen * 0.92, seedRange(401, 2.05, 2.55)));
+  const spineIz = Math.max(Math.floor(SHIP_GRID * 0.25), Math.min(SHIP_GRID - 4, Math.round(spineZ / DZ + (SHIP_GRID - 1) * 0.5)));
+  const spineTopIy = topOccupiedIy(midL, spineIz);
+  const spineY = spineTopIy >= 0 ? cellCenterY(spineTopIy) + DY * 0.36 : cockpitPos.y + 0.08;
+
+  if (armLvl >= 1 && placeSymIfClear(0, spineY + 0.12, spineZ, 0.64, 0.18, 0.82, 'spine', 0.04)) {
+    const humpW = isAero ? 0.78 : isIndustrial ? 1.12 : 0.94;
+    const humpH = isAero ? 0.14 : isIndustrial ? 0.24 : 0.18;
+    const humpL = isAero ? 1.85 : 1.55;
+    stamp(buckets.midArmor, bevelPlateGeo, 0, spineY + 0.08, spineZ, 0, 0, 0, humpW, humpH, humpL);
+    stamp(buckets.ceramic, bevelPlateGeo, 0, spineY + humpH * 1.1, spineZ + 0.12, 0, 0, 0, humpW * 0.72, 0.10, humpL * 0.64);
+    for (const s of [-1, 1]) {
+      stamp(buckets.accent, bevelPlateGeo, s * (humpW * 0.58), spineY + 0.06, spineZ - 0.15, 0, 0, 0, 0.11, 0.06, humpL * 0.92);
+    }
+  }
+
+  // Raised beveled dorsal wing armor deck plates (zero overlap!)
+  if (armLvl >= 2) {
+    let platePairs = 0;
+    const maxPlatePairs = Math.min(isMobile || isCapitalOpt ? 6 : 10, 1 + Math.floor(armLvl * (isIndustrial ? 0.72 : 0.62)));
+    const stepZ = armLvl >= 11 && !isCapitalOpt ? 2 : 3;
+    const stepX = armLvl >= 11 && !isCapitalOpt ? 2 : 3;
+    const pzStart = Math.floor(SHIP_GRID * 0.25);
+    const pzEnd = Math.floor(SHIP_GRID * 0.8);
+    const pxStart = midR + 1;
+    const pxEnd = Math.floor(SHIP_GRID * 0.88);
+    for (let iz = pzStart; iz <= pzEnd && platePairs < maxPlatePairs; iz += stepZ) {
+      for (let ix = pxStart; ix <= pxEnd && platePairs < maxPlatePairs; ix += stepX) {
+        const ty = topOccupiedIy(ix, iz);
+        if (ty < 0 || topOccupiedIy(ix - 1, iz) !== ty) continue;
+        if (detHash(ix, ty, iz, uSeed + 411) < 0.32) continue;
+        const px = cellCenterX(ix);
+        const py = cellCenterY(ty) + DY * 0.44;
+        const pz = cellCenterZ(iz);
+        const pw = seedRange(420 + platePairs, 0.68, 1.02);
+        const pd = seedRange(440 + platePairs, 0.64, 0.96);
+        if (!placeSymIfClear(px, py + 0.04, pz, pw * 0.52, 0.09, pd * 0.52, 'armor-plate', 0.04)) continue;
+        for (const s of [-1, 1]) {
+          stamp(buckets.midArmor, bevelPlateGeo, s * px, py, pz, 0, 0, 0, pw, 0.09, pd);
+          if (platePairs % 2 === 0) {
+            stamp(buckets.accent, bevelPlateGeo, s * px, py + 0.055, pz - pd * 0.25, 0, 0, 0, pw * 0.84, 0.045, 0.14);
+          } else {
+            stamp(buckets.ceramic, bevelPlateGeo, s * px, py + 0.05, pz + pd * 0.15, 0, 0, 0, pw * 0.62, 0.05, pd * 0.45);
+          }
+        }
+        platePairs += 1;
+      }
+    }
+  }
+
+  if (armLvl >= 5) {
+    // Exposed dorsal brushed-titanium coolant pipes + clamps flanking spine
+    const pipeX = seedRange(451, 0.58, 0.76);
+    if (placeSymIfClear(pipeX, spineY + 0.10, spineZ + 0.45, 0.10, 0.10, 1.15, 'spine-pipe', 0.03, new Set(['spine']))) {
+      for (const s of [-1, 1]) {
+        stamp(buckets.engineMetal, conduitPipeGeo, s * pipeX, spineY + 0.10, spineZ + 0.45, 0, 0, 0, 1.15, 1.15, 2.25);
+        for (const czOff of [-0.65, 0.25, 1.15]) {
+          stamp(buckets.heatShield, pipeClampGeo, s * pipeX, spineY + 0.10, spineZ + 0.45 + czOff);
+        }
+      }
+    }
+    // Ventral precision docking collar + armored keel skids (dynamic grid center!)
+    const dockIz = Math.max(minOccIz + 2, Math.min(maxOccIz - 2, Math.round((minOccIz + maxOccIz) * 0.48)));
+    const midBotIy = bottomOccupiedIy(midL, dockIz);
+    if (midBotIy >= 0) {
+      const bellyY = cellCenterY(midBotIy) - DY * 0.42;
+      const dockZ = cellCenterZ(dockIz);
+      if (placeSymIfClear(0, bellyY - 0.04, dockZ, 0.72, 0.14, 1.22, 'dock-collar', 0.04)) {
+        stamp(buckets.engineMetal, dockRingGeo, 0, bellyY, dockZ);
+        stamp(buckets.heatShield, dockSealGeo, 0, bellyY - 0.05, dockZ);
+        for (const s of [-1, 1]) {
+          stamp(buckets.midArmor, bevelPlateGeo, s * 0.62, bellyY + 0.04, dockZ + 0.55, 0, 0, 0, 0.16, 0.12, 2.15);
+        }
+      }
+    }
+  }
+
+  // =========================================================================
+  // 7B. SOUS-CHÂSSIS VENTRAL : PANNEAUX, SOUTES, TRAPPES & TUYAUX (zero overlap!)
+  // =========================================================================
+  if (armLvl >= 1) {
+    // 1) Central Belly Cargo Bay (Soute ventrale principale avec trappes fendues et balisage)
+    const souteCandFracs = [0.64, 0.34, 0.74];
+    for (const zFrac of souteCandFracs) {
+      const souteIz = Math.max(minOccIz + 2, Math.min(maxOccIz - 2, Math.round(minOccIz + (maxOccIz - minOccIz) * zFrac)));
+      const souteIy = bottomOccupiedIy(midL, souteIz);
+      if (souteIy < 0 || bottomOccupiedIy(midR, souteIz) !== souteIy) continue;
+      const souteY = cellCenterY(souteIy) - DY * 0.42;
+      const souteZ = cellCenterZ(souteIz);
+      if (!placeSymIfClear(0, souteY - 0.06, souteZ, 0.72, 0.14, 0.94, 'ventral-cargo', 0.05)) continue;
+      // Outer recessed frame + dark cargo floor
+      stamp(buckets.ceramic, bevelPlateGeo, 0, souteY, souteZ, 0, 0, 0, 1.36, 0.13, 1.78);
+      stamp(buckets.heatShield, bevelPlateGeo, 0, souteY - 0.045, souteZ, 0, 0, 0, 1.12, 0.075, 1.50);
+      // Twin armored split bay doors + hinge/latch ribs
+      for (const s of [-1, 1]) {
+        stamp(buckets.midArmor, bevelPlateGeo, s * 0.27, souteY - 0.075, souteZ, 0, 0, 0, 0.49, 0.065, 1.38);
+        if (lightLvl >= 4) {
+          stamp(buckets.bayStrip, bevelPlateGeo, s * 0.56, souteY - 0.065, souteZ, 0, 0, 0, 0.045, 0.032, 1.32);
+        }
+      }
+      for (const hOff of [-0.46, 0, 0.46]) {
+        stamp(buckets.engineMetal, bevelPlateGeo, 0, souteY - 0.095, souteZ + hOff, 0, 0, 0, 1.06, 0.042, 0.085);
+      }
+      stamp(buckets.accent, bevelPlateGeo, 0, souteY - 0.06, souteZ - 0.80, 0, 0, 0, 1.18, 0.055, 0.11);
+      stamp(buckets.accent, bevelPlateGeo, 0, souteY - 0.06, souteZ + 0.80, 0, 0, 0, 1.18, 0.055, 0.11);
+      break;
+    }
+
+    // 2) Symmetric Beveled Ventral Wing & Belly Armor Panels
+    let vPlatePairs = 0;
+    const maxVPlates = Math.min(isMobile || isCapitalOpt ? 6 : 10, 2 + Math.floor(armLvl * (isIndustrial ? 0.68 : 0.58)));
+    const vpStepZ = armLvl >= 11 && !isCapitalOpt ? 2 : 3;
+    const vpStepX = armLvl >= 11 && !isCapitalOpt ? 2 : 3;
+    const vpZStart = Math.floor(SHIP_GRID * 0.22);
+    const vpZEnd = Math.floor(SHIP_GRID * 0.82);
+    const vpXStart = midR + 1;
+    const vpXEnd = Math.floor(SHIP_GRID * 0.88);
+    for (let iz = vpZStart; iz <= vpZEnd && vPlatePairs < maxVPlates; iz += vpStepZ) {
+      for (let ix = vpXStart; ix <= vpXEnd && vPlatePairs < maxVPlates; ix += vpStepX) {
+        const by = bottomOccupiedIy(ix, iz);
+        if (by < 0 || bottomOccupiedIy(ix - 1, iz) !== by) continue;
+        if (detHash(ix, by, iz, uSeed + 467) < 0.28) continue;
+        const px = cellCenterX(ix);
+        const py = cellCenterY(by) - DY * 0.44;
+        const pz = cellCenterZ(iz);
+        const pw = seedRange(470 + vPlatePairs, 0.66, 1.00);
+        const pd = seedRange(490 + vPlatePairs, 0.62, 0.94);
+        if (!placeSymIfClear(px, py - 0.04, pz, pw * 0.52, 0.09, pd * 0.52, 'ventral-plate', 0.04)) continue;
+        for (const s of [-1, 1]) {
+          stamp(buckets.midArmor, bevelPlateGeo, s * px, py, pz, 0, 0, 0, pw, 0.09, pd);
+          if (vPlatePairs % 2 === 0) {
+            stamp(buckets.accent, bevelPlateGeo, s * px, py - 0.055, pz - pd * 0.24, 0, 0, 0, pw * 0.82, 0.045, 0.14);
+          } else {
+            stamp(buckets.ceramic, bevelPlateGeo, s * px, py - 0.05, pz + pd * 0.14, 0, 0, 0, pw * 0.64, 0.05, pd * 0.46);
+          }
+        }
+        vPlatePairs += 1;
+      }
+    }
+  }
+
+  // 3) Ventral Wing Service Hatches (Trappes d'accès & soutes latérales)
+  if (armLvl >= 3) {
+    let hatchPairs = 0;
+    const maxHatches = Math.min(isMobile || isCapitalOpt ? 3 : 5, 1 + Math.floor(armLvl * 0.35));
+    const hZStart = Math.floor(SHIP_GRID * 0.28);
+    const hZEnd = Math.floor(SHIP_GRID * 0.78);
+    const hXStart = midR + 1;
+    const hXEnd = Math.floor(SHIP_GRID * 0.82);
+    for (let iz = hZStart; iz <= hZEnd && hatchPairs < maxHatches; iz += 2) {
+      for (let ix = hXStart; ix <= hXEnd && hatchPairs < maxHatches; ix += 2) {
+        const by = bottomOccupiedIy(ix, iz);
+        if (by < 0 || bottomOccupiedIy(ix - 1, iz) !== by) continue;
+        if (detHash(ix, by, iz, uSeed + 483) < 0.45) continue;
+        const hx = cellCenterX(ix);
+        const hy = cellCenterY(by) - DY * 0.44;
+        const hz = cellCenterZ(iz);
+        if (!placeSymIfClear(hx, hy - 0.05, hz, 0.34, 0.09, 0.38, 'ventral-hatch', 0.04)) continue;
+        for (const s of [-1, 1]) {
+          stamp(buckets.ceramic, bevelPlateGeo, s * hx, hy, hz, 0, 0, 0, 0.60, 0.085, 0.68);
+          stamp(buckets.midArmor, bevelPlateGeo, s * hx, hy - 0.04, hz, 0, 0, 0, 0.46, 0.06, 0.52);
+          stamp(buckets.engineMetal, bevelPlateGeo, s * hx, hy - 0.065, hz - 0.16, 0, 0, 0, 0.36, 0.036, 0.07);
+          stamp(buckets.accent, bevelPlateGeo, s * hx, hy - 0.062, hz + 0.20, 0, 0, 0, 0.26, 0.035, 0.06);
+        }
+        hatchPairs += 1;
+      }
+    }
+
+    // 4) Exposed Ventral Titanium Coolant Pipes & Clamps flanking the lower keel
+    const vPipeIz = Math.max(minOccIz + 2, Math.min(maxOccIz - 2, Math.round(minOccIz + (maxOccIz - minOccIz) * 0.55)));
+    const vPipeX = seedRange(455, 0.78, 1.02);
+    const vPipeIx = Math.max(midR + 1, Math.min(SHIP_GRID - 2, Math.round(vPipeX / DX + centerFloat)));
+    const vPipeIy = bottomOccupiedIy(vPipeIx, vPipeIz);
+    if (vPipeIy >= 0) {
+      const vPipeY = cellCenterY(vPipeIy) - DY * 0.46;
+      const vPipeZ = cellCenterZ(vPipeIz);
+      if (placeSymIfClear(vPipeX, vPipeY - 0.05, vPipeZ, 0.11, 0.11, 1.08, 'ventral-pipe', 0.04)) {
+        for (const s of [-1, 1]) {
+          stamp(buckets.engineMetal, conduitPipeGeo, s * vPipeX, vPipeY - 0.04, vPipeZ, 0, 0, 0, 1.18, 1.18, 2.08);
+          for (const czOff of [-0.66, 0, 0.66]) {
+            stamp(buckets.heatShield, pipeClampGeo, s * vPipeX, vPipeY - 0.04, vPipeZ + czOff);
+          }
+          stamp(buckets.accent, bevelPlateGeo, s * vPipeX, vPipeY - 0.02, vPipeZ - 1.04, 0, 0, 0, 0.13, 0.12, 0.12);
+        }
+      }
+    }
+  }
+
+  // 5) Ventral Under-Wing Trailing Conduit Trenches (mirror quality of dorsal trenches)
+  if (armLvl >= 7 || (isIndustrial && armLvl >= 4)) {
+    const vTrSpan = Math.min(1.95, Math.max(0.95, wingtipPos.x * 0.48));
+    const vTrX = Math.max(1.25, wingtipPos.x * 0.48);
+    const vTrZ = Math.min(maxRearZ - 0.45, wingtipPos.z + 0.55);
+    const vTrIx = Math.max(midR + 1, Math.min(SHIP_GRID - 2, Math.round(vTrX / DX + centerFloat)));
+    const vTrIz = Math.max(minOccIz + 1, Math.min(maxOccIz - 1, Math.round(vTrZ / DZ + centerFloat)));
+    const vTrIy = bottomOccupiedIy(vTrIx, vTrIz);
+    if (vTrIy >= 0) {
+      const vTrY = cellCenterY(vTrIy) - DY * 0.44;
+      const vTrYaw = seedRange(462, 0.12, 0.24);
+      if (placeSymIfClear(vTrX, vTrY - 0.06, vTrZ, vTrSpan * 0.50, 0.16, 0.22, 'ventral-trench', 0.05)) {
+        for (const s of [-1, 1]) {
+          stamp(buckets.ceramic, bevelPlateGeo, s * vTrX, vTrY, vTrZ, 0, s * -vTrYaw, 0, vTrSpan, 0.22, 0.16);
+          stamp(
+            buckets.engineMetal,
+            conduitPipeGeo,
+            s * vTrX,
+            vTrY - 0.09,
+            vTrZ + 0.08,
+            0,
+            Math.PI * 0.5 - s * vTrYaw,
+            0,
+            1.15, 1.15, vTrSpan * 0.92,
+          );
+          for (const rxFrac of [-0.34, 0, 0.34]) {
+            stamp(
+              buckets.heatShield,
+              bevelPlateGeo,
+              s * (vTrX + rxFrac * vTrSpan),
+              vTrY - 0.07,
+              vTrZ + 0.06,
+              0, s * -vTrYaw, 0,
+              0.09, 0.18, 0.22,
+            );
+          }
+          stamp(buckets.accent, pipeClampGeo, s * (vTrX + 0.28), vTrY - 0.09, vTrZ + 0.08);
+        }
+      }
+    }
+  }
+
+  // ULTRA (>= 8) or Industriel (>= 5): Exposed Rear Trailing-Edge Conduit Trenches + Stern Cryogenic Tanks!
+  if (armLvl >= 8 || (isIndustrial && armLvl >= 5)) {
+    const trenchSpan = Math.min(2.1, Math.max(1.0, wingtipPos.x * 0.52));
+    const trenchX = Math.max(1.30, wingtipPos.x * 0.48);
+    const trenchZ = Math.min(maxRearZ - 0.35, wingtipPos.z + 0.75);
+    const trenchY = wingtipPos.y + 0.04;
+    const trenchYaw = seedRange(461, 0.14, 0.26);
+
+    if (placeSymIfClear(trenchX, trenchY, trenchZ, trenchSpan * 0.52, 0.24, 0.22, 'trench', 0.06)) {
+      for (const s of [-1, 1]) {
+        stamp(buckets.ceramic, bevelPlateGeo, s * trenchX, trenchY, trenchZ, 0, s * -trenchYaw, 0, trenchSpan, 0.34, 0.15);
+        for (const pyOff of [-0.095, 0.095]) {
+          stamp(
+            buckets.engineMetal,
+            conduitPipeGeo,
+            s * trenchX,
+            trenchY + pyOff,
+            trenchZ + 0.12,
+            0,
+            Math.PI * 0.5 - s * trenchYaw,
+            0,
+            1.15, 1.15, trenchSpan * 0.94,
+          );
+        }
+        for (const rxFrac of [-0.36, -0.12, 0.12, 0.36]) {
+          const rx = s * (trenchX + rxFrac * trenchSpan);
+          stamp(
+            Math.abs(rxFrac) > 0.25 ? buckets.midArmor : buckets.heatShield,
+            bevelPlateGeo,
+            rx,
+            trenchY,
+            trenchZ + 0.08,
+            0, s * -trenchYaw, 0,
+            0.085, 0.42, 0.24,
+          );
+        }
+        stamp(buckets.midArmor, bevelPlateGeo, s * (trenchX - 0.22), trenchY + 0.02, trenchZ + 0.14, 0, s * -trenchYaw, 0, 0.34, 0.22, 0.20);
+        stamp(buckets.accent, pipeClampGeo, s * (trenchX + 0.32), trenchY + 0.095, trenchZ + 0.13);
+        if (lightLvl >= 6) {
+          stamp(buckets.bayStrip, ledPipGeo, s * (trenchX - 0.22), trenchY + 0.06, trenchZ + 0.26);
+        }
+      }
+    }
+
+    // Twin vertical cryogenic fuel tanks tucked neatly at stern cheeks (only if clear of engines!)
+    const tankZ = Math.max(spineZ + 1.15, maxRearZ - 0.72);
+    const tankOrient = isIndustrial ? 0 : seedInt(470, 2);
+    const tx = 1.02;
+    const ty = sternCenterY + 0.26;
+    if (placeSymIfClear(tx, ty, tankZ, 0.24, 0.42, 0.24, 'cryo-tank', 0.08)) {
+      for (const s of [-1, 1]) {
+        const sx = s * tx;
+        const rx = tankOrient === 1 ? 0.35 : 0;
+        stamp(buckets.engineMetal, tankCylGeo, sx, ty, tankZ, rx, 0, 0, 1.08, 1.08, 1.08);
+        stamp(buckets.ceramic, tankCapGeo, sx, ty + 0.24, tankZ, 0, 0, 0, 1.08, 1.08, 1.08);
+        stamp(buckets.ceramic, tankCapGeo, sx, ty - 0.24, tankZ, 0, 0, 0, 1.08, 1.08, 1.08);
+        stamp(buckets.accent, tankBandGeo, sx, ty + 0.11, tankZ, rx, 0, 0, 1.08, 1.08, 1.08);
+        stamp(buckets.heatShield, tankBandGeo, sx, ty - 0.11, tankZ, rx, 0, 0, 1.08, 1.08, 1.08);
+        stamp(buckets.ceramic, bevelPlateGeo, s * (tx - 0.18), ty, tankZ - 0.22, 0, 0, 0, 0.24, 0.56, 0.62);
+      }
+    }
+  }
+
+  // ULTRA (>= 11): Leading-edge thermal spars, diagonal truss struts & flank cryo tank pods
+  if (armLvl >= 11) {
+    const fx = Math.min(wingtipPos.x * 0.60, 2.25);
+    const fy = wingtipPos.y + 0.28;
+    const fz = wingtipPos.z - 0.18;
+    if (placeSymIfClear(fx, fy, fz, 0.22, 0.22, 0.52, 'flank-tank', 0.06)) {
+      for (const s of [-1, 1]) {
+        stamp(buckets.engineMetal, tankCylGeo, s * fx, fy, fz, Math.PI * 0.5, 0, 0, 0.95, 1.42, 0.95);
+        stamp(buckets.accent, tankBandGeo, s * fx, fy, fz - 0.18, 0, 0, 0, 0.98, 0.98, 0.98);
+        stamp(buckets.heatShield, tankBandGeo, s * fx, fy, fz + 0.18, 0, 0, 0, 0.98, 0.98, 0.98);
+      }
+    }
+    for (const s of [-1, 1]) {
+      stamp(buckets.ceramic, bevelPlateGeo, s * (wingtipPos.x * 0.54), wingtipPos.y + 0.16, wingtipPos.z - 1.15, 0, s * -0.34, s * -0.14, Math.min(2.0, wingtipPos.x * 0.60), 0.18, 0.22);
+      stamp(buckets.ceramic, bevelPlateGeo, s * 0.92, spineY - 0.28, spineZ + 0.15, 0, 0, 0, 0.26, 0.48, 1.55);
+      stamp(buckets.engineMetal, conduitPipeGeo, s * (wingtipPos.x * 0.44), wingtipPos.y - 0.34, wingtipPos.z + 0.2, 0, s * -0.22, s * -1.26, 1.45, 1.45, 1.38);
+    }
+  }
+
+  // ULTRA (>= 14): Armored stern bulkhead frame (only if central stern is clear of engines!)
+  if (armLvl >= 14 && placeSymIfClear(0, sternCenterY + 0.48, maxRearZ + 0.04, 0.72, 0.28, 0.18, 'stern-bulkhead', 0.05)) {
+    stamp(buckets.ceramic, bevelPlateGeo, 0, sternCenterY + 0.48, maxRearZ + 0.04, 0, 0, 0, 1.38, 0.54, 0.32);
+    for (const s of [-1, 1]) {
+      stamp(buckets.engineMetal, boltFlangeGeo, s * 0.56, spineY + 0.16, spineZ + 1.05, Math.PI * 0.5, 0, 0, 0.70, 0.70, 0.70);
+      stamp(buckets.midArmor, bevelPlateGeo, s * 1.15, spineY + 0.05, spineZ + 0.85, 0, 0, 0, 0.36, 0.24, 0.42);
+    }
+  }
+
+  // =========================================================================
+  // 8. BRANCHES D'AILES, DÉRIVES V, FOURCHES X & CANARDS (zero overlap!)
+  // =========================================================================
+  const finSweepBias = (isAero ? 1.24 : isTactical ? 0.92 : 1.0) * seedRange(501, 0.86, 1.18);
+  const vWingCant = seedRange(502, isAero ? 0.38 : 0.52, isAero ? 0.58 : 0.76);
+
+  if (finLvl >= 1) {
+    const wingletR = trackProto(createSweptFinGeo(1.02 * finSweepBias, 1.32, 0.62, 0.42, 0.11, 1));
+    const wingletL = trackProto(createSweptFinGeo(1.02 * finSweepBias, 1.32, 0.62, 0.42, 0.11, -1));
+    stamp(buckets.primary, wingletR, wingtipPos.x - 0.12, wingtipPos.y, wingtipPos.z, 0, 0, 0.96);
+    stamp(buckets.primary, wingletL, -wingtipPos.x + 0.12, wingtipPos.y, wingtipPos.z, 0, 0, -0.96);
+    reserveBox(wingtipPos.x + 0.22, wingtipPos.y + 0.32, wingtipPos.z + 0.12, 0.35, 0.48, 0.68, 'winglet');
+    reserveBox(-wingtipPos.x - 0.22, wingtipPos.y + 0.32, wingtipPos.z + 0.12, 0.35, 0.48, 0.68, 'winglet');
+    for (const s of [-1, 1]) {
+      stamp(buckets.ceramic, bevelPlateGeo, s * (wingtipPos.x - 0.04), wingtipPos.y, wingtipPos.z + 0.12, 0, 0, 0, 0.24, 0.24, 1.28);
+      stamp(buckets.accent, bevelPlateGeo, s * (wingtipPos.x + 0.42), wingtipPos.y + 0.52, wingtipPos.z + 0.34, 0, 0, s * 0.96, 0.16, 0.16, 0.82);
+    }
+  }
+
+  if (finLvl >= 4) {
+    const vSpan = 1.44 * seedRange(505, 0.92, 1.16);
+    const vZ = Math.min(maxRearZ - 0.72, spineZ + 0.85);
+    const vX = Math.max(0.84, Math.min(maxRightX * 0.48, 0.96));
+    if (placeSymIfClear(vX + 0.45, spineY + 0.52, vZ + 0.22, 0.58, 0.56, 0.68, 'v-wing', 0.05, new Set(['spine', 'spine-pipe']))) {
+      const vWingR = trackProto(createSweptFinGeo(vSpan, 1.42, 0.84, 0.52 * finSweepBias, 0.11, 1));
+      const vWingL = trackProto(createSweptFinGeo(vSpan, 1.42, 0.84, 0.52 * finSweepBias, 0.11, -1));
+      stamp(buckets.primary, vWingR, vX, spineY + 0.08, vZ, 0, 0, vWingCant);
+      stamp(buckets.primary, vWingL, -vX, spineY + 0.08, vZ, 0, 0, -vWingCant);
+
+      for (const s of [-1, 1]) {
+        const cosC = Math.cos(vWingCant);
+        const sinC = Math.sin(vWingCant);
+        stamp(buckets.ceramic, bevelPlateGeo, s * vX, spineY + 0.08, vZ + 0.12, 0, 0, s * vWingCant, 0.26, 0.22, 1.22);
+        stamp(buckets.midArmor, bevelPlateGeo, s * (vX + cosC * vSpan * 0.48), spineY + 0.08 + sinC * vSpan * 0.48, vZ + 0.32, 0, s * -0.22, s * vWingCant, 0.70, 0.18, 0.46);
+        stamp(buckets.ceramic, bevelPlateGeo, s * (vX + cosC * vSpan), spineY + 0.08 + sinC * vSpan, vZ + 0.54, 0, 0, s * vWingCant, 0.18, 0.18, 0.94);
+        stamp(buckets.accent, bevelPlateGeo, s * (vX + cosC * vSpan), spineY + 0.18 + sinC * vSpan, vZ + 0.54, 0, 0, s * vWingCant, 0.14, 0.06, 0.68);
+        if (lightLvl >= 8) {
+          stamp(s === -1 ? buckets.navPort : buckets.navStbd, ledPipGeo, s * (vX + cosC * vSpan), spineY + 0.08 + sinC * vSpan, vZ + 1.02);
+        }
+      }
+    }
+  }
+
+  if (finLvl >= 7) {
+    const canardZ = Math.min(cockpitPos.z - 0.55, nosePos.z + 2.15);
+    const canardIz = Math.max(2, Math.min(SHIP_GRID - 2, Math.round(canardZ / DZ + (SHIP_GRID - 1) * 0.5)));
+    let canardX = 0.72;
+    for (let ix = SHIP_GRID - 1; ix >= midR; ix--) {
+      if (topOccupiedIy(ix, canardIz) >= 0) {
+        canardX = Math.max(0.62, cellCenterX(ix) - 0.08);
+        break;
+      }
+    }
+    if (placeSymIfClear(canardX + 0.48, nosePos.y + 0.04, canardZ + 0.18, 0.52, 0.12, 0.42, 'canard', 0.06)) {
+      const canardR = trackProto(createSweptFinGeo(1.04 * finSweepBias, 0.84, 0.38, 0.34, 0.08, 1));
+      const canardL = trackProto(createSweptFinGeo(1.04 * finSweepBias, 0.84, 0.38, 0.34, 0.08, -1));
+      stamp(buckets.midArmor, canardR, canardX, nosePos.y + 0.04, canardZ, 0, 0, -0.14);
+      stamp(buckets.midArmor, canardL, -canardX, nosePos.y + 0.04, canardZ, 0, 0, 0.14);
+    }
+    if (placeSymIfClear(0.96, cockpitPos.y + 0.12, cockpitPos.z + 0.72, 0.10, 0.18, 0.28, 'cheek-fin', 0.05)) {
+      for (const s of [-1, 1]) {
+        stamp(buckets.midArmor, bevelPlateGeo, s * 0.96, cockpitPos.y + 0.12, cockpitPos.z + 0.72, 0.18, s * -0.25, s * -0.56, 0.07, 0.28, 0.52);
+      }
+    }
+  }
+
+  // ULTRA (>= 10): Outer Main-Wing Extension Branches (clear of outboard engines!)
+  if (finLvl >= 10) {
+    const extSpan = seedRange(510, 1.25, 1.85);
+    const extDihedral = seedRange(511, -0.16, 0.18);
+    if (placeSymIfClear(wingtipPos.x + extSpan * 0.5, wingtipPos.y, wingtipPos.z + 0.18, extSpan * 0.52, 0.22, 0.78, 'ext-wing', 0.04, new Set(['winglet']))) {
+      const extWingR = trackProto(createSweptFinGeo(extSpan, 1.50, 0.70, 0.65 * finSweepBias, 0.15, 1));
+      const extWingL = trackProto(createSweptFinGeo(extSpan, 1.50, 0.70, 0.65 * finSweepBias, 0.15, -1));
+      stamp(buckets.primary, extWingR, wingtipPos.x - 0.22, wingtipPos.y - 0.04, wingtipPos.z - 0.12, 0, 0, extDihedral);
+      stamp(buckets.primary, extWingL, -wingtipPos.x + 0.22, wingtipPos.y - 0.04, wingtipPos.z - 0.12, 0, 0, -extDihedral);
+
+      const tipX = wingtipPos.x - 0.22 + Math.cos(extDihedral) * extSpan;
+      const tipY = wingtipPos.y - 0.04 + Math.sin(extDihedral) * extSpan;
+      const tipZ = wingtipPos.z + 0.54 * finSweepBias;
+      for (const s of [-1, 1]) {
+        stamp(buckets.ceramic, bevelPlateGeo, s * tipX, tipY, tipZ, 0, 0, 0, 0.24, 0.24, 1.34);
+        stamp(buckets.accent, bevelPlateGeo, s * tipX, tipY + 0.14, tipZ, 0, 0, 0, 0.20, 0.07, 0.92);
+        stamp(buckets.midArmor, bevelPlateGeo, s * (wingtipPos.x + extSpan * 0.45), tipY + 0.08, tipZ - 0.15, 0, s * -0.25, s * extDihedral, extSpan * 0.50, 0.19, 0.54);
+        if (lightLvl >= 6) {
+          stamp(s === -1 ? buckets.navPort : buckets.navStbd, bulbGeo, s * (tipX + 0.14), tipY, tipZ - 0.56);
+        }
+      }
+    }
+  }
+
+  // ULTRA (>= 13): Lower Ventral X-Fork Stabilizer Blades + Mid-Wing Vertical Fences
+  if (finLvl >= 13) {
+    const forkAngle = -seedRange(515, 0.56, 0.80);
+    const keelY = sternCenterY - 0.36;
+    if (placeSymIfClear(0.95, keelY - 0.35, maxRearZ - 1.15, 0.48, 0.48, 0.62, 'x-fork', 0.06)) {
+      const forkR = trackProto(createSweptFinGeo(1.24, 1.22, 0.56, 0.54, 0.10, 1));
+      const forkL = trackProto(createSweptFinGeo(1.24, 1.22, 0.56, 0.54, 0.10, -1));
+      stamp(buckets.ceramic, forkR, 0.64, keelY, maxRearZ - 1.15, 0, 0, forkAngle);
+      stamp(buckets.ceramic, forkL, -0.64, keelY, maxRearZ - 1.15, 0, 0, -forkAngle);
+    }
+
+    const fenceX = Math.max(1.45, wingtipPos.x * 0.62);
+    if (placeSymIfClear(fenceX, wingtipPos.y + 0.42, wingtipPos.z + 0.08, 0.12, 0.38, 0.65, 'wing-fence', 0.06)) {
+      const fenceR = trackProto(createSweptFinGeo(0.68, 1.32, 0.60, 0.34, 0.08, 1));
+      const fenceL = trackProto(createSweptFinGeo(0.68, 1.32, 0.60, 0.34, 0.08, -1));
+      stamp(buckets.midArmor, fenceR, fenceX, wingtipPos.y + 0.12, wingtipPos.z + 0.08, 0, 0, 1.45);
+      stamp(buckets.midArmor, fenceL, -fenceX, wingtipPos.y + 0.12, wingtipPos.z + 0.08, 0, 0, -1.45);
+    }
+  }
+
+  // =========================================================================
+  // 9. TOURELLES, RADAR & ANTENNES (strictly clear of cockpit & each other!)
+  // =========================================================================
+  const asymWhipSide = seedFloat(601) > 0.5 ? -1 : 1;
+
+  if (antLvl >= 1 && placeSymIfClear(0, nosePos.y, nosePos.z - 0.35, 0.14, 0.12, 0.68, 'pitot', 0.04)) {
+    stamp(buckets.engineMetal, pitotGeo, 0, nosePos.y, nosePos.z - 0.45);
+    stamp(buckets.ceramic, bevelPlateGeo, 0, nosePos.y, nosePos.z + 0.25, 0, 0, 0, 0.18, 0.16, 0.32);
+  }
+
+  if (antLvl >= 4) {
+    // Dorsal circular radar turret drum — try candidate spots aft of the cockpit until completely clear!
+    const dishCandidates = [
+      spineZ - 0.15,
+      cockpitPos.z + cLen * 0.85 + 0.72,
+      spineZ + 0.75,
+    ];
+    for (const dzCand of dishCandidates) {
+      const clampedZ = Math.min(rearHullZ - 0.9, dzCand);
+      const dishIz = Math.max(4, Math.min(SHIP_GRID - 4, Math.round(clampedZ / DZ + (SHIP_GRID - 1) * 0.5)));
+      const dishIy = topOccupiedIy(midL, dishIz);
+      const dishY = (dishIy >= 0 ? cellCenterY(dishIy) + DY * 0.46 : spineY + 0.18) + 0.14;
+      if (placeSymIfClear(0, dishY + 0.08, clampedZ, 0.46, 0.22, 0.46, 'radar-dish', 0.06, new Set(['spine']))) {
+        stamp(buckets.ceramic, dishBaseGeo, 0, dishY, clampedZ);
+        stamp(buckets.engineMetal, dishHubGeo, 0, dishY + 0.11, clampedZ);
+        stamp(buckets.engineMetal, dishRimGeo, 0, dishY + 0.06, clampedZ);
+        break;
+      }
+    }
+
+    // Swept dorsal comms mast offset cleanly to the side away from the radar dish!
+    const mx = -asymWhipSide * 0.56;
+    const my = spineY + 0.26;
+    const mz = spineZ + 0.55;
+    if (placeSymIfClear(mx, my + 0.26, mz + 0.08, 0.18, 0.36, 0.22, 'comms-mast', 0.08)) {
+      stamp(buckets.ceramic, bevelPlateGeo, mx, my, mz, 0, 0, 0, 0.16, 0.10, 0.26);
+      stamp(buckets.engineMetal, mastWhipGeo, mx, my + 0.32, mz + 0.1, 0.28, 0, 0, 1.0, 0.65, 1.0);
+      stamp(buckets.accent, bevelPlateGeo, mx, my + 0.58, mz + 0.20, 0, 0, 0, 0.34, 0.04, 0.06);
+    }
+  }
+
+  if (antLvl >= 7) {
+    // Asymmetric aft whip antenna placed cleanly away from mast & radar dish
+    const wx = asymWhipSide * 0.68;
+    const wz = spineZ + 0.85;
+    if (placeSymIfClear(wx, spineY + 0.62, wz + 0.18, 0.14, 0.58, 0.26, 'whip-ant', 0.08)) {
+      stamp(buckets.engineMetal, mastWhipGeo, wx, spineY + 0.56, wz, 0.32, 0, -asymWhipSide * 0.14, 0.9, 1.24, 0.9);
+      stamp(buckets.bayStrip, bulbGeo, wx + asymWhipSide * 0.09, spineY + 1.15, wz + 0.21, 0, 0, 0, 0.55, 0.55, 0.55);
+    }
+    // Blade antennas placed well aft of radar drum (never clipping into it!)
+    const bladeZ = spineZ + 1.25;
+    if (placeSymIfClear(0.58, spineY + 0.26, bladeZ, 0.08, 0.20, 0.14, 'blade-ant', 0.08)) {
+      for (const s of [-1, 1]) {
+        stamp(buckets.engineMetal, bladeAntGeo, s * 0.58, spineY + 0.24, bladeZ, 0.2, 0, 0);
+      }
+    }
+  }
+
+  // ULTRA (>= 9) or Tactique (>= 6): Twin Dorsal Wing-Shoulder Sensor/Point-Defense Turrets
+  if (antLvl >= 9 || (isTactical && antLvl >= 6)) {
+    const tIz = Math.max(minOccIz + 2, Math.min(maxOccIz - 2, Math.round(seedRange(610, SHIP_GRID * 0.36, SHIP_GRID * 0.62))));
+    const tIx = Math.max(midR + 2, Math.min(SHIP_GRID - 2, Math.round(seedRange(611, midR + 2, SHIP_GRID * 0.76))));
+    const tIy = topOccupiedIy(tIx, tIz);
+    const tx = tIy >= 0 ? cellCenterX(tIx) : Math.min(wingtipPos.x * 0.55, 1.85);
+    const ty = tIy >= 0 ? cellCenterY(tIy) + DY * 0.46 : spineY - 0.12;
+    const tz = tIy >= 0 ? cellCenterZ(tIz) : spineZ;
+    if (placeSymIfClear(tx, ty + 0.16, tz, 0.36, 0.28, 0.42, 'sensor-turret', 0.08)) {
+      addSensorTurret(tx, ty, tz, 0.92, false);
+      addSensorTurret(-tx, ty, tz, 0.92, false);
+    }
+  }
+
+  // Ventral Belly Sensor/Point-Defense Turret (from antLvl >= 5) + Wing-Root Ventral Turrets + Forward Whiskers
+  if (antLvl >= 5) {
+    const bellyIz = Math.max(minOccIz + 2, Math.min(maxOccIz - 3, Math.round(minOccIz + (maxOccIz - minOccIz) * 0.42)));
+    const botIy = bottomOccupiedIy(midL, bellyIz);
+    if (botIy >= 0) {
+      const by = cellCenterY(botIy) - DY * 0.46;
+      const bz = cellCenterZ(bellyIz);
+      if (placeSymIfClear(0, by - 0.18, bz, 0.38, 0.26, 0.44, 'belly-turret', 0.08)) {
+        addSensorTurret(0, by, bz, 1.0, true);
+      }
+    }
+  }
+  if (antLvl >= 9) {
+    const btIz = Math.max(minOccIz + 2, Math.min(maxOccIz - 2, Math.round(seedRange(614, SHIP_GRID * 0.38, SHIP_GRID * 0.64))));
+    const btIx = Math.max(midR + 2, Math.min(SHIP_GRID - 2, Math.round(seedRange(615, midR + 2, SHIP_GRID * 0.74))));
+    const btIy = bottomOccupiedIy(btIx, btIz);
+    if (btIy >= 0) {
+      const bx = cellCenterX(btIx);
+      const by = cellCenterY(btIy) - DY * 0.46;
+      const bz = cellCenterZ(btIz);
+      if (placeSymIfClear(bx, by - 0.16, bz, 0.34, 0.26, 0.42, 'ventral-sensor-turret', 0.08)) {
+        addSensorTurret(bx, by, bz, 0.88, true);
+        addSensorTurret(-bx, by, bz, 0.88, true);
+      }
+    }
+  }
+  if (antLvl >= 12) {
+    if (placeSymIfClear(0.48, nosePos.y - 0.04, nosePos.z + 0.45, 0.10, 0.08, 0.48, 'whiskers', 0.05)) {
+      for (const s of [-1, 1]) {
+        stamp(buckets.engineMetal, pitotGeo, s * 0.48, nosePos.y - 0.04, nosePos.z + 0.45, 0, 0, 0, 0.65, 0.65, 0.68);
+      }
+    }
+  }
+
+  // ULTRA (>= 14): Aft Dorsal Heavy Sensor Turret (strictly clear of radar dish & v-wing!)
+  if (antLvl >= 14) {
+    const aftZ = Math.min(rearHullZ - 1.15, spineZ + 1.55);
+    if (placeSymIfClear(0, spineY + 0.34, aftZ, 0.42, 0.32, 0.48, 'aft-turret', 0.08)) {
+      addSensorTurret(0, spineY + 0.22, aftZ, 1.04, false);
+    }
+  }
+
+  // =========================================================================
+  // 10. VENTS, OUÏES & RADIATEURS (zero overlap with engines/cockpit/lights!)
+  // =========================================================================
+  if (ventLvl >= 1) {
+    const vZ = Math.max(cockpitPos.z + cLen * 0.72, spineZ - 0.75);
+    if (placeSymIfClear(0.58, spineY + 0.11, vZ, 0.20, 0.12, 0.12, 'dorsal-vent', 0.05, new Set(['spine']))) {
+      for (const s of [-1, 1]) {
+        addLouverVent(s * 0.58, spineY + 0.11, vZ, 0.36, 0.15, 0.14, 3, -0.35, 0, 0);
+      }
+    }
+  }
+  if (ventLvl >= 4) {
+    // Stern horizontal radiator grill — only placed if clear of main engines!
+    if (placeSymIfClear(0, sternCenterY + 0.48, maxRearZ + 0.18, 0.56, 0.20, 0.12, 'stern-vent', 0.06)) {
+      addLouverVent(0, sternCenterY + 0.48, maxRearZ + 0.18, 1.04, 0.36, 0.14, 5, 0, 0, 0);
+      stamp(buckets.ceramic, bevelPlateGeo, 0, sternCenterY + 0.48, maxRearZ + 0.25, 0, 0, 0, 0.08, 0.38, 0.14);
+    }
+    // Ventral cooling louver vents / heat sinks on underside hull panels
+    const botVentMax = Math.min(isMobile || isCapitalOpt ? 4 : 6, Math.max(2, Math.floor((ventLvl - 2) * 0.55)));
+    let botVents = 0;
+    for (let i = 0; i < ventralFaces.length && botVents < botVentMax; i++) {
+      const f = ventralFaces[i];
+      if (f.ix < midR + 1 || f.iz < wingZMin || f.iz > wingZMax) continue;
+      if (f.iy !== bottomOccupiedIy(f.ix, f.iz)) continue;
+      if (detHash(f.ix, f.iy, f.iz, uSeed + 79) < 0.84 - (ventLvl / DETAIL_MAX) * 0.24) continue;
+      const x = cellCenterX(f.ix);
+      const y = cellCenterY(f.iy) - DY * 0.44;
+      const z = cellCenterZ(f.iz);
+      if (!placeSymIfClear(x, y - 0.06, z, 0.24, 0.10, 0.29, 'ventral-vent', 0.06)) continue;
+      addLouverVent(x, y, z, 0.44, 0.54, 0.12, 4, Math.PI * 0.5, 0, 0);
+      addLouverVent(-x, y, z, 0.44, 0.54, 0.12, 4, Math.PI * 0.5, 0, 0);
+      botVents += 2;
+    }
+  }
+  if (ventLvl >= 6) {
+    const sideVentMax = Math.min(8, Math.floor(ventLvl * 0.55));
+    let sideVents = 0;
+    for (let i = 0; i < sideFaces.length && sideVents < sideVentMax; i++) {
+      const f = sideFaces[i];
+      if (f.side !== 1 || f.iz < wingZMin || f.iz > wingZMax) continue;
+      if (detHash(f.ix, f.iy, f.iz, uSeed + 61) < 0.84 - (ventLvl / DETAIL_MAX) * 0.3) continue;
+      const x = cellCenterX(f.ix) + DX * 0.38;
+      const y = cellCenterY(f.iy);
+      const z = cellCenterZ(f.iz);
+      if (!placeSymIfClear(x, y, z, 0.10, 0.15, 0.28, 'side-vent', 0.06)) continue;
+      addLouverVent(x, y, z, 0.50, 0.26, 0.10, 3, 0, Math.PI * 0.5, 0);
+      addLouverVent(-x, y, z, 0.50, 0.26, 0.10, 3, 0, -Math.PI * 0.5, 0);
+      sideVents += 2;
+    }
+  }
+  if (ventLvl >= 9) {
+    const topVentMax = Math.min(8, Math.floor((ventLvl - 6) * 0.9));
+    let topVents = 0;
+    for (let i = 0; i < dorsalFaces.length && topVents < topVentMax; i++) {
+      const f = dorsalFaces[i];
+      if (f.ix < midR + 1 || f.iz < wingZMin || f.iz > wingZMax) continue;
+      if (detHash(f.ix, f.iy, f.iz, uSeed + 73) < 0.85 - (ventLvl / DETAIL_MAX) * 0.22) continue;
+      const x = cellCenterX(f.ix);
+      const y = cellCenterY(f.iy) + DY * 0.44;
+      const z = cellCenterZ(f.iz);
+      if (!placeSymIfClear(x, y + 0.06, z, 0.24, 0.10, 0.29, 'top-vent', 0.06)) continue;
+      addLouverVent(x, y, z, 0.44, 0.54, 0.12, 4, -Math.PI * 0.5, 0, 0);
+      addLouverVent(-x, y, z, 0.44, 0.54, 0.12, 4, -Math.PI * 0.5, 0, 0);
+      topVents += 2;
+    }
+  }
+  if (ventLvl >= 12) {
+    if (placeSymIfClear(0.92, spineY + 0.08, spineZ + 0.55, 0.22, 0.18, 0.58, 'heatsink', 0.06)) {
+      for (const s of [-1, 1]) {
+        for (let k = 0; k < 5; k++) {
+          stamp(
+            buckets.engineMetal,
+            bevelPlateGeo,
+            s * (0.76 + k * 0.08),
+            spineY + 0.08,
+            spineZ + 0.55,
+            0, 0, s * -0.18,
+            0.035, 0.26, 1.12,
+          );
+        }
+      }
+    }
+  }
+
+  // =========================================================================
+  // 11. ÉCLAIRAGES, FEUX DE POUPE & BALISES (clear of solid vents/engines!)
+  // =========================================================================
+  let strobeSpriteMat: THREE.SpriteMaterial | null = null;
+  if (lightLvl >= 1) {
+    stamp(buckets.navPort, bulbGeo, -wingtipPos.x - 0.08, wingtipPos.y + 0.05, wingtipPos.z - 0.12);
+    stamp(buckets.navStbd, bulbGeo, wingtipPos.x + 0.08, wingtipPos.y + 0.05, wingtipPos.z - 0.12);
+    stamp(buckets.navWhite, bevelPlateGeo, 0, spineY + 0.30, spineZ + 0.22, 0, 0, 0, 0.16, 0.065, 0.22);
+
+    strobeSpriteMat = trackMat(
+      new THREE.SpriteMaterial({
+        map: nozzleGlowTexture ?? plumeTexture,
+        color: new THREE.Color(1.4, 1.75, 2.2),
+        transparent: true,
+        opacity: 0.55,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false,
+      }),
+    );
+    const strobeSprite = new THREE.Sprite(strobeSpriteMat);
+    strobeSprite.position.set(0, spineY + 0.36, spineZ + 0.22);
+    strobeSprite.scale.setScalar(0.56);
+    bodyRoot.add(strobeSprite);
+  }
+  if (lightLvl >= 5 && placeSymIfClear(0.48, sternCenterY + 0.62, maxRearZ + 0.20, 0.20, 0.07, 0.08, 'tail-light', 0.04)) {
+    for (const s of [-1, 1]) {
+      stamp(buckets.engineMetal, bevelPlateGeo, s * 0.48, sternCenterY + 0.62, maxRearZ + 0.18, 0, 0, 0, 0.34, 0.095, 0.08);
+      stamp(buckets.tailBar, bevelPlateGeo, s * 0.48, sternCenterY + 0.62, maxRearZ + 0.23, 0, 0, 0, 0.25, 0.052, 0.06);
+    }
+    stamp(buckets.bayStrip, bevelPlateGeo, 0, sternCenterY + 0.62, maxRearZ + 0.21, 0, 0, 0, 0.32, 0.042, 0.06);
+  }
+  if (lightLvl >= 9) {
+    for (const s of [-1, 1]) {
+      stamp(buckets.bayStrip, ledPipGeo, s * 0.34, spineY + 0.18, spineZ + 0.82);
+    }
+  }
+  if (lightLvl >= 13) {
+    for (const s of [-1, 1]) {
+      stamp(buckets.navWhite, bulbGeo, s * 0.58, nosePos.y + 0.06, nosePos.z + 1.15, 0, 0, 0, 0.85, 0.85, 0.85);
+      stamp(buckets.bayStrip, bevelPlateGeo, s * (wingtipPos.x * 0.52), wingtipPos.y + 0.24, wingtipPos.z - 0.65, 0, 0, 0, 0.42, 0.036, 0.08);
+    }
+  }
+
+  // =========================================================================
+  // 11B. STRUCTURAL ARMOR RIBS & 4-STYLE BLASTER CANNON PODS (2..8, zero overlap!)
+  // =========================================================================
+  const metrics = computeShipMetrics(bp);
+  const blasterPairs = Math.max(1, Math.min(8, Math.floor(metrics.blasterCount / 2)));
+  const weaponHardpoints: THREE.Vector3[] = [];
+  const turretGroups: TurretRig[] = [];
+  const hangarBayPoints: THREE.Vector3[] = [];
+  const gridHalf = Math.floor(SHIP_GRID / 2);
+
+  // Armored corner/flank framing ribs (checked against AABB registry!)
   if (bp.armorGreebles >= 4) {
     const ribCount = metrics.fillRatio > 0.5 ? 3 : 2;
     for (let r = 0; r < ribCount; r++) {
-      const zFrac = 0.24 + (r / Math.max(1, ribCount - 1)) * 0.52;
+      const zFrac = 0.26 + (r / Math.max(1, ribCount - 1)) * 0.48;
       const iz = Math.max(minOccIz, Math.min(maxOccIz, Math.round(minOccIz + zFrac * Math.max(1, maxOccIz - minOccIz))));
       const rz = cellCenterZ(iz);
-      for (const s of [-1, 1]) {
-        // Find outermost occupied x at mid-height on this slice
-        let edgeIx = -1;
-        for (let ix = s > 0 ? SHIP_GRID - 1 : 0; s > 0 ? ix >= gridHalf : ix < gridHalf; ix -= s) {
-          let hitY = false;
-          for (let iy = 0; iy < SHIP_GRID; iy++) {
-            if (occ[vIndex(ix, iy, iz)]) {
-              hitY = true;
-              break;
-            }
-          }
-          if (hitY) {
-            edgeIx = ix;
+      let edgeIx = -1;
+      for (let ix = SHIP_GRID - 1; ix >= gridHalf; ix--) {
+        let hitY = false;
+        for (let iy = 0; iy < SHIP_GRID; iy++) {
+          if (occ[vIndex(ix, iy, iz)]) {
+            hitY = true;
             break;
           }
         }
-        if (edgeIx >= 0) {
-          const rx = cellCenterX(edgeIx) + s * DX * 0.44;
-          stamp(
-            buckets.midArmor,
-            bevelPlateGeo,
-            rx,
-            midHullY,
-            rz,
-            0,
-            0,
-            0,
-            0.22,
-            Math.max(0.55, halfSpanY * 1.12),
-            0.34,
-          );
+        if (hitY) {
+          edgeIx = ix;
+          break;
+        }
+      }
+      if (edgeIx >= 0) {
+        const rx = cellCenterX(edgeIx) + DX * 0.44;
+        const rh = Math.max(0.55, halfSpanY * 1.05);
+        if (!placeSymIfClear(rx, midHullY, rz, 0.14, rh * 0.5, 0.20, 'armor-rib', 0.04)) continue;
+        for (const s of [-1, 1]) {
+          stamp(buckets.midArmor, bevelPlateGeo, s * rx, midHullY, rz, 0, 0, 0, 0.22, rh, 0.34);
           if (bp.armorGreebles >= 9) {
-            stamp(
-              buckets.accent,
-              bevelPlateGeo,
-              rx + s * 0.09,
-              midHullY + halfSpanY * 0.28,
-              rz,
-              0,
-              0,
-              0,
-              0.08,
-              Math.max(0.24, halfSpanY * 0.36),
-              0.16,
-            );
+            stamp(buckets.accent, bevelPlateGeo, s * (rx + 0.09), midHullY + halfSpanY * 0.26, rz, 0, 0, 0, 0.08, Math.max(0.24, halfSpanY * 0.34), 0.16);
           }
         }
       }
     }
   }
 
-  // Sculpted plasma blaster cannon pod geometry & mounting helper
+  // 4 Distinct Weapon Pod Architectures (0: Plasma, 1: Railgun, 2: Gatling, 3: Double)
   const blasterBarrelGeo = trackProto(new THREE.CylinderGeometry(0.11, 0.145, 1.85, 8));
   blasterBarrelGeo.rotateX(Math.PI / 2);
+  const railBarGeo = trackProto(createBeveledBox(0.08, 0.12, 2.25, 0.015, 1.2, 1));
+  const gatlingBarrelGeo = trackProto(new THREE.CylinderGeometry(0.048, 0.052, 1.92, 6));
+  gatlingBarrelGeo.rotateX(Math.PI / 2);
+  const twinBarrelGeo = trackProto(new THREE.CylinderGeometry(0.072, 0.090, 1.72, 8));
+  twinBarrelGeo.rotateX(Math.PI / 2);
   const blasterShroudGeo = trackProto(createBeveledBox(0.46, 0.38, 1.35, 0.05, 1.4, 1));
   const blasterMuzzleRingGeo = trackProto(new THREE.TorusGeometry(0.13, 0.032, 6, 12));
+  const gatlingCollarGeo = trackProto(new THREE.TorusGeometry(0.125, 0.024, 6, 10));
 
   const mountBlasterPod = (x: number, y: number, z: number, caliber: number) => {
-    const c = Math.max(0.85, Math.min(1.55, caliber));
-    // Armored breech housing + heat-shield collar
-    stamp(buckets.ceramic, blasterShroudGeo, x, y, z + 0.35 * c, 0, 0, 0, c, c, c);
-    stamp(buckets.midArmor, bevelPlateGeo, x, y + 0.16 * c, z + 0.38 * c, 0, 0, 0, 0.32 * c, 0.12 * c, 1.05 * c);
-    // Heavy plasma rail barrel + muzzle accelerator ring + glowing plasma core
-    stamp(buckets.engineMetal, blasterBarrelGeo, x, y, z - 0.58 * c, 0, 0, 0, c, c, c);
-    stamp(buckets.accent, blasterMuzzleRingGeo, x, y, z - 1.12 * c, 0, 0, 0, c, c, c);
-    stamp(buckets.auxGlow, blasterMuzzleRingGeo, x, y, z - 1.42 * c, 0, 0, 0, c * 0.86, c * 0.86, c * 0.86);
-    // Export world-scaled local muzzle tip for CombatWorld
-    weaponHardpoints.push(new THREE.Vector3(x * bp.scale, y * bp.scale, (z - 1.56 * c) * bp.scale));
+    const c = Math.max(0.85, Math.min(1.50, caliber));
+    const shroudW = weaponStyle === 3 ? 1.28 : 1.0;
+    stamp(buckets.ceramic, blasterShroudGeo, x, y, z + 0.35 * c, 0, 0, 0, c * shroudW, c, c);
+    stamp(buckets.midArmor, bevelPlateGeo, x, y + 0.16 * c, z + 0.38 * c, 0, 0, 0, 0.32 * c * shroudW, 0.12 * c, 1.05 * c);
+
+    if (weaponStyle === 1) {
+      // Railgun: twin split electromagnetic rails with glowing central accelerator strip
+      for (const s of [-1, 1]) {
+        stamp(buckets.engineMetal, railBarGeo, x + s * 0.11 * c, y, z - 0.82 * c, 0, 0, 0, c, c, c);
+      }
+      stamp(buckets.auxGlow, bevelPlateGeo, x, y, z - 0.78 * c, 0, 0, 0, 0.05 * c, 0.04 * c, 1.9 * c);
+      stamp(buckets.accent, bevelPlateGeo, x, y, z - 1.55 * c, 0, 0, 0, 0.30 * c, 0.18 * c, 0.14 * c);
+      weaponHardpoints.push(new THREE.Vector3(x * bp.scale, y * bp.scale, (z - 1.95 * c) * bp.scale));
+    } else if (weaponStyle === 2) {
+      // Gatling: rotary tri-barrel cluster + stabilizer rings
+      for (let k = 0; k < 3; k++) {
+        const a = (k / 3) * Math.PI * 2 + Math.PI / 6;
+        stamp(
+          buckets.engineMetal,
+          gatlingBarrelGeo,
+          x + Math.cos(a) * 0.095 * c,
+          y + Math.sin(a) * 0.095 * c,
+          z - 0.68 * c,
+          0, 0, 0, c, c, c,
+        );
+      }
+      stamp(buckets.accent, gatlingCollarGeo, x, y, z - 0.92 * c, 0, 0, 0, c, c, c);
+      stamp(buckets.heatShield, gatlingCollarGeo, x, y, z - 1.38 * c, 0, 0, 0, c, c, c);
+      weaponHardpoints.push(new THREE.Vector3(x * bp.scale, y * bp.scale, (z - 1.66 * c) * bp.scale));
+    } else if (weaponStyle === 3) {
+      // Double: side-by-side twin rapid blaster barrels
+      for (const s of [-1, 1]) {
+        const bx = x + s * 0.145 * c;
+        stamp(buckets.engineMetal, twinBarrelGeo, bx, y, z - 0.56 * c, 0, 0, 0, c, c, c);
+        stamp(buckets.auxGlow, blasterMuzzleRingGeo, bx, y, z - 1.34 * c, 0, 0, 0, c * 0.62, c * 0.62, c * 0.62);
+      }
+      weaponHardpoints.push(new THREE.Vector3(x * bp.scale, y * bp.scale, (z - 1.48 * c) * bp.scale));
+    } else {
+      // Plasma (default): heavy cylindrical rail barrel + dual accelerator rings
+      stamp(buckets.engineMetal, blasterBarrelGeo, x, y, z - 0.58 * c, 0, 0, 0, c, c, c);
+      stamp(buckets.accent, blasterMuzzleRingGeo, x, y, z - 1.12 * c, 0, 0, 0, c, c, c);
+      stamp(buckets.auxGlow, blasterMuzzleRingGeo, x, y, z - 1.42 * c, 0, 0, 0, c * 0.86, c * 0.86, c * 0.86);
+      weaponHardpoints.push(new THREE.Vector3(x * bp.scale, y * bp.scale, (z - 1.56 * c) * bp.scale));
+    }
   };
 
-  // Place 1..4 symmetric pairs (2, 4, 6, 8 cannons) cleanly anchored to the sculpted hull silhouette
-  const cal = Math.min(1.45, 0.92 + (metrics.blasterCaliber - 0.85) * 0.42);
+  // Place 1..8 symmetric pairs cleanly anchored to hull & free of every other accessory!
+  const cal = Math.min(1.42, 0.90 + Math.min(2.0, metrics.blasterCaliber - 0.85) * 0.25);
   const pairSpecs: Array<{ xFrac: number; yFrac: number; zFrac: number }> = [
-    // Pair 1: Primary outboard flank/wing mounts
     { xFrac: 0.98, yFrac: -0.08, zFrac: 0.22 },
-    // Pair 2: Upper-prow heavy dorsal batteries
     { xFrac: 0.62, yFrac: 0.72, zFrac: 0.16 },
-    // Pair 3: Lower-flank ventral batteries
     { xFrac: 0.86, yFrac: -0.68, zFrac: 0.28 },
-    // Pair 4: Wide aft-shoulder broadside cannons
     { xFrac: 1.02, yFrac: 0.36, zFrac: 0.42 },
+    { xFrac: 1.04, yFrac: -0.34, zFrac: 0.52 },
+    { xFrac: 0.92, yFrac: 0.64, zFrac: 0.58 },
+    { xFrac: 1.02, yFrac: 0.08, zFrac: 0.68 },
+    { xFrac: 0.80, yFrac: -0.78, zFrac: 0.62 },
   ];
 
   for (let p = 0; p < blasterPairs; p++) {
@@ -2044,7 +2560,6 @@ export function buildCustomSpacecraft(
     const iz = Math.max(minOccIz, Math.min(maxOccIz, Math.round(targetZ / DZ + (SHIP_GRID - 1) * 0.5)));
     const iy = Math.max(minOccIy, Math.min(maxOccIy, Math.round((SHIP_GRID - 1) * 0.5 - targetY / DY)));
 
-    // Scan outward on +X near (iy, iz) so every pod seats solidly onto occupied hull voxels
     let foundIx = -1;
     let foundIy = iy;
     let foundIz = iz;
@@ -2068,33 +2583,160 @@ export function buildCustomSpacecraft(
     }
 
     const anchorX = foundIx >= 0 ? cellCenterX(foundIx) : Math.max(0.85, halfSpanX * 0.6);
-    const mountX = Math.max(0.85, anchorX + DX * 0.55);
-    const mountY = foundIx >= 0 ? cellCenterY(foundIy) : Math.max(minHullY, Math.min(maxHullY, targetY));
-    const mountZ = foundIx >= 0 ? cellCenterZ(foundIz) : Math.max(frontHullZ + 0.35, targetZ);
+    let mountX = Math.max(0.92, anchorX + DX * 0.62);
+    let mountY = foundIx >= 0 ? cellCenterY(foundIy) : Math.max(minHullY, Math.min(maxHullY, targetY));
+    let mountZ = foundIx >= 0 ? cellCenterZ(foundIz) : Math.max(frontHullZ + 0.35, targetZ);
 
-    // Armored mounting pylon joining blaster housing solidly into the hull flank
-    const pylonW = Math.max(0.45, Math.abs(mountX - anchorX) + 0.36);
+    // Nudge slightly outward/back if another accessory occupies this weapon slot
+    let cleared = false;
+    for (const [dxOff, dzOff, dyOff] of [[0, 0, 0], [0.42, 0, 0], [0, 0.72, 0], [0.35, 0, -0.35], [0.35, 0, 0.35]]) {
+      if (placeSymIfClear(mountX + dxOff, mountY + dyOff, mountZ - 0.3 * cal + dzOff, 0.32 * cal, 0.24 * cal, 1.15 * cal, 'blaster', 0.08, new Set(['armor-rib']))) {
+        mountX += dxOff;
+        mountY += dyOff;
+        mountZ += dzOff;
+        cleared = true;
+        break;
+      }
+    }
+    if (!cleared) continue;
+
+    const pylonW = Math.max(0.42, Math.abs(mountX - anchorX) + 0.36);
     for (const s of [-1, 1]) {
-      stamp(buckets.ceramic, bevelPlateGeo, s * (mountX - pylonW * 0.42), mountY, mountZ + 0.25 * cal, 0, 0, 0, pylonW, 0.22 * cal, 0.92 * cal);
+      stamp(buckets.ceramic, bevelPlateGeo, s * (mountX - pylonW * 0.42), mountY, mountZ + 0.25 * cal, 0, 0, 0, pylonW, 0.22 * cal, 0.90 * cal);
     }
 
     mountBlasterPod(-mountX, mountY, mountZ, cal);
     mountBlasterPod(mountX, mountY, mountZ, cal);
+  }
+  if (weaponHardpoints.length === 0) {
+    const fx = Math.max(0.75, halfSpanX * 0.45) * bp.scale;
+    const fy = midHullY * bp.scale;
+    const fz = frontHullZ * bp.scale;
+    weaponHardpoints.push(new THREE.Vector3(-fx, fy, fz), new THREE.Vector3(fx, fy, fz));
+  }
+
+  // =========================================================================
+  // 11C. ARTICULATED 360° ROTATING TURRETS (dorsal & ventral on large ships & carriers)
+  // =========================================================================
+  const turretGeos: THREE.BufferGeometry[] = [];
+  if (metrics.turretCount > 0 && !lightweight) {
+    const tScale = isHugeShip ? 0.96 : 0.78;
+    const baseGeo = new THREE.CylinderGeometry(0.32 * tScale, 0.40 * tScale, 0.18 * tScale, isCapitalOpt ? 6 : 8);
+    const domeGeo = new THREE.BoxGeometry(0.44 * tScale, 0.22 * tScale, 0.52 * tScale);
+    const barrelGeo = new THREE.CylinderGeometry(0.055 * tScale, 0.072 * tScale, 0.96 * tScale, 6);
+    barrelGeo.rotateX(Math.PI / 2);
+    turretGeos.push(baseGeo, domeGeo, barrelGeo);
+
+    const mountRotatingTurret = (px: number, py: number, pz: number, isVentral: boolean, phaseIdx: number) => {
+      const dirY = isVentral ? -1 : 1;
+      const yawPivot = new THREE.Group();
+      yawPivot.position.set(px, py, pz);
+
+      const baseMesh = new THREE.Mesh(baseGeo, ceramicDarkMat);
+      if (isVentral) baseMesh.rotation.x = Math.PI;
+      yawPivot.add(baseMesh);
+
+      const pitchPivot = new THREE.Group();
+      pitchPivot.position.set(0, dirY * 0.16 * tScale, 0);
+      yawPivot.add(pitchPivot);
+
+      const domeMesh = new THREE.Mesh(domeGeo, hullMidMat);
+      pitchPivot.add(domeMesh);
+
+      const barrelL = new THREE.Mesh(barrelGeo, engineMetalMat);
+      barrelL.position.set(-0.11 * tScale, dirY * 0.02 * tScale, -0.56 * tScale);
+      const barrelR = new THREE.Mesh(barrelGeo, engineMetalMat);
+      barrelR.position.set(0.11 * tScale, dirY * 0.02 * tScale, -0.56 * tScale);
+      pitchPivot.add(barrelL, barrelR);
+
+      bodyRoot.add(yawPivot);
+
+      turretGroups.push({
+        yawPivot,
+        pitchPivot,
+        muzzleLocal: new THREE.Vector3(0, dirY * 0.02 * tScale, -1.06 * tScale),
+        basePosLocal: new THREE.Vector3(px * bp.scale, (py + dirY * 0.16 * tScale) * bp.scale, pz * bp.scale),
+        yaw: 0,
+        pitch: dirY * 0.08,
+        cooldown: (phaseIdx * 0.14) % 0.65,
+        isVentral,
+      });
+    };
+
+    const totalPairs = Math.max(1, Math.min(4, Math.floor(metrics.turretCount / 2)));
+    const ventralPairCount = totalPairs >= 2 ? 1 : 0;
+    const dorsalPairCount = totalPairs - ventralPairCount;
+
+    for (let tp = 0; tp < dorsalPairCount; tp++) {
+      const zFrac = 0.24 + (tp / Math.max(1, dorsalPairCount)) * 0.54;
+      const targetZ = frontHullZ + hullLenZ * zFrac;
+      const iz = Math.max(minOccIz, Math.min(maxOccIz, Math.round(targetZ / DZ + (SHIP_GRID - 1) * 0.5)));
+      const xFrac = tp % 2 === 0 ? 0.48 : 0.76;
+      let tx = Math.max(0.9, halfSpanX * xFrac);
+      const ix = Math.max(midR, Math.min(SHIP_GRID - 1, Math.round(tx / DX + (SHIP_GRID - 1) * 0.5)));
+      const topIy = topOccupiedIy(ix, iz);
+      const ty = (topIy >= 0 ? cellCenterY(topIy) + DY * 0.48 : maxHullY) + 0.09 * tScale;
+      const tz = cellCenterZ(iz);
+      if (topIy < 0) tx = Math.max(0.7, halfSpanX * 0.35);
+      if (!placeSymIfClear(tx, ty + 0.16 * tScale, tz, 0.42 * tScale, 0.26 * tScale, 0.52 * tScale, 'rot-turret', 0.06)) continue;
+
+      mountRotatingTurret(-tx, ty, tz, false, tp * 2);
+      mountRotatingTurret(tx, ty, tz, false, tp * 2 + 1);
+    }
+
+    // Ventral 360° rotating turret pair on larger warships/cruisers/carriers!
+    for (let vp = 0; vp < ventralPairCount; vp++) {
+      const zFrac = 0.38;
+      const targetZ = frontHullZ + hullLenZ * zFrac;
+      const iz = Math.max(minOccIz, Math.min(maxOccIz, Math.round(targetZ / DZ + (SHIP_GRID - 1) * 0.5)));
+      let vx = Math.max(0.85, halfSpanX * 0.46);
+      const ix = Math.max(midR, Math.min(SHIP_GRID - 1, Math.round(vx / DX + (SHIP_GRID - 1) * 0.5)));
+      const botIy = bottomOccupiedIy(ix, iz);
+      const vy = (botIy >= 0 ? cellCenterY(botIy) - DY * 0.48 : minHullY) - 0.09 * tScale;
+      const vz = cellCenterZ(iz);
+      if (botIy < 0) vx = Math.max(0.68, halfSpanX * 0.32);
+      if (!placeSymIfClear(vx, vy - 0.16 * tScale, vz, 0.42 * tScale, 0.26 * tScale, 0.52 * tScale, 'rot-turret-ventral', 0.06)) continue;
+
+      mountRotatingTurret(-vx, vy, vz, true, 6 + vp * 2);
+      mountRotatingTurret(vx, vy, vz, true, 7 + vp * 2);
+    }
+  }
+
+  // =========================================================================
+  // 11D. CARRIER FIGHTER HANGAR BAYS (visible illuminated launch decks)
+  // =========================================================================
+  if (metrics.isCarrier) {
+    const bayZ = frontHullZ + hullLenZ * 0.42;
+    const bayY = midHullY - halfSpanY * 0.12;
+    const bayX = Math.max(1.4, halfSpanX * 0.88);
+    for (const s of [-1, 1]) {
+      // Dark recessed launch mouth framed by glowing guide strips
+      stamp(buckets.ceramic, bevelPlateGeo, s * bayX, bayY, bayZ, 0, 0, 0, 0.56, 0.78, 2.65);
+      stamp(buckets.midArmor, bevelPlateGeo, s * (bayX + 0.14), bayY + 0.42, bayZ, 0, 0, 0, 0.68, 0.12, 2.85);
+      stamp(buckets.midArmor, bevelPlateGeo, s * (bayX + 0.14), bayY - 0.42, bayZ, 0, 0, 0, 0.68, 0.12, 2.85);
+      stamp(buckets.bayStrip, bevelPlateGeo, s * (bayX + 0.24), bayY + 0.34, bayZ, 0, 0, 0, 0.12, 0.06, 2.45);
+      stamp(buckets.bayStrip, bevelPlateGeo, s * (bayX + 0.24), bayY - 0.34, bayZ, 0, 0, 0, 0.12, 0.06, 2.45);
+      stamp(buckets.accent, bevelPlateGeo, s * (bayX + 0.28), bayY, bayZ - 1.24, 0, 0, 0, 0.08, 0.72, 0.14);
+      hangarBayPoints.push(
+        new THREE.Vector3(s * (bayX + 0.45) * bp.scale, bayY * bp.scale, bayZ * bp.scale),
+      );
+    }
   }
 
   // =========================================================================
   // 12. MERGE STATIC MICRO-DETAIL BUCKETS INTO SINGLE BATCHED DRAW CALLS
   // =========================================================================
   const mergedGeos: THREE.BufferGeometry[] = [];
+  const allowShadows = !isHugeShip && !isMobile;
   const attachMerged = (bucket: THREE.BufferGeometry[], mat: THREE.Material, order = 0) => {
     const merged = mergeList(bucket);
     bucket.forEach((g) => g.dispose());
     if (merged) {
       mergedGeos.push(merged);
       const mesh = new THREE.Mesh(merged, mat);
-      const isStructural = order === 0;
+      const isStructural = order === 0 && allowShadows;
       mesh.castShadow = isStructural;
-      mesh.receiveShadow = isStructural;
+      mesh.receiveShadow = order === 0;
       mesh.renderOrder = order;
       bodyRoot.add(mesh);
     }
@@ -2119,6 +2761,8 @@ export function buildCustomSpacecraft(
   return {
     group: root,
     weaponHardpoints,
+    turretGroups,
+    hangarBayPoints,
     updateThrusters(
       throttle: number,
       cruiseFactor: number,
@@ -2136,17 +2780,17 @@ export function buildCustomSpacecraft(
       plumeCoreMat.uniforms.uPower.value = thrustT;
       plumeCoreMat.uniforms.uCruise.value = cruiseT;
 
-      thermalRingMat.color.copy(thrusterColor).multiplyScalar(0.36 + thrustT * 0.78 + cruiseT * 0.42);
-      thermalRingMat.opacity = Math.min(0.90, 0.14 + thrustT * 0.46 + cruiseT * 0.24);
-      auxGlowMat.color.copy(thrusterColor).multiplyScalar(0.34 + thrustT * 0.68 + cruiseT * 0.40);
+      thermalRingMat.color.copy(thrusterColor).multiplyScalar(0.55 + thrustT * 1.15 + cruiseT * 0.65);
+      thermalRingMat.opacity = Math.min(0.96, 0.24 + thrustT * 0.56 + cruiseT * 0.22);
+      auxGlowMat.color.copy(thrusterColor).multiplyScalar(0.52 + thrustT * 1.05 + cruiseT * 0.58);
 
       const bendX = Math.max(-0.42, Math.min(0.42, (angVel?.y ?? 0) * 0.45));
       const bendY = Math.max(-0.34, Math.min(0.34, -(angVel?.x ?? 0) * 0.4));
       plumeOuterMat.uniforms.uTurnBend.value.set(bendX, bendY);
       plumeCoreMat.uniforms.uTurnBend.value.set(bendX * 0.72, bendY * 0.72);
 
-      const powerLen = Math.max(0.24, 0.26 + thrustT * 1.18 + cruiseT * 1.38 - brakeFactor * 0.24);
-      const flare = 0.84 + thrustT * 0.18 + cruiseT * 0.24;
+      const powerLen = Math.max(0.36, 0.48 + thrustT * 2.55 + cruiseT * 2.85 - brakeFactor * 0.32);
+      const flare = 0.96 + thrustT * 0.42 + cruiseT * 0.48;
       for (let i = 0; i < plumeGroups.length; i++) {
         plumeGroups[i].scale.set(flare, flare, powerLen);
       }
@@ -2165,6 +2809,7 @@ export function buildCustomSpacecraft(
       plumeCoreGeo.dispose();
       plumeOuterGeo.dispose();
       mergedGeos.forEach((g) => g.dispose());
+      turretGeos.forEach((g) => g.dispose());
       materials.forEach((m) => m.dispose());
       pbr?.dispose();
     },

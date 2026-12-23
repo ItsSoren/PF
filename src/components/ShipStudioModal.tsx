@@ -27,14 +27,20 @@ import {
   computeShipMetrics,
   type CustomShipBlueprint,
   DETAIL_MAX,
+  DETAIL_STYLE_LABELS,
   detailToPercent,
   encodeShipCode,
+  ENGINE_STYLE_LABELS,
   FINISH_LABELS,
+  getBlueprintGridSize,
+  getBlueprintStyles,
+  gridSizeForScale,
   LIVERY_LABELS,
   MAX_SHIP_BLASTERS,
   MAX_SHIP_MISSILES,
   paintGridLine,
   pruneDetachedVoxels,
+  resizeBlueprintGrid,
   rollDeterministicSeed,
   SEED_MAX,
   SHIP_GRID,
@@ -46,6 +52,8 @@ import {
   type ShipViewAxis,
   SMOOTH_LABELS,
   THRUSTER_TINTS,
+  WEAPON_STYLE_LABELS,
+  withBlueprintStyle,
 } from '../engine/shipBlueprint';
 import { buildSpacecraft, type SpacecraftAssembly } from '../engine/shipBuilder';
 import { createSpaceTextures } from '../engine/textures';
@@ -104,7 +112,7 @@ const QUICK_COLORS = [
   '#FDE047',
 ];
 
-const PRESET_ORDER: ShipPresetKey[] = ['eolex', 'catamaran', 'arrow', 'delta', 'corvette', 'monolith'];
+const PRESET_ORDER: ShipPresetKey[] = ['eolex', 'catamaran', 'arrow', 'delta', 'corvette', 'monolith', 'carrier'];
 
 interface SilhouetteCanvasProps {
   axis: ShipViewAxis;
@@ -187,7 +195,8 @@ function SilhouetteCanvas({
 
     ctx.save();
     ctx.scale(dpr, dpr);
-    const cell = cssSize / SHIP_GRID;
+    const G = Math.max(SHIP_GRID, Math.round(Math.sqrt(grid.length || SHIP_GRID * SHIP_GRID)));
+    const cell = cssSize / G;
 
     // Background
     ctx.fillStyle = '#04070D';
@@ -195,9 +204,9 @@ function SilhouetteCanvas({
 
     // Subtle orthogonal intersection guide zone (shows where other views have mass)
     ctx.fillStyle = 'rgba(56, 189, 248, 0.055)';
-    for (let r = 0; r < SHIP_GRID; r++) {
+    for (let r = 0; r < G; r++) {
       if (!rowGuide[r]) continue;
-      for (let c = 0; c < SHIP_GRID; c++) {
+      for (let c = 0; c < G; c++) {
         if (colGuide[c]) {
           ctx.fillRect(c * cell, r * cell, cell, cell);
         }
@@ -205,9 +214,9 @@ function SilhouetteCanvas({
     }
 
     // Filled cells (detached floating island cells highlighted unmistakably in red-orange)
-    for (let r = 0; r < SHIP_GRID; r++) {
-      for (let c = 0; c < SHIP_GRID; c++) {
-        const idx = r * SHIP_GRID + c;
+    for (let r = 0; r < G; r++) {
+      for (let c = 0; c < G; c++) {
+        const idx = r * G + c;
         if (!grid[idx]) continue;
         const isDetached = Boolean(detachedMask?.[idx]);
         ctx.fillStyle = isDetached ? '#fb7185' : fillColor;
@@ -220,8 +229,8 @@ function SilhouetteCanvas({
       }
     }
 
-    // Crisp fine 24×24 grid + major 4-cell guides (old 12×12 = 2×2 blocks)
-    for (let i = 1; i < SHIP_GRID; i++) {
+    // Crisp fine N×N grid (24×24 up to 36×36) + major 4-cell guides
+    for (let i = 1; i < G; i++) {
       const pos = i * cell;
       const isMajor = i % 4 === 0;
       ctx.strokeStyle = isMajor ? 'rgba(148, 163, 184, 0.30)' : 'rgba(100, 116, 139, 0.16)';
@@ -248,9 +257,10 @@ function SilhouetteCanvas({
   }, [grid, rowGuide, colGuide, detachedMask, fillColor, mirrorX, meta.symmetric, resizeTick]);
 
   const resolveCell = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const G = Math.max(SHIP_GRID, Math.round(Math.sqrt(grid.length || SHIP_GRID * SHIP_GRID)));
     const rect = e.currentTarget.getBoundingClientRect();
-    const col = Math.max(0, Math.min(SHIP_GRID - 1, Math.floor(((e.clientX - rect.left) / Math.max(1, rect.width)) * SHIP_GRID)));
-    const row = Math.max(0, Math.min(SHIP_GRID - 1, Math.floor(((e.clientY - rect.top) / Math.max(1, rect.height)) * SHIP_GRID)));
+    const col = Math.max(0, Math.min(G - 1, Math.floor(((e.clientX - rect.left) / Math.max(1, rect.width)) * G)));
+    const row = Math.max(0, Math.min(G - 1, Math.floor(((e.clientY - rect.top) / Math.max(1, rect.height)) * G)));
     return { row, col };
   };
 
@@ -507,18 +517,20 @@ export function ShipStudioModal({
   };
   const shipCode = useMemo(() => encodeShipCode(draft), [draft]);
 
-  // Precompute active row/col projections for ghost cross-axis guides
+  // Precompute active row/col projections for ghost cross-axis guides (dynamic 24..36 grid!)
+  const activeGridSize = getBlueprintGridSize(draft);
   const guides = useMemo(() => {
-    const zFromSide = new Array<boolean>(SHIP_GRID).fill(false);
-    const yFromSide = new Array<boolean>(SHIP_GRID).fill(false);
-    const xFromTop = new Array<boolean>(SHIP_GRID).fill(false);
-    const zFromTop = new Array<boolean>(SHIP_GRID).fill(false);
-    const xFromFront = new Array<boolean>(SHIP_GRID).fill(false);
-    const yFromFront = new Array<boolean>(SHIP_GRID).fill(false);
+    const G = activeGridSize;
+    const zFromSide = new Array<boolean>(G).fill(false);
+    const yFromSide = new Array<boolean>(G).fill(false);
+    const xFromTop = new Array<boolean>(G).fill(false);
+    const zFromTop = new Array<boolean>(G).fill(false);
+    const xFromFront = new Array<boolean>(G).fill(false);
+    const yFromFront = new Array<boolean>(G).fill(false);
 
-    for (let r = 0; r < SHIP_GRID; r++) {
-      for (let c = 0; c < SHIP_GRID; c++) {
-        const i = r * SHIP_GRID + c;
+    for (let r = 0; r < G; r++) {
+      for (let c = 0; c < G; c++) {
+        const i = r * G + c;
         if (draft.side[i]) {
           yFromSide[r] = true;
           zFromSide[c] = true;
@@ -538,7 +550,7 @@ export function ShipStudioModal({
       side: { row: yFromFront, col: zFromTop },
       front: { row: yFromSide, col: xFromTop },
     };
-  }, [draft.top, draft.side, draft.front]);
+  }, [draft.top, draft.side, draft.front, activeGridSize]);
 
   const pushHistory = useCallback(() => {
     setHistory((prev) => [...prev.slice(-18), cloneBlueprint(draft)]);
@@ -565,7 +577,8 @@ export function ShipStudioModal({
     setDraft((prev) => {
       const next = cloneBlueprint(prev);
       next.mode = 'custom';
-      next[activeAxis] = new Array<boolean>(SHIP_GRID * SHIP_GRID).fill(false);
+      const G = getBlueprintGridSize(next);
+      next[activeAxis] = new Array<boolean>(G * G).fill(false);
       return next;
     });
   }, [activeAxis, pushHistory]);
@@ -575,7 +588,8 @@ export function ShipStudioModal({
     setDraft((prev) => {
       const next = cloneBlueprint(prev);
       next.mode = 'custom';
-      next[activeAxis] = new Array<boolean>(SHIP_GRID * SHIP_GRID).fill(true);
+      const G = getBlueprintGridSize(next);
+      next[activeAxis] = new Array<boolean>(G * G).fill(true);
       return next;
     });
   }, [activeAxis, pushHistory]);
@@ -594,7 +608,17 @@ export function ShipStudioModal({
   }, [pushHistory]);
 
   const updateField = useCallback(<K extends keyof CustomShipBlueprint>(key: K, value: CustomShipBlueprint[K]) => {
-    setDraft((prev) => ({ ...prev, mode: 'custom', [key]: value }));
+    setDraft((prev) => {
+      const next: CustomShipBlueprint = { ...prev, mode: 'custom', [key]: value };
+      if (key === 'scale') {
+        const sc = Number(value);
+        const targetG = gridSizeForScale(sc);
+        const resized = resizeBlueprintGrid(next, targetG);
+        if (sc >= 12 && resized.isCarrier === undefined) resized.isCarrier = true;
+        return resized;
+      }
+      return next;
+    });
   }, []);
 
   // Isolated 3D Hangar Turntable with RoomEnvironment IBL + 3-point warm/cool studio lighting
@@ -625,7 +649,7 @@ export function ShipStudioModal({
     renderer.domElement.style.display = 'block';
 
     const scene = new THREE.Scene();
-    scene.fog = new THREE.FogExp2(0x060a12, 0.011);
+    scene.fog = new THREE.FogExp2(0x060a12, 0.00045);
 
     // Procedural RoomEnvironment studio reflection map (makes metallic hulls & cockpit glass gleam!)
     const pmrem = new THREE.PMREMGenerator(renderer);
@@ -633,28 +657,33 @@ export function ShipStudioModal({
     scene.environment = envTarget.texture;
     pmrem.dispose();
 
-    // Subtle hangar deck grid
+    // Subtle hangar deck grid (scaled dynamically to match x0.5..x25 ships)
     const grid = new THREE.GridHelper(38, 19, 0x22416b, 0x0f1a2d);
+    grid.name = 'hangarGrid';
     grid.position.y = -4.6;
     scene.add(grid);
 
-    // Balanced 3-point warm/cool aerospace lighting rig
+    // Balanced 4-point warm/cool aerospace lighting rig including underside hangar deck bounce
     const key = new THREE.DirectionalLight(0xfff3de, 2.35);
     key.position.set(16, 20, -14);
     scene.add(key);
 
-    const fill = new THREE.HemisphereLight(0x7dd3fc, 0x10192b, 0.95);
+    const fill = new THREE.HemisphereLight(0x7dd3fc, 0x223859, 1.05);
     scene.add(fill);
 
     const rim = new THREE.DirectionalLight(0x38bdf8, 1.45);
     rim.position.set(-16, 9, 18);
     scene.add(rim);
 
+    const underFill = new THREE.DirectionalLight(0x6fb1ff, 0.88);
+    underFill.position.set(-10, -20, 12);
+    scene.add(underFill);
+
     const holder = new THREE.Group();
     scene.add(holder);
     shipHolderRef.current = holder;
 
-    const camera = new THREE.PerspectiveCamera(42, 16 / 9, 0.2, 240);
+    const camera = new THREE.PerspectiveCamera(42, 16 / 9, 0.4, 3400);
     const textures = createSpaceTextures(3572294, maxAnisoRef.current);
     texturesRef.current = textures;
 
@@ -760,7 +789,13 @@ export function ShipStudioModal({
         activeAssemblyRef.current = asm;
         const m = computeShipMetrics(draft);
         const diag = Math.hypot(m.widthMeters, m.heightMeters, m.lengthMeters);
-        orbitRef.current.dist = Math.max(10, Math.min(58, Math.max(15.5, diag * 1.15)));
+        orbitRef.current.dist = Math.max(10, Math.min(1100, Math.max(15.5, diag * 1.18)));
+        const gridObj = holder.parent?.getObjectByName('hangarGrid');
+        if (gridObj) {
+          const gScale = Math.max(1, Math.min(28, diag / 14));
+          gridObj.scale.set(gScale, 1, gScale);
+          gridObj.position.y = -Math.max(4.6, m.heightMeters * 0.62);
+        }
       } catch {
         // ignore transient preview build error
       }
@@ -793,7 +828,8 @@ export function ShipStudioModal({
     }
   };
   const handleZoom = (delta: number) => {
-    orbitRef.current.dist = Math.max(8, Math.min(48, orbitRef.current.dist + delta));
+    const step = delta * Math.max(1, orbitRef.current.dist / 22);
+    orbitRef.current.dist = Math.max(8, Math.min(1400, orbitRef.current.dist + step));
   };
 
   const applyDensityPreset = useCallback((level: number) => {
@@ -1023,28 +1059,28 @@ export function ShipStudioModal({
           <span className="font-medium text-sky-50">
             Échelle ·{' '}
             <span className="font-telemetry text-sky-300">
-              {metrics.widthMeters.toFixed(1)}×{metrics.heightMeters.toFixed(1)}×{metrics.lengthMeters.toFixed(1)} m
+              {metrics.widthMeters.toFixed(0)}×{metrics.heightMeters.toFixed(0)}×{metrics.lengthMeters.toFixed(0)} m
             </span>
           </span>
           <span className="inline-flex items-center gap-1 font-telemetry text-[11px] font-semibold text-amber-300">
             <Crosshair className="h-3 w-3" aria-hidden="true" />
-            {metrics.blasterCount}/{MAX_SHIP_BLASTERS} blasters · {draft.scale.toFixed(2)}×
+            {metrics.blasterCount} canons{metrics.turretCount > 0 ? ` · ${metrics.turretCount} tour.` : ''} · {draft.scale.toFixed(draft.scale >= 3 ? 0 : 2)}×
           </span>
         </div>
         <input
           type="range"
           min={SHIP_SCALE_MIN}
           max={SHIP_SCALE_MAX}
-          step={SHIP_SCALE_STEP}
+          step={draft.scale >= 3 ? 0.5 : SHIP_SCALE_STEP}
           value={draft.scale}
           onChange={(e) => updateField('scale', Number(e.target.value))}
           className="astraea-slider w-full"
           aria-label="Échelle globale du vaisseau"
         />
-        <div className="mt-1 flex justify-between text-[9.5px] text-sky-200/55">
-          <span>0,5× (léger, rapide)</span>
-          <span>Vol. {Math.round(metrics.fillRatio * 100)}% · Élancement {metrics.slenderness.toFixed(2)}</span>
-          <span>2,5× (lourd, max {MAX_SHIP_BLASTERS} canons)</span>
+        <div className="mt-1 flex items-center justify-between text-[9.5px] text-sky-200/55">
+          <span>0,5× Chasseur</span>
+          <span>Grille {activeGridSize}×{activeGridSize}{metrics.isCarrier ? ` · ${metrics.fighterBayCapacity} chasseurs` : ''}</span>
+          <span>25× Titan</span>
         </div>
       </div>
 
@@ -1109,6 +1145,8 @@ export function ShipStudioModal({
       </div>
     </div>
   );
+
+  const bpStyles = getBlueprintStyles(draft.detailSeed);
 
   const detailsPanel = (
     <div className="space-y-2.5">
@@ -1207,26 +1245,40 @@ export function ShipStudioModal({
         onChange={(v) => updateField('hullLights', v)}
       />
 
-      {/* Global scale 0.5× – 2.5× */}
+      {/* Global scale 0.5× – 25× + Carrier Bay Toggle */}
       <div className="holo-card rounded-[3px] p-3">
         <div className="mb-1.5 flex items-center justify-between text-xs">
-          <span className="font-medium text-sky-50">Taille du vaisseau</span>
-          <span className="font-telemetry tabular-nums text-sky-300">{draft.scale.toFixed(2)}×</span>
+          <span className="font-medium text-sky-50">Taille du vaisseau (grille {activeGridSize}×{activeGridSize})</span>
+          <span className="font-telemetry tabular-nums text-sky-300">{draft.scale.toFixed(draft.scale >= 3 ? 0 : 2)}×</span>
         </div>
         <input
           type="range"
           min={SHIP_SCALE_MIN}
           max={SHIP_SCALE_MAX}
-          step={SHIP_SCALE_STEP}
+          step={draft.scale >= 3 ? 0.5 : SHIP_SCALE_STEP}
           value={draft.scale}
           onChange={(e) => updateField('scale', Number(e.target.value))}
           className="astraea-slider w-full"
         />
         <div className="mt-1.5 flex justify-between text-[10.5px] text-sky-200/55">
           <span>0,5× Chasseur</span>
-          <span>1,0× Standard</span>
-          <span>2,5× Frégate</span>
+          <span>8× Croiseur</span>
+          <span>25× Porte-vaisseaux</span>
         </div>
+        <button
+          type="button"
+          onClick={() => updateField('isCarrier', !(draft.isCarrier || draft.scale >= 12))}
+          className={`mt-2 flex w-full items-center justify-between rounded-[2px] border px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
+            metrics.isCarrier
+              ? 'border-amber-300/75 bg-amber-400/18 text-amber-50'
+              : 'border-sky-300/22 bg-sky-950/35 text-sky-200/75 hover:border-sky-300/45'
+          }`}
+        >
+          <span>Mode Porte-Vaisseaux (baie de chasseurs)</span>
+          <span className="font-telemetry text-[10px]">
+            {metrics.isCarrier ? `${metrics.fighterBayCapacity} chasseurs` : 'Inactif'}
+          </span>
+        </button>
       </div>
 
       {/* 8 Cockpit Styles */}
@@ -1235,6 +1287,26 @@ export function ShipStudioModal({
         options={COCKPIT_LABELS}
         value={draft.cockpitStyle}
         onChange={(v) => updateField('cockpitStyle', v)}
+      />
+
+      {/* Explicit Engine, Weapon & Detail Style Selectors */}
+      <OptionRow
+        label="Style de réacteurs"
+        options={ENGINE_STYLE_LABELS}
+        value={bpStyles.engineStyle}
+        onChange={(v) => updateField('detailSeed', withBlueprintStyle(draft.detailSeed, 'engineStyle', v))}
+      />
+      <OptionRow
+        label="Style d'armes"
+        options={WEAPON_STYLE_LABELS}
+        value={bpStyles.weaponStyle}
+        onChange={(v) => updateField('detailSeed', withBlueprintStyle(draft.detailSeed, 'weaponStyle', v))}
+      />
+      <OptionRow
+        label="Style de détails"
+        options={DETAIL_STYLE_LABELS}
+        value={bpStyles.detailStyle}
+        onChange={(v) => updateField('detailSeed', withBlueprintStyle(draft.detailSeed, 'detailStyle', v))}
       />
     </div>
   );
@@ -1456,10 +1528,10 @@ export function ShipStudioModal({
           </button>
         </div>
 
-        {/* Scale 1:1:1 & Compact Live Physics/Weapons Summary */}
+        {/* Scale 0.5×–25× & Compact Live Physics/Weapons Summary */}
         <div className="holo-card rounded-[3px] px-2.5 py-2">
           <div className="mb-1 flex items-center justify-between text-[10px]">
-            <span className="font-medium text-sky-100">Échelle {draft.scale.toFixed(2)}×</span>
+            <span className="font-medium text-sky-100">Échelle {draft.scale.toFixed(draft.scale >= 3 ? 0 : 2)}× · {activeGridSize}²</span>
             <span className="inline-flex items-center gap-1 font-telemetry font-semibold text-amber-300">
               <Crosshair className="h-3 w-3" aria-hidden="true" />
               {metrics.blasterCount}/{MAX_SHIP_BLASTERS}
@@ -1469,14 +1541,14 @@ export function ShipStudioModal({
             type="range"
             min={SHIP_SCALE_MIN}
             max={SHIP_SCALE_MAX}
-            step={SHIP_SCALE_STEP}
+            step={draft.scale >= 3 ? 0.5 : SHIP_SCALE_STEP}
             value={draft.scale}
             onChange={(e) => updateField('scale', Number(e.target.value))}
             className="astraea-slider w-full"
             aria-label="Échelle globale du vaisseau"
           />
           <div className="mt-1 grid grid-cols-3 gap-1 font-telemetry text-[9px] text-sky-200/80">
-            <span>{metrics.massTons} t</span>
+            <span>{metrics.massTons >= 1000 ? `${(metrics.massTons / 1000).toFixed(1)} kt` : `${metrics.massTons} t`}</span>
             <span className="text-sky-300">{speedMs} m/s</span>
             <span className="text-emerald-300">{turnDegS}°/s</span>
           </div>
@@ -1600,33 +1672,66 @@ export function ShipStudioModal({
           isMobileLandscape ? 'flex-row' : 'flex-col lg:flex-row'
         }`}
       >
-        {/* Left/Top: Live 3D Turntable Preview */}
+        {/* Left/Top: Live 3D Turntable Preview + Dedicated Non-Overlapping Preset Bar */}
         <div
-          className={`relative shrink-0 bg-[#050912] ${
+          className={`flex shrink-0 flex-col bg-[#050912] ${
             isMobileLandscape
-              ? 'h-full w-[36%] border-r border-sky-300/16'
-                : isMobilePortrait
-                  ? 'h-[25%] min-h-[144px] w-full border-b border-sky-300/14'
-                  : 'h-[32%] min-h-[192px] w-full border-b border-sky-300/14 lg:h-full lg:w-[40%] lg:border-b-0 lg:border-r'
+              ? 'h-full w-[38%] border-r border-sky-300/16'
+              : isMobilePortrait
+                ? 'h-[28%] min-h-[172px] w-full border-b border-sky-300/14'
+                : 'h-[35%] min-h-[216px] w-full border-b border-sky-300/14 lg:h-full lg:w-[40%] lg:border-b-0 lg:border-r'
           }`}
         >
-          <div
-            ref={previewMountRef}
-            onPointerDown={handleOrbitDown}
-            onPointerMove={handleOrbitMove}
-            onPointerUp={handleOrbitUp}
-            onPointerCancel={handleOrbitUp}
-            className="h-full w-full cursor-grab touch-none active:cursor-grabbing"
-          />
+          <div className="relative min-h-0 flex-1">
+            <div
+              ref={previewMountRef}
+              onPointerDown={handleOrbitDown}
+              onPointerMove={handleOrbitMove}
+              onPointerUp={handleOrbitUp}
+              onPointerCancel={handleOrbitUp}
+              className="h-full w-full cursor-grab touch-none active:cursor-grabbing"
+            />
 
-          {previewLost && (
-            <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-[#050912]/90 text-xs text-sky-200/75">
-              Aperçu 3D indisponible — l&apos;édition reste active
+            {previewLost && (
+              <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-[#050912]/90 text-xs text-sky-200/75">
+                Aperçu 3D indisponible — l&apos;édition reste active
+              </div>
+            )}
+
+            {/* Right zoom buttons */}
+            <div className="pointer-events-auto absolute right-2 top-2 flex flex-col gap-1">
+              <button
+                type="button"
+                onClick={() => handleZoom(-2.4)}
+                className="hud-holo flex h-7 w-7 items-center justify-center rounded-[2px] text-sky-100 transition-colors hover:border-sky-300/60 hover:text-sky-200 sm:h-9 sm:w-9"
+                aria-label="Zoom avant"
+              >
+                <ZoomIn className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => handleZoom(2.4)}
+                className="hud-holo flex h-7 w-7 items-center justify-center rounded-[2px] text-sky-100 transition-colors hover:border-sky-300/60 hover:text-sky-200 sm:h-9 sm:w-9"
+                aria-label="Zoom arrière"
+              >
+                <ZoomOut className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+              </button>
             </div>
-          )}
 
-          {/* Top-left preset quick-load strip */}
-          <div className="pointer-events-auto absolute left-2 right-11 top-2 flex gap-1 overflow-x-auto no-scrollbar sm:flex-wrap sm:gap-1.5">
+            <div className="holo-text pointer-events-none absolute bottom-1.5 left-2 right-2 flex items-center justify-between font-telemetry text-[9px] text-sky-200/75 sm:text-[10px]">
+              <span>
+                {draft.mode === 'default'
+                  ? 'Éole-X'
+                  : `${metrics.voxels} vox · ${draft.scale.toFixed(2)}×`}
+              </span>
+              <span className="text-amber-300/90">
+                {metrics.blasterCount} blasters
+              </span>
+            </div>
+          </div>
+
+          {/* Dedicated single-row preset strip below the canvas (never hides the ship) */}
+          <div className="flex shrink-0 flex-nowrap items-center gap-1 overflow-x-auto border-t border-sky-300/14 bg-[#040914] px-1.5 py-1.5 no-scrollbar sm:gap-1.5 sm:px-2">
             {PRESET_ORDER.map((key) => {
               const active =
                 (key === 'eolex' && draft.mode === 'default') ||
@@ -1646,37 +1751,6 @@ export function ShipStudioModal({
                 </button>
               );
             })}
-          </div>
-
-          {/* Right zoom buttons */}
-          <div className="pointer-events-auto absolute right-2 top-2 flex flex-col gap-1">
-            <button
-              type="button"
-              onClick={() => handleZoom(-2.4)}
-              className="hud-holo flex h-7 w-7 items-center justify-center rounded-[2px] text-sky-100 transition-colors hover:border-sky-300/60 hover:text-sky-200 sm:h-9 sm:w-9"
-              aria-label="Zoom avant"
-            >
-              <ZoomIn className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => handleZoom(2.4)}
-              className="hud-holo flex h-7 w-7 items-center justify-center rounded-[2px] text-sky-100 transition-colors hover:border-sky-300/60 hover:text-sky-200 sm:h-9 sm:w-9"
-              aria-label="Zoom arrière"
-            >
-              <ZoomOut className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
-            </button>
-          </div>
-
-          <div className="holo-text pointer-events-none absolute bottom-1.5 left-2 right-2 flex items-center justify-between font-telemetry text-[9px] text-sky-200/75 sm:text-[10px]">
-            <span>
-              {draft.mode === 'default'
-                ? 'Éole-X'
-                : `${metrics.voxels} vox · ${draft.scale.toFixed(2)}×`}
-            </span>
-            <span className="text-amber-300/90">
-              {metrics.blasterCount} blasters
-            </span>
           </div>
         </div>
 

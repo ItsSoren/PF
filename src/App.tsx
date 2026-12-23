@@ -4,6 +4,7 @@
  */
 
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import { Camera, Eye, EyeOff, Minus, Plus, RotateCcw, X } from 'lucide-react';
 import { Component, type ErrorInfo, type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { FlightHud } from './components/FlightHud';
 import { MiniRadar } from './components/MiniRadar';
@@ -17,6 +18,7 @@ import {
 } from './components/TacticalReticleOverlay';
 import { WorkshopModal } from './components/WorkshopModal';
 import { useViewportMode } from './hooks/useViewportMode';
+import { tapProps } from './utils/tap';
 import {
   addResources,
   applyDeathCargoPenalty,
@@ -216,6 +218,10 @@ function AstraeaApp() {
 
   const [telemetry, setTelemetry] = useState<FlightTelemetry>(INITIAL_TELEMETRY);
   const [zenMode, setZenMode] = useState(false);
+  const [photoMode, setPhotoMode] = useState(false);
+  const [photoZoom, setPhotoZoom] = useState(1.0);
+  const [photoBarHidden, setPhotoBarHidden] = useState(false);
+  const [photoSavedFlash, setPhotoSavedFlash] = useState(false);
   const [mapOpen, setMapOpen] = useState(false);
   const [networkOpen, setNetworkOpen] = useState(false);
   const [hangarOpen, setHangarOpen] = useState(false);
@@ -312,6 +318,12 @@ function AstraeaApp() {
         target.tagName === 'SELECT'
       ) {
         return;
+      }
+      // Keep native tap responsiveness inside scrollable lists and standard UI buttons
+      // (while still locking scroll on canvas and .touch-none flight pads/joysticks)
+      if (!target.closest('.touch-none')) {
+        const interactiveBtn = target.closest('button, [role="button"], [role="tab"]');
+        if (interactiveBtn) return;
       }
       const scrollable = target.closest('.astraea-scroll, .no-scrollbar') as HTMLElement | null;
       if (scrollable) {
@@ -424,6 +436,10 @@ function AstraeaApp() {
       engine.setPvpEnabled(pvpEnabledRef.current);
     });
 
+    engine.setPhotoZoomHandler((z) => {
+      setPhotoZoom(z);
+    });
+
     const onKey = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       if (e.code === 'KeyH') {
@@ -433,6 +449,8 @@ function AstraeaApp() {
       } else if (e.code === 'KeyK') {
         setWorkshopOpen((prev) => !prev);
       } else if (e.code === 'Escape') {
+        setPhotoMode(false);
+        setPhotoBarHidden(false);
         setMapOpen(false);
         setNetworkOpen(false);
         setHangarOpen(false);
@@ -444,10 +462,15 @@ function AstraeaApp() {
     return () => {
       window.clearTimeout(fallbackTimer);
       window.removeEventListener('keydown', onKey);
+      engine.setPhotoZoomHandler(null);
       engine.dispose();
       engineRef.current = null;
     };
   }, []);
+
+  useEffect(() => {
+    engineRef.current?.setPhotoMode(photoMode);
+  }, [photoMode]);
 
   useEffect(() => {
     engineRef.current?.setMapOpen(mapOpen || networkOpen || hangarOpen || workshopOpen);
@@ -916,7 +939,13 @@ function AstraeaApp() {
   const handleTogglePvp = useCallback(() => setPvpEnabled((prev) => !prev), []);
   const handleSpawnCombatWave = useCallback(() => engineRef.current?.spawnCombatWave(), []);
   const handleToggleAutoPursuit = useCallback(() => engineRef.current?.toggleAutoPursuit(), []);
+  const handleToggleCarrierFighters = useCallback(() => engineRef.current?.toggleCarrierFighters(), []);
   const handleFireMissile = useCallback(() => engineRef.current?.fireMissileOnce(), []);
+  const handleCycleEnemyTarget = useCallback(() => engineRef.current?.cycleEnemyTarget(), []);
+  const handleSelectWeapon = useCallback((id: 'laser' | 'burst' | 'heavy') => {
+    engineRef.current?.setWeapon(id);
+  }, []);
+  const handleCycleWeapon = useCallback(() => engineRef.current?.cycleWeapon(), []);
 
   const handleTouchInput = useCallback((partial: Partial<TouchFlightInput>) => {
     engineRef.current?.setTouchInput(partial);
@@ -931,6 +960,30 @@ function AstraeaApp() {
     void engineRef.current?.toggleGyro();
   }, []);
   const handleToggleZen = useCallback(() => setZenMode((prev) => !prev), []);
+  const handleEnterPhotoMode = useCallback(() => {
+    setPhotoBarHidden(false);
+    setPhotoZoom(1.0);
+    setPhotoMode(true);
+  }, []);
+  const handleExitPhotoMode = useCallback(() => {
+    setPhotoBarHidden(false);
+    setPhotoMode(false);
+  }, []);
+  const handleChangePhotoZoom = useCallback((next: number) => {
+    const applied = engineRef.current?.setPhotoZoom(next) ?? next;
+    setPhotoZoom(applied);
+  }, []);
+  const handleResetPhotoCamera = useCallback(() => {
+    engineRef.current?.resetPhotoCamera();
+    setPhotoZoom(1.0);
+  }, []);
+  const handleCapturePhoto = useCallback(() => {
+    const ok = engineRef.current?.capturePhoto() ?? false;
+    if (ok) {
+      setPhotoSavedFlash(true);
+      window.setTimeout(() => setPhotoSavedFlash(false), 1400);
+    }
+  }, []);
   const handleToggleCruise = useCallback(() => engineRef.current?.toggleCruise(), []);
   const handleToggleAssist = useCallback(() => engineRef.current?.toggleFlightAssist(), []);
   const handleTogglePointerSteer = useCallback(() => engineRef.current?.togglePointerSteer(), []);
@@ -994,7 +1047,7 @@ function AstraeaApp() {
         }`}
       >
       {/* 60 FPS Canvas 2D Holographic Reticle, Gimbal, Lead-Pip & Tactical Brackets */}
-      {sceneReady && !zenMode && !mapOpen && !networkOpen && !hangarOpen && !workshopOpen && (
+      {sceneReady && !zenMode && !photoMode && !mapOpen && !networkOpen && !hangarOpen && !workshopOpen && (
         <TacticalReticleOverlay ref={reticleRef} />
       )}
 
@@ -1011,6 +1064,7 @@ function AstraeaApp() {
         visible={
           touchControlsVisible &&
           !zenMode &&
+          !photoMode &&
           !mapOpen &&
           !networkOpen &&
           !hangarOpen &&
@@ -1020,13 +1074,23 @@ function AstraeaApp() {
         viewportMode={viewport.mode}
         cruiseActive={telemetry.cruiseToggle}
         activeInput={telemetry.activeInput}
+        brakeActive={telemetry.mode === 'brake'}
         missileAmmo={telemetry.combat?.missileAmmo}
         missileLocked={telemetry.combat?.lockedOn}
         autoPursuitActive={telemetry.combat?.autoPursuitActive}
         hasHostiles={(telemetry.combat?.hostileCount ?? 0) > 0}
+        activeWeapon={telemetry.combat?.activeWeapon}
+        enemyLockIndex={telemetry.combat?.enemyLockIndex}
+        enemyTargetCount={telemetry.combat?.enemyTargetCount}
+        fighterBayCapacity={telemetry.combat?.fighterBayCapacity}
+        deployedFighterCount={telemetry.combat?.deployedFighterCount}
+        fightersRecalling={telemetry.combat?.fightersRecalling}
         onInput={handleTouchInput}
         onFireMissile={handleFireMissile}
         onToggleAutoPursuit={handleToggleAutoPursuit}
+        onToggleCarrierFighters={handleToggleCarrierFighters}
+        onCycleEnemyTarget={handleCycleEnemyTarget}
+        onCycleWeapon={handleCycleWeapon}
         onTapCanvas={handleCanvasTap}
         onToggleCruise={handleToggleCruise}
       />
@@ -1034,7 +1098,8 @@ function AstraeaApp() {
       <FlightHud
         telemetry={telemetry}
         viewportMode={viewport.mode}
-        zenMode={zenMode || mapOpen || networkOpen || hangarOpen || workshopOpen}
+        zenMode={zenMode || photoMode || mapOpen || networkOpen || hangarOpen || workshopOpen}
+        photoMode={photoMode}
         touchControlsVisible={touchControlsVisible}
         onlineCount={onlineCount}
         relayConnected={relayStatus === 'connected'}
@@ -1042,6 +1107,7 @@ function AstraeaApp() {
         onToggleTouchControls={handleToggleTouchControls}
         onToggleGyro={handleToggleGyro}
         onToggleZen={handleToggleZen}
+        onEnterPhotoMode={handleEnterPhotoMode}
         onToggleCruise={handleToggleCruise}
         onToggleAssist={handleToggleAssist}
         onTogglePointerSteer={handleTogglePointerSteer}
@@ -1054,6 +1120,9 @@ function AstraeaApp() {
         onOpenWorkshop={handleOpenWorkshop}
         onSpawnCombatWave={handleSpawnCombatWave}
         onToggleAutoPursuit={handleToggleAutoPursuit}
+        onToggleCarrierFighters={handleToggleCarrierFighters}
+        onCycleEnemyTarget={handleCycleEnemyTarget}
+        onSelectWeapon={handleSelectWeapon}
         onCycleTarget={handleCycleTarget}
         onSelectTarget={handleSelectTarget}
         onSelectAlly={handleSelectAlly}
@@ -1065,7 +1134,7 @@ function AstraeaApp() {
       />
 
       <MiniRadar
-        visible={!zenMode && !mapOpen && !networkOpen && !hangarOpen && !workshopOpen && telemetry.hyperspacePhase === 'idle'}
+        visible={!zenMode && !photoMode && !mapOpen && !networkOpen && !hangarOpen && !workshopOpen && telemetry.hyperspacePhase === 'idle'}
         touchLayout={touchControlsVisible}
         viewportMode={viewport.mode}
         getSnapshot={handleGetMapSnapshot}
@@ -1073,6 +1142,100 @@ function AstraeaApp() {
         remotePilots={remotePilots}
         tacticalBlips={telemetry.combat?.radarBlips}
       />
+
+      {photoMode && !mapOpen && !networkOpen && !hangarOpen && !workshopOpen && (
+        photoBarHidden ? (
+          <button
+            type="button"
+            {...tapProps(() => setPhotoBarHidden(false))}
+            aria-label="Afficher les contrôles photo"
+            className="pointer-events-auto absolute bottom-5 right-5 z-30 flex h-11 w-11 touch-manipulation items-center justify-center rounded-full border border-sky-300/35 bg-[#040914]/70 text-sky-100/80 hover:text-white"
+          >
+            <Eye className="h-4 w-4" aria-hidden="true" />
+          </button>
+        ) : (
+          <div className="pointer-events-auto absolute bottom-5 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-[6px] border border-sky-300/30 bg-[#050a16]/90 px-3 py-2 shadow-lg max-w-[96vw]">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                {...tapProps(() => handleChangePhotoZoom(photoZoom - 0.2))}
+                aria-label="Dézoomer"
+                className="flex h-9 w-9 touch-manipulation items-center justify-center rounded-[3px] border border-sky-300/20 text-sky-100 hover:bg-sky-400/15"
+              >
+                <Minus className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+              <input
+                type="range"
+                min={0.45}
+                max={2.8}
+                step={0.05}
+                value={photoZoom}
+                onChange={(e) => handleChangePhotoZoom(Number(e.target.value))}
+                aria-label="Zoom"
+                className="w-20 sm:w-28 accent-sky-400 cursor-pointer"
+              />
+              <button
+                type="button"
+                {...tapProps(() => handleChangePhotoZoom(photoZoom + 0.2))}
+                aria-label="Zoomer"
+                className="flex h-9 w-9 touch-manipulation items-center justify-center rounded-[3px] border border-sky-300/20 text-sky-100 hover:bg-sky-400/15"
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+              <span className="hidden sm:inline-block min-w-[36px] text-center font-telemetry text-[11px] text-sky-200/80">
+                {photoZoom.toFixed(1)}×
+              </span>
+            </div>
+
+            <div className="h-6 w-px bg-sky-300/20" aria-hidden="true" />
+
+            <button
+              type="button"
+              {...tapProps(handleResetPhotoCamera)}
+              aria-label="Réinitialiser l'angle"
+              title="Réinitialiser l'angle"
+              className="flex h-9 items-center gap-1.5 touch-manipulation rounded-[3px] border border-sky-300/20 px-2.5 text-xs text-sky-100 hover:bg-sky-400/15"
+            >
+              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">Angle</span>
+            </button>
+
+            <button
+              type="button"
+              {...tapProps(handleCapturePhoto)}
+              aria-label="Capturer l'image"
+              className={`flex h-9 items-center gap-1.5 touch-manipulation rounded-[3px] border px-3 text-xs font-medium transition-colors ${
+                photoSavedFlash
+                  ? 'border-emerald-300/70 bg-emerald-500/25 text-emerald-100'
+                  : 'border-sky-300/55 bg-sky-400/20 text-white hover:bg-sky-400/30'
+              }`}
+            >
+              <Camera className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{photoSavedFlash ? 'Enregistrée' : 'Capturer'}</span>
+            </button>
+
+            <button
+              type="button"
+              {...tapProps(() => setPhotoBarHidden(true))}
+              aria-label="Masquer la barre"
+              title="Masquer la barre"
+              className="flex h-9 w-9 touch-manipulation items-center justify-center rounded-[3px] border border-sky-300/20 text-sky-200 hover:bg-sky-400/15 hover:text-white"
+            >
+              <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+
+            <button
+              type="button"
+              {...tapProps(handleExitPhotoMode)}
+              aria-label="Quitter le mode photo"
+              title="Quitter (Échap)"
+              className="flex h-9 w-9 touch-manipulation items-center justify-center rounded-[3px] border border-rose-300/30 bg-rose-500/15 text-rose-100 hover:bg-rose-500/25"
+            >
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        )
+      )}
 
       <SpaceMapModal
         open={mapOpen}

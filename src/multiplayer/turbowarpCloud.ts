@@ -21,18 +21,20 @@ export const PILOT_COLORS = [
 ] as const;
 
 export const MAX_SLOTS = 10;
-const SLOT_STALE_SEC = 180; // wide wall-clock tolerance for drifted phone/PC clocks
-const LOCAL_STALE_MS = 22_000; // expire peers based on local silence duration
+const SLOT_STALE_SEC = 18; // initial snapshot staleness threshold (live updates bypass clock skew via heartbeat)
+const LOCAL_STALE_MS = 7_500; // expire inactive peers after 7.5s of silence
 const COORD_BIAS = 5000; // supports [-5000 .. +4999] galaxy/sector/system integer coords in 4 digits each
 const POS_BIAS_KM = 500_000_000; // legacy ±500M km at 1 km resolution
-const POS_BIAS_10M = 50_000_000_000; // v2 ±500M km at 10 m resolution (11 digits per axis)
-const TS_MOD = 1_000_000; // 6-digit circular timestamp (~11.5 days wrap)
+const POS_BIAS_10M = 50_000_000_000; // v2/v3 ±500M km at 10 m resolution (11 digits per axis)
+const TS_MOD = 1_000_000; // v2 6-digit circular timestamp
+const TS_MOD_V3 = 100_000; // v3 5-digit circular timestamp (~27.7 hours wrap)
 const SEND_INTERVAL_MS = 160; // ~6.25 Hz when moving for fluid wing-to-wing flight
-const HEARTBEAT_MS = 4200; // keeps slot alive while hovering
+const HEARTBEAT_MS = 2_000; // keeps slot alive while hovering so inactive players drop in ~7.5s
 const BASE_PROJECT_ID = 935722940000; // numeric ID namespace for PULSAR FRONTIERS
 const TURBOWARP_WSS = 'wss://clouddata.turbowarp.org';
+const CLIENT_ID_STORAGE_KEY = 'pulsar_mp_client_id_v1';
 
-// Compact 2-digit character alphabet (00 = pad, 01..39 = chars)
+// Compact 2-digit / base-40 character alphabet (0 = pad, 1..39 = chars)
 const ALPHABET = ' ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_';
 const MAX_CALLSIGN_LEN = 12;
 
@@ -40,6 +42,7 @@ export type RelayStatus = 'offline' | 'connecting' | 'connected' | 'reconnecting
 
 export interface RemotePilot {
   slot: number;
+  clientId: number;
   callsign: string;
   systemHash: number;
   sameSystem: boolean;
@@ -77,6 +80,34 @@ export interface LocalPilotBroadcast {
   snap: MapSnapshot;
 }
 
+let fallbackIdCounter = 0;
+
+function getOrCreatePersistentClientId(): number {
+  try {
+    const raw = window.localStorage.getItem(CLIENT_ID_STORAGE_KEY);
+    if (raw) {
+      const parsed = Number(raw);
+      if (Number.isInteger(parsed) && parsed >= 100_000 && parsed <= 999_999) {
+        return parsed;
+      }
+    }
+    let nextId = 0;
+    if (typeof window.crypto?.getRandomValues === 'function') {
+      const arr = new Uint32Array(1);
+      window.crypto.getRandomValues(arr);
+      nextId = 100_000 + (arr[0] % 900_000);
+    } else {
+      fallbackIdCounter = (fallbackIdCounter + 1) % 997;
+      nextId = 100_000 + ((Date.now() * 131 + fallbackIdCounter) % 900_000);
+    }
+    window.localStorage.setItem(CLIENT_ID_STORAGE_KEY, String(nextId));
+    return nextId;
+  } catch {
+    fallbackIdCounter = (fallbackIdCounter + 1) % 997;
+    return 100_000 + ((Date.now() * 131 + fallbackIdCounter) % 900_000);
+  }
+}
+
 export function sanitizeCallsign(raw: string): string {
   const cleaned = raw.toUpperCase().replace(/[^A-Z0-9 _-]/g, '').trim();
   if (cleaned.length < 2) return 'PILOTE';
@@ -109,19 +140,35 @@ function padNum(val: number, len: number): string {
   return String(clamped).padStart(len, '0');
 }
 
-function encodeCallsign(name: string): string {
+function encodeCallsignCompact(name: string): string {
   const safe = sanitizeCallsign(name);
-  let out = '';
+  let acc = 0n;
   for (let i = 0; i < MAX_CALLSIGN_LEN; i++) {
     const ch = safe[i];
-    if (!ch) {
-      out += '00';
-      continue;
+    let code = 0n;
+    if (ch) {
+      const idx = ALPHABET.indexOf(ch);
+      code = BigInt(idx >= 0 ? idx + 1 : 1);
     }
-    const idx = ALPHABET.indexOf(ch);
-    out += String(idx >= 0 ? idx + 1 : 1).padStart(2, '0');
+    acc = acc * 40n + code;
   }
-  return out;
+  return acc.toString(10).padStart(20, '0');
+}
+
+function decodeCallsignCompact(digits: string): string {
+  let acc = 0n;
+  try {
+    acc = BigInt(digits);
+  } catch {
+    return 'PILOTE';
+  }
+  const chars: string[] = new Array(MAX_CALLSIGN_LEN);
+  for (let i = MAX_CALLSIGN_LEN - 1; i >= 0; i--) {
+    const code = Number(acc % 40n);
+    acc /= 40n;
+    chars[i] = code > 0 ? (ALPHABET[code - 1] ?? '') : '';
+  }
+  return chars.join('').trim() || 'PILOTE';
 }
 
 function decodeCallsign(digits: string): string {
@@ -134,11 +181,12 @@ function decodeCallsign(digits: string): string {
   return out.trim() || 'PILOTE';
 }
 
-function encodePacket(p: LocalPilotBroadcast, nowSec: number, sysHash: number): string {
-  // v2 high-precision packet (10 m resolution across ±500M km):
-  // '8'(1) + tsMod(6) + sysHash(8) + xyz10m(33) + fwd(9) + mode(1) + color(1) + callsign(24) + gst(36) = 119
-  // + shipCode(130 for v5, or 1 for '0') + combatSuffix(7) = 256 digits EXACT (TurboWarp max = 256).
-  const tsMod = ((nowSec % TS_MOD) + TS_MOD) % TS_MOD;
+function encodePacket(p: LocalPilotBroadcast, nowSec: number, sysHash: number, clientId: number): string {
+  // v3 persistent-identity 10m-precision packet (256 digits EXACT with ship v5):
+  // '7'(1) + tsMod(5) + clientId(6) + sysHash(8) + xyz10m(33) + fwd(9) + flags(2) + callsign(20) + gst(36) = 120
+  // + shipCode(130 for v5, or 1 for '0') + combatSuffix(6) = 256 digits EXACT (TurboWarp max = 256).
+  const tsMod = ((nowSec % TS_MOD_V3) + TS_MOD_V3) % TS_MOD_V3;
+  const safeClientId = Math.max(100_000, Math.min(999_999, Math.floor(clientId)));
   const x10m = p.snap.shipLocalFromStar.x / 10 + POS_BIAS_10M;
   const y10m = p.snap.shipLocalFromStar.y / 10 + POS_BIAS_10M;
   const z10m = p.snap.shipLocalFromStar.z / 10 + POS_BIAS_10M;
@@ -147,6 +195,8 @@ function encodePacket(p: LocalPilotBroadcast, nowSec: number, sysHash: number): 
   const fz = (p.snap.shipForward.z + 1) * 499;
   const mode = Math.max(0, Math.min(3, p.modeCode | 0));
   const color = Math.max(0, Math.min(9, p.colorIndex | 0));
+  const pvp = p.pvpEnabled ? 1 : 0;
+  const flags = pvp * 40 + mode * 10 + color;
   const g = p.snap.galaxyCoords;
   const s = p.snap.sectorCoords;
   const t = p.snap.systemCoords;
@@ -157,15 +207,15 @@ function encodePacket(p: LocalPilotBroadcast, nowSec: number, sysHash: number): 
       ? p.shipCode
       : '0';
 
-  const pvpDigit = p.pvpEnabled ? '1' : '0';
   const fireSeqDigits = padNum(((p.fireSeq ?? 0) | 0) % 100, 2);
   const hitSlotDigit = String(Math.max(0, Math.min(9, (p.hitSlot ?? 0) | 0)));
   const hitDmgDigits = padNum(Math.max(0, Math.min(99, Math.round(p.hitDmg ?? 0))), 2);
-  const combatSuffix = '9' + pvpDigit + fireSeqDigits + hitSlotDigit + hitDmgDigits;
+  const combatSuffix = '9' + fireSeqDigits + hitSlotDigit + hitDmgDigits;
 
   return (
-    '8' +
-    padNum(tsMod, 6) +
+    '7' +
+    padNum(tsMod, 5) +
+    padNum(safeClientId, 6) +
     padNum(sysHash, 8) +
     padNum(x10m, 11) +
     padNum(y10m, 11) +
@@ -173,9 +223,8 @@ function encodePacket(p: LocalPilotBroadcast, nowSec: number, sysHash: number): 
     padNum(fx, 3) +
     padNum(fy, 3) +
     padNum(fz, 3) +
-    String(mode) +
-    String(color) +
-    encodeCallsign(p.callsign) +
+    padNum(flags, 2) +
+    encodeCallsignCompact(p.callsign) +
     padNum(g.x + COORD_BIAS, 4) +
     padNum(g.y + COORD_BIAS, 4) +
     padNum(g.z + COORD_BIAS, 4) +
@@ -190,7 +239,11 @@ function encodePacket(p: LocalPilotBroadcast, nowSec: number, sysHash: number): 
   );
 }
 
-function decodeShipAndCombat(value: string, shipStart: number): {
+function decodeShipAndCombat(
+  value: string,
+  shipStart: number,
+  v3PvpFlag?: boolean,
+): {
   shipCode: string;
   pvpEnabled: boolean;
   fireSeq: number;
@@ -221,11 +274,17 @@ function decodeShipAndCombat(value: string, shipStart: number): {
     }
   }
 
-  let pvpEnabled = false;
+  let pvpEnabled = v3PvpFlag ?? false;
   let fireSeq = 0;
   let hitSlot = 0;
   let hitDmg = 0;
-  if (value.length >= tailStart + 7 && value[tailStart] === '9') {
+  if (v3PvpFlag !== undefined) {
+    if (value.length >= tailStart + 6 && value[tailStart] === '9') {
+      fireSeq = Number(value.slice(tailStart + 1, tailStart + 3)) || 0;
+      hitSlot = Number(value.slice(tailStart + 3, tailStart + 4)) || 0;
+      hitDmg = Number(value.slice(tailStart + 4, tailStart + 6)) || 0;
+    }
+  } else if (value.length >= tailStart + 7 && value[tailStart] === '9') {
     pvpEnabled = value[tailStart + 1] === '1';
     fireSeq = Number(value.slice(tailStart + 2, tailStart + 4)) || 0;
     hitSlot = Number(value.slice(tailStart + 4, tailStart + 5)) || 0;
@@ -240,9 +299,75 @@ function decodePacket(
   value: string,
   mySysHash: number,
   checkWallClock = true,
+  isLiveChange = false,
 ): RemotePilot | null {
   if (typeof value !== 'string' || !/^\d{56,256}$/.test(value)) return null;
   const nowSec = Math.floor(Date.now() / 1000);
+  const nowMs = performance.now();
+
+  // v3 persistent-identity 10m-precision packet ('7' sentinel, >= 120 header digits)
+  if (value[0] === '7' && value.length >= 120) {
+    const tsMod = Number(value.slice(1, 6));
+    const nowMod = ((nowSec % TS_MOD_V3) + TS_MOD_V3) % TS_MOD_V3;
+    const rawDiff = ((nowMod - tsMod) % TS_MOD_V3 + TS_MOD_V3) % TS_MOD_V3;
+    const circDiff = Math.min(rawDiff, TS_MOD_V3 - rawDiff);
+    if (!Number.isFinite(tsMod) || (checkWallClock && circDiff > SLOT_STALE_SEC)) {
+      return null;
+    }
+
+    const clientId = Number(value.slice(6, 12)) || 0;
+    const systemHash = Number(value.slice(12, 20));
+    const xMeters = (Number(value.slice(20, 31)) - POS_BIAS_10M) * 10;
+    const yMeters = (Number(value.slice(31, 42)) - POS_BIAS_10M) * 10;
+    const zMeters = (Number(value.slice(42, 53)) - POS_BIAS_10M) * 10;
+    const fwdX = Number(value.slice(53, 56)) / 499 - 1;
+    const fwdY = Number(value.slice(56, 59)) / 499 - 1;
+    const fwdZ = Number(value.slice(59, 62)) / 499 - 1;
+    const flags = Number(value.slice(62, 64)) || 0;
+    const pvpFlag = flags >= 40;
+    const remFlags = flags % 40;
+    const modeCode = Math.max(0, Math.min(3, Math.floor(remFlags / 10)));
+    const colorIndex = Math.max(0, Math.min(9, remFlags % 10));
+    const callsign = decodeCallsignCompact(value.slice(64, 84));
+
+    const base = 84;
+    const readC = (off: number) => Number(value.slice(base + off, base + off + 4)) - COORD_BIAS;
+    const galaxy = { x: readC(0), y: readC(4), z: readC(8) };
+    const sector = { x: readC(12), y: readC(16), z: readC(20) };
+    const system = { x: readC(24), y: readC(28), z: readC(32) };
+
+    const { shipCode, pvpEnabled, fireSeq, hitSlot, hitDmg } = decodeShipAndCombat(value, 120, pvpFlag);
+    // Initial snapshot entries slightly older than 6s must prove liveness via a 2s heartbeat within ~3s
+    const initialAgeOffset = !isLiveChange && circDiff > 6 ? LOCAL_STALE_MS - 3_200 : 0;
+
+    return {
+      slot,
+      clientId,
+      callsign,
+      systemHash,
+      sameSystem: systemHash === mySysHash,
+      xMeters,
+      yMeters,
+      zMeters,
+      fwdX,
+      fwdY,
+      fwdZ,
+      modeCode,
+      colorIndex,
+      colorHex: PILOT_COLORS[colorIndex] ?? '#38BDF8',
+      lastSeenSec: nowSec - circDiff,
+      lastLocalSeenMs: nowMs - initialAgeOffset,
+      hasCoords: true,
+      galaxy,
+      sector,
+      system,
+      shipCode,
+      pvpEnabled,
+      fireSeq,
+      hitSlot,
+      hitDmg,
+    };
+  }
 
   // v2 10m-precision packet ('8' sentinel, >= 119 header digits)
   if (value[0] === '8' && value.length >= 119) {
@@ -272,9 +397,11 @@ function decodePacket(
     const system = { x: readC(24), y: readC(28), z: readC(32) };
 
     const { shipCode, pvpEnabled, fireSeq, hitSlot, hitDmg } = decodeShipAndCombat(value, 119);
+    const initialAgeOffset = !isLiveChange && circDiff > 6 ? LOCAL_STALE_MS - 3_200 : 0;
 
     return {
       slot,
+      clientId: 0,
       callsign,
       systemHash,
       sameSystem: systemHash === mySysHash,
@@ -288,7 +415,7 @@ function decodePacket(
       colorIndex,
       colorHex: PILOT_COLORS[colorIndex] ?? '#38BDF8',
       lastSeenSec: nowSec - circDiff,
-      lastLocalSeenMs: performance.now(),
+      lastLocalSeenMs: nowMs - initialAgeOffset,
       hasCoords: true,
       galaxy,
       sector,
@@ -335,6 +462,7 @@ function decodePacket(
 
   return {
     slot,
+    clientId: 0,
     callsign,
     systemHash,
     sameSystem: systemHash === mySysHash,
@@ -348,7 +476,7 @@ function decodePacket(
     colorIndex,
     colorHex: PILOT_COLORS[colorIndex] ?? '#38BDF8',
     lastSeenSec,
-    lastLocalSeenMs: performance.now(),
+    lastLocalSeenMs: nowMs,
     hasCoords,
     galaxy,
     sector,
@@ -371,6 +499,7 @@ export class TurboWarpCloudClient {
   private room = 1;
   private enabled = false;
   private mySlot = -1;
+  private myClientId: number;
   private myCallsign = 'PILOTE';
   private mySysHash = 0;
   private reconnectTimer: number | null = null;
@@ -378,17 +507,23 @@ export class TurboWarpCloudClient {
   private lastSendMs = 0;
   private lastPacket = '';
   private latestRawSlots = new Map<number, string>();
+  private latestSlotChangedMs = new Map<number, number>();
   private remotePilots = new Map<number, RemotePilot>();
   private seedOffset: number;
   private onStateChange: (status: RelayStatus, slot: number, pilots: RemotePilot[]) => void;
+  private unloadHandler = (): void => {
+    this.releaseSlotImmediate();
+  };
+  private unloadBound = false;
 
   constructor(
     onStateChange: (status: RelayStatus, slot: number, pilots: RemotePilot[]) => void,
     initialSeed = 0,
   ) {
     this.onStateChange = onStateChange;
-    // Deterministic slot probe offset (zero Math.random())
-    this.seedOffset = Math.abs(Math.floor(Date.now() + initialSeed)) % MAX_SLOTS;
+    this.myClientId = getOrCreatePersistentClientId();
+    // Persistent deterministic slot probe offset keyed to persistent clientId
+    this.seedOffset = Math.abs(this.myClientId + Math.floor(initialSeed)) % MAX_SLOTS;
   }
 
   public getStatus(): RelayStatus {
@@ -400,7 +535,44 @@ export class TurboWarpCloudClient {
   }
 
   public getRemotePilots(): RemotePilot[] {
-    return Array.from(this.remotePilots.values());
+    const byClient = new Map<number, RemotePilot>();
+    const legacy: RemotePilot[] = [];
+    for (const peer of this.remotePilots.values()) {
+      if (peer.clientId > 0) {
+        if (peer.clientId === this.myClientId) continue;
+        const prev = byClient.get(peer.clientId);
+        if (!prev || peer.lastLocalSeenMs >= prev.lastLocalSeenMs) {
+          byClient.set(peer.clientId, peer);
+        }
+      } else {
+        legacy.push(peer);
+      }
+    }
+    return [...byClient.values(), ...legacy];
+  }
+
+  private bindUnloadHooks(): void {
+    if (this.unloadBound || typeof window === 'undefined') return;
+    window.addEventListener('pagehide', this.unloadHandler);
+    window.addEventListener('beforeunload', this.unloadHandler);
+    this.unloadBound = true;
+  }
+
+  private unbindUnloadHooks(): void {
+    if (!this.unloadBound || typeof window === 'undefined') return;
+    window.removeEventListener('pagehide', this.unloadHandler);
+    window.removeEventListener('beforeunload', this.unloadHandler);
+    this.unloadBound = false;
+  }
+
+  private releaseSlotImmediate(): void {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN && this.mySlot >= 0) {
+      try {
+        this.ws.send(JSON.stringify({ method: 'set', name: slotName(this.mySlot), value: '0' }));
+      } catch {
+        // Ignore close errors
+      }
+    }
   }
 
   public connect(room: number, callsign: string): void {
@@ -412,6 +584,7 @@ export class TurboWarpCloudClient {
     this.disconnect(false);
     this.room = safeRoom;
     this.enabled = true;
+    this.bindUnloadHooks();
     this.openSocket();
   }
 
@@ -421,19 +594,17 @@ export class TurboWarpCloudClient {
   }
 
   public disconnect(resetEnabled = true): void {
-    if (resetEnabled) this.enabled = false;
+    if (resetEnabled) {
+      this.enabled = false;
+      this.unbindUnloadHooks();
+    }
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
     if (this.ws) {
       try {
-        // Gracefully release slot on clean disconnect
-        if (this.ws.readyState === WebSocket.OPEN && this.mySlot >= 0) {
-          this.ws.send(
-            JSON.stringify({ method: 'set', name: slotName(this.mySlot), value: '0' }),
-          );
-        }
+        this.releaseSlotImmediate();
         this.ws.onopen = null;
         this.ws.onmessage = null;
         this.ws.onclose = null;
@@ -447,6 +618,7 @@ export class TurboWarpCloudClient {
     this.mySlot = -1;
     this.lastPacket = '';
     this.latestRawSlots.clear();
+    this.latestSlotChangedMs.clear();
     this.remotePilots.clear();
     if (resetEnabled) {
       this.setStatus('offline');
@@ -473,18 +645,19 @@ export class TurboWarpCloudClient {
         const safeUser = this.myCallsign.replace(/\s+/g, '_') || 'PILOTE';
         ws.send(JSON.stringify({ method: 'handshake', project_id: projectId, user: safeUser }));
         this.setStatus('connected');
-        // Pick an initial slot shortly after server sends cached values
+        // Claim/reclaim slot shortly after relay finishes sending initial snapshot
         window.setTimeout(() => {
           if (this.ws === ws && this.mySlot < 0) {
             this.claimFreeSlot();
           }
-        }, 700);
+        }, 650);
       };
 
       ws.onmessage = (event) => {
         if (this.ws !== ws || typeof event.data !== 'string') return;
         const lines = event.data.split('\n');
         let changed = false;
+        const nowMs = performance.now();
         for (let i = 0; i < lines.length; i++) {
           const line = lines[i].trim();
           if (!line) continue;
@@ -496,11 +669,29 @@ export class TurboWarpCloudClient {
               const slot = Number(match[1]);
               if (slot === this.mySlot) continue;
               const prevRaw = this.latestRawSlots.get(slot);
-              this.latestRawSlots.set(slot, msg.value);
-              // Live updates arriving after connect bypass strict wall-clock checks so drifted clocks stay visible
               const isLiveChange = prevRaw !== undefined && prevRaw !== msg.value;
-              const parsed = decodePacket(slot, msg.value, this.mySysHash, !isLiveChange);
+              if (prevRaw !== msg.value) {
+                this.latestSlotChangedMs.set(slot, nowMs);
+              }
+              this.latestRawSlots.set(slot, msg.value);
+
+              // Live updates arriving after connect bypass strict wall-clock checks so drifted clocks stay visible
+              const parsed = decodePacket(slot, msg.value, this.mySysHash, !isLiveChange, isLiveChange);
               if (parsed) {
+                // Never show our own previous ghost session; wipe extra slots carrying our persistent clientId
+                if (parsed.clientId > 0 && parsed.clientId === this.myClientId) {
+                  this.remotePilots.delete(slot);
+                  if (this.mySlot >= 0 && this.ws && this.ws.readyState === WebSocket.OPEN) {
+                    try {
+                      this.ws.send(JSON.stringify({ method: 'set', name: slotName(slot), value: '0' }));
+                      this.latestRawSlots.set(slot, '0');
+                    } catch {
+                      // Ignore relay write errors
+                    }
+                  }
+                  changed = true;
+                  continue;
+                }
                 this.remotePilots.set(slot, parsed);
               } else {
                 this.remotePilots.delete(slot);
@@ -521,6 +712,8 @@ export class TurboWarpCloudClient {
         this.ws = null;
         this.mySlot = -1;
         this.remotePilots.clear();
+        this.latestRawSlots.clear();
+        this.latestSlotChangedMs.clear();
         if (!this.enabled) {
           this.setStatus('offline');
           return;
@@ -539,7 +732,7 @@ export class TurboWarpCloudClient {
   private scheduleReconnect(): void {
     if (!this.enabled) return;
     this.setStatus('reconnecting');
-    const delay = Math.min(15000, 2000 * Math.pow(2, Math.min(3, this.reconnectAttempt)));
+    const delay = Math.min(15000, 1500 * Math.pow(2, Math.min(3, this.reconnectAttempt)));
     this.reconnectAttempt += 1;
     if (this.reconnectTimer !== null) window.clearTimeout(this.reconnectTimer);
     this.reconnectTimer = window.setTimeout(() => {
@@ -549,15 +742,59 @@ export class TurboWarpCloudClient {
   }
 
   private claimFreeSlot(): void {
+    const nowMs = performance.now();
+
+    // 1) Reclaim any existing slot belonging to our persistent clientId (replacing prior session seamlessly!)
+    const ownSlots: number[] = [];
     for (let k = 0; k < MAX_SLOTS; k++) {
       const idx = (this.seedOffset + k) % MAX_SLOTS;
       const raw = this.latestRawSlots.get(idx);
-      if (!raw || raw === '0' || !decodePacket(idx, raw, this.mySysHash, true)) {
+      if (!raw || raw === '0') continue;
+      const decodedAnyAge = decodePacket(idx, raw, this.mySysHash, false, false);
+      if (decodedAnyAge && decodedAnyAge.clientId === this.myClientId) {
+        ownSlots.push(idx);
+      }
+    }
+
+    if (ownSlots.length > 0) {
+      const primary = ownSlots[0];
+      this.mySlot = primary;
+      this.remotePilots.delete(primary);
+      // Clear any leftover extra duplicate slots carrying our clientId
+      for (let i = 1; i < ownSlots.length; i++) {
+        const dup = ownSlots[i];
+        this.remotePilots.delete(dup);
+        this.latestRawSlots.set(dup, '0');
+        if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+          try {
+            this.ws.send(JSON.stringify({ method: 'set', name: slotName(dup), value: '0' }));
+          } catch {
+            // Ignore write errors
+          }
+        }
+      }
+      this.lastPacket = '';
+      this.lastSendMs = 0;
+      this.onStateChange(this.status, this.mySlot, this.getRemotePilots());
+      return;
+    }
+
+    // 2) Otherwise claim the first free, stale, or expired slot
+    for (let k = 0; k < MAX_SLOTS; k++) {
+      const idx = (this.seedOffset + k) % MAX_SLOTS;
+      const raw = this.latestRawSlots.get(idx);
+      const lastChanged = this.latestSlotChangedMs.get(idx) ?? 0;
+      const silentTooLong = lastChanged > 0 && nowMs - lastChanged > LOCAL_STALE_MS * 1.5;
+      if (!raw || raw === '0' || !decodePacket(idx, raw, this.mySysHash, true, false) || silentTooLong) {
         this.mySlot = idx;
+        this.remotePilots.delete(idx);
+        this.lastPacket = '';
+        this.lastSendMs = 0;
         this.onStateChange(this.status, this.mySlot, this.getRemotePilots());
         return;
       }
     }
+
     // Room full (10/10 active pilots): stay read-only spectator until a slot expires
     this.mySlot = -1;
     this.onStateChange(this.status, this.mySlot, this.getRemotePilots());
@@ -571,7 +808,7 @@ export class TurboWarpCloudClient {
     // Prune peers silent locally for > LOCAL_STALE_MS (immune to clock skew between phone/PC)
     let pruned = false;
     for (const [slot, peer] of this.remotePilots.entries()) {
-      if (nowMs - peer.lastLocalSeenMs > LOCAL_STALE_MS) {
+      if (peer.clientId === this.myClientId || nowMs - peer.lastLocalSeenMs > LOCAL_STALE_MS) {
         this.remotePilots.delete(slot);
         pruned = true;
       }
@@ -605,7 +842,7 @@ export class TurboWarpCloudClient {
 
     if (!payload || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
     if (this.mySlot < 0) {
-      if (nowMs - this.lastSendMs > 5000) {
+      if (nowMs - this.lastSendMs > 4000) {
         this.lastSendMs = nowMs;
         this.claimFreeSlot();
       }
@@ -614,10 +851,10 @@ export class TurboWarpCloudClient {
 
     if (nowMs - this.lastSendMs < SEND_INTERVAL_MS) return;
 
-    const packet = encodePacket(payload, nowSec, this.mySysHash);
-    // Compare state excluding timestamp ('8' + 6-digit tsMod = 7 chars) so hovering pilots only send every HEARTBEAT_MS
-    const stateKey = packet.slice(7);
-    const prevKey = this.lastPacket.slice(7);
+    const packet = encodePacket(payload, nowSec, this.mySysHash, this.myClientId);
+    // Compare state excluding timestamp ('7' + 5-digit tsMod = 6 chars) so hovering pilots still emit heartbeats
+    const stateKey = packet[0] === '7' ? packet.slice(6) : packet.slice(7);
+    const prevKey = this.lastPacket ? (this.lastPacket[0] === '7' ? this.lastPacket.slice(6) : this.lastPacket.slice(7)) : '';
     const moved = stateKey !== prevKey;
     const needHeartbeat = nowMs - this.lastSendMs >= HEARTBEAT_MS;
 

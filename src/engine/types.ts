@@ -5,6 +5,7 @@ export type TargetKind = 'planet' | 'moon' | 'star' | 'galaxy' | 'ally' | 'enemy
 export type HyperspacePhase = 'idle' | 'charge' | 'tunnel' | 'exit';
 export type CameraMode = 'chase' | 'cockpit';
 export type QualityMode = 'high' | 'auto' | 'eco';
+export type PlayerWeaponId = 'laser' | 'burst' | 'heavy';
 
 export interface ShipConfig {
   hullPreset: 'interceptor' | 'explorer' | 'dart';
@@ -100,7 +101,7 @@ export interface MapSnapshot {
 
 export interface TacticalScreenMarker {
   id: string;
-  kind: 'enemy' | 'aerial' | 'wreck' | 'asteroid' | 'salvage';
+  kind: 'enemy' | 'aerial' | 'wreck' | 'asteroid' | 'salvage' | 'weakpoint';
   label: string;
   distanceLabel: string;
   onScreen: boolean;
@@ -112,6 +113,7 @@ export interface TacticalScreenMarker {
   hpRatio: number;     // 0..1
   shieldRatio: number; // 0..1
   isLocked: boolean;
+  isCapital?: boolean;
   colorHex: string;
 }
 
@@ -160,6 +162,14 @@ export interface CombatTelemetry {
   hostileCount: number;
   aerialActive: boolean;
   pvpEnabled: boolean;
+  activeWeapon?: PlayerWeaponId;
+  activeWeaponLabel?: string;
+  enemyLockIndex?: number; // 1-based index of currently locked enemy (0 if none)
+  enemyTargetCount?: number;
+  dockedFighterCount?: number;
+  deployedFighterCount?: number;
+  fighterBayCapacity?: number;
+  fightersRecalling?: boolean;
   markers: TacticalScreenMarker[];
   radarBlips: RadarTacticalBlip[];
 }
@@ -221,7 +231,28 @@ export interface FlightTelemetry {
   combat?: CombatTelemetry;
   thrustRampRatio?: number; // 0..1 continuous acceleration toward 0.1 al/s
   thrustRampSec?: number;   // 0..120 seconds held
-  blasterCount?: number;    // 2..8 active plasma cannons
+  blasterCount?: number;    // 2..16 active plasma cannons
+  turretCount?: number;     // 0..8 rotating 360° turrets
+  isCarrier?: boolean;
+  autoSlowdown?: boolean;   // true when approaching a destination automatically tapers speed
+  nearEntityMode?: 'none' | 'player' | 'combat';
+  perf?: PerfMetrics;
+}
+
+export interface PerfMetrics {
+  fps: number;
+  frameMs: number;
+  targetFps: number;
+  drawCalls: number;
+  triangles: number;
+  geometries: number;
+  textures: number;
+  physicsMs: number;
+  planetsMs: number;
+  combatMs: number;
+  renderMs: number;
+  topCost: string;
+  paused: boolean;
 }
 
 export interface AllyScreenMarker {
@@ -293,4 +324,5 @@ export interface TouchFlightInput {
   fireLaser?: boolean;
   fireMissile?: boolean;
   mineBeam?: boolean;
+  analogMove?: boolean; // when true, moveX/moveY carry raw deadzone-trimmed radial deflection for progressive speed curve
 }

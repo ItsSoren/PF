@@ -829,16 +829,26 @@ void main() {
   vec3 ambient = albedo * (nightFill + uSunColor * dayBounce);
   vec3 direct = (albedo * uSunColor * (diff * 1.34) + uSunColor * spec + sunsetTint * albedo) * cloudShadow;
 
-  float fresnel = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 5.2);
-  vec3 skyReflect = isOcean > 0.5 ? uAtmoColor * fresnel * (0.14 + 0.32 * dayShadow * cloudShadow) : vec3(0.0);
+  float fresnel = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 4.6);
+  float softFresnel = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 2.4);
+  vec3 skyReflect = isOcean > 0.5 ? uAtmoColor * fresnel * (0.14 + 0.34 * dayShadow * cloudShadow) : vec3(0.0);
   // Subtle glacial rim sheen (restrained so icy worlds NEVER wash out!)
   vec3 iceSheen = (uBiome > 1.5 && uBiome < 2.5)
-    ? vec3(0.32, 0.62, 0.90) * pow(1.0 - clamp(dot(shadeN, V), 0.0, 1.0), 4.2) * (0.04 + 0.14 * diff)
+    ? vec3(0.32, 0.62, 0.90) * pow(1.0 - clamp(dot(shadeN, V), 0.0, 1.0), 4.0) * (0.04 + 0.14 * diff)
     : vec3(0.0);
-  // Very fine seamless horizon haze strictly on planets that have an atmosphere
-  vec3 limbHaze = uAtmoColor * fresnel * smoothstep(-0.16, 0.45, geomNdl) * (0.28 * hasAtmo);
 
-  vec3 col = ambient + direct + skyReflect + iceSheen + limbHaze + emissiveLava;
+  // Crisp close-up ground + smooth aerial perspective / atmospheric haze at distance (never blurry!)
+  float farHazeMask = smoothstep(0.65, 5.2, distRatio);
+  float grazingHaze = smoothstep(0.0, 0.85, 1.0 - clamp(dot(N, V), 0.0, 1.0));
+  float dayLitEnv = smoothstep(-0.18, 0.42, geomNdl);
+  vec3 hazeTint = mix(uAtmoColor * 0.72 + vec3(0.08, 0.10, 0.14), uAtmoColor * 1.15 + sunsetTint * 0.45, dayLitEnv);
+  float aerialAmount = hasAtmo * clamp(grazingHaze * (0.24 + 0.28 * farHazeMask) + farHazeMask * 0.14, 0.0, 0.54) * dayLitEnv;
+
+  // Atmospheric horizon veil strictly on planets that have an atmosphere
+  vec3 limbHaze = uAtmoColor * (fresnel * 0.42 + softFresnel * 0.14 * farHazeMask) * smoothstep(-0.20, 0.42, geomNdl) * hasAtmo;
+
+  vec3 col = ambient + direct + skyReflect + iceSheen + emissiveLava;
+  col = mix(col, hazeTint * (0.22 + 0.88 * dayLitEnv), aerialAmount) + limbHaze;
   // Subtle anti-banding dither (eliminates 8-bit steps in smooth terminator & atmosphere gradients)
   float dither = (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) * (0.6 / 255.0);
   col = max(vec3(0.0), col / (1.0 + col * 0.18) + vec3(dither));

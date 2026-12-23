@@ -60,6 +60,8 @@ import {
   type FlightTelemetry,
   type HyperspacePhase,
   type MapSnapshot,
+  type PerfMetrics,
+  type PlayerWeaponId,
   type QualityMode,
   type RcsInput,
   type ReticleFrameData,
@@ -79,6 +81,12 @@ interface RendererLike {
   toneMappingExposure: number;
   shadowMap: { enabled: boolean; type: number };
   capabilities: { getMaxAnisotropy: () => number; maxTextureSize?: number };
+  info?: {
+    autoReset: boolean;
+    reset: () => void;
+    render: { calls: number; triangles: number };
+    memory: { geometries: number; textures: number };
+  };
   getContext?: () => WebGLRenderingContext | WebGL2RenderingContext;
   compile?: (scene: THREE.Scene, camera: THREE.Camera) => void;
 }
@@ -256,7 +264,7 @@ const _atmoDayFog = new THREE.Color();
 const _atmoNightFog = new THREE.Color(0x060b14);
 const _atmoSunsetFog = new THREE.Color();
 const _hemiBaseSky = new THREE.Color(0x4d73a1);
-const _hemiBaseGround = new THREE.Color(0x101828);
+const _hemiBaseGround = new THREE.Color(0x1d2e47);
 const _planetshineColor = new THREE.Color();
 const _reentryWarmColor = new THREE.Color(0xff7e33);
 const _rimSpectralColor = new THREE.Color(0x7ca2d6);
@@ -380,6 +388,7 @@ export class SpaceEngine {
   private keyLight!: THREE.DirectionalLight;
   private hemiFill!: THREE.HemisphereLight;
   private rimLight!: THREE.DirectionalLight;
+  private bellyFill!: THREE.DirectionalLight;
   private audio = new SpaceAudio();
   private atmosFog = new THREE.FogExp2(0x1f4b78, 0);
   private gasDiveMesh!: THREE.Mesh;
@@ -448,6 +457,8 @@ export class SpaceEngine {
   private currentCruiseBlend = 0;
   private boostDuration = 0;
   private brakeActive = false;
+  private autoSlowdownActive = false;
+  private nearEntityMode: 'none' | 'player' | 'combat' = 'none';
 
   // Mobile touch & optional gyroscope state
   private touchInput: TouchFlightInput = {
@@ -492,6 +503,7 @@ export class SpaceEngine {
   private pursuitVelScratch = new THREE.Vector3();
   private shieldHitLocalScratch = new THREE.Vector3();
   private pvpTargetsScratch: PvpTargetProxy[] = [];
+  private pvpTargetPool: PvpTargetProxy[] = [];
   private remoteTracerOriginScratch = new THREE.Vector3();
   private remoteTracerDirScratch = new THREE.Vector3();
 
@@ -520,7 +532,38 @@ export class SpaceEngine {
   private lastDestSystemKey = '';
   private cachedDestinations: DestinationItem[] = [];
   private mapOpen = false;
-  private mapFrameSkip = false;
+  private photoMode = false;
+  private photoYaw = 0.52;
+  private photoPitch = 0.22;
+  private photoDist = 22;
+  private photoZoom = 1.0;
+  private photoBaseFov = 54;
+  private photoPointers = new Map<number, { x: number; y: number }>();
+  private photoPinchDist = 0;
+  private photoZoomHandler: ((zoom: number) => void) | null = null;
+  private photoPrevShipVisible = true;
+  private lastRenderTime = 0;
+  private perfAccumMs = 0;
+  private perfFrames = 0;
+  private emaPhysicsMs = 0.2;
+  private emaPlanetsMs = 0.4;
+  private emaCombatMs = 0.3;
+  private emaRenderMs = 4.0;
+  private lastPerfMetrics: PerfMetrics = {
+    fps: 60,
+    frameMs: 16.6,
+    targetFps: 60,
+    drawCalls: 0,
+    triangles: 0,
+    geometries: 0,
+    textures: 0,
+    physicsMs: 0,
+    planetsMs: 0,
+    combatMs: 0,
+    renderMs: 0,
+    topCost: 'Rendu GPU',
+    paused: false,
+  };
   private contextLostHandler: ((e: Event) => void) | null = null;
   private contextRestoredHandler: (() => void) | null = null;
   private firstFrameHandler: (() => void) | null = null;
@@ -584,6 +627,9 @@ export class SpaceEngine {
     renderer.toneMappingExposure = 1.0;
     renderer.shadowMap.enabled = this.shouldEnableShadows();
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    if (renderer.info) {
+      renderer.info.autoReset = false;
+    }
 
     renderer.domElement.style.width = '100%';
     renderer.domElement.style.height = '100%';
@@ -709,13 +755,19 @@ export class SpaceEngine {
     this.scene.add(keyLight);
     this.scene.add(keyLight.target);
 
-    this.hemiFill = new THREE.HemisphereLight(0x4d73a1, 0x101828, 0.22);
+    this.hemiFill = new THREE.HemisphereLight(0x4d73a1, 0x1d2e47, 0.34);
     this.scene.add(this.hemiFill);
 
     this.rimLight = new THREE.DirectionalLight(0x7ca2d6, 0.30);
     this.rimLight.position.set(-90, 42, 85);
     this.scene.add(this.rimLight);
     this.scene.add(this.rimLight.target);
+
+    // Subtle cool underside bounce fill so ventral hatches, pipes, thrusters & turrets stay readable
+    this.bellyFill = new THREE.DirectionalLight(0x6392cf, 0.44);
+    this.bellyFill.position.set(-30, -130, 50);
+    this.scene.add(this.bellyFill);
+    this.scene.add(this.bellyFill.target);
 
     // Existing spacecraft (preserved intact, batched static geometry & mobile-tuned lighting)
     this.ship = buildSpacecraft(
@@ -804,6 +856,7 @@ export class SpaceEngine {
       },
     );
     this.combatWorld.setPvpEnabled(this.pvpEnabled);
+    this.combatWorld.setQualityMode(this.qualityMode);
     this.scene.add(this.combatWorld.group);
 
     // Conformal ship-shaped 3D hexagonal energy shield (impact-only so the sculpted hull stays crystal clear!)
@@ -1078,8 +1131,10 @@ export class SpaceEngine {
       cancelAnimationFrame(this.frameId);
       window.clearTimeout(this.frameId);
       this.keys.clear();
-    } else if (!this.disposed) {
+      this.lastPerfMetrics = { ...this.lastPerfMetrics, paused: true, fps: 0 };
+    } else if (!this.disposed && !this.mapOpen) {
       this.lastTime = performance.now();
+      this.lastRenderTime = 0;
       this.scheduleNextFrame();
     }
   };
@@ -1089,8 +1144,20 @@ export class SpaceEngine {
   }
 
   public setMapOpen(open: boolean): void {
+    if (this.mapOpen === open) return;
     this.mapOpen = open;
-    this.mapFrameSkip = false;
+    if (open) {
+      cancelAnimationFrame(this.frameId);
+      window.clearTimeout(this.frameId);
+      this.keys.clear();
+      this.lastPerfMetrics = { ...this.lastPerfMetrics, paused: true, fps: 0 };
+      this.publishTelemetry(true);
+    } else if (!this.disposed && !this.tabHidden) {
+      this.lastTime = performance.now();
+      this.lastRenderTime = 0;
+      this.lastPerfMetrics = { ...this.lastPerfMetrics, paused: false };
+      this.scheduleNextFrame();
+    }
   }
 
   private handleOrientationResize = (): void => {
@@ -1130,7 +1197,8 @@ export class SpaceEngine {
       this.composer.setSize(width, height);
     }
     if (this.bloomPass) {
-      this.bloomPass.resolution.set(Math.max(1, width >> 1), Math.max(1, height >> 1));
+      const bloomShift = this.isMobile ? 2 : 1;
+      this.bloomPass.resolution.set(Math.max(1, width >> bloomShift), Math.max(1, height >> bloomShift));
     }
   };
 
@@ -1163,6 +1231,15 @@ export class SpaceEngine {
       if (code === 'KeyP') {
         this.toggleAutoPursuit();
       }
+      if (code === 'Digit1') {
+        this.setWeapon('laser');
+      }
+      if (code === 'Digit2') {
+        this.setWeapon('burst');
+      }
+      if (code === 'Digit3') {
+        this.setWeapon('heavy');
+      }
       if (code === 'Escape') {
         this.selectedTargetId = null;
         this.autoAlignActive = false;
@@ -1173,8 +1250,16 @@ export class SpaceEngine {
       }
       if (code === 'Tab') {
         e.preventDefault();
-        this.cycleTarget();
+        if ((this.lastCombatTelemetry?.hostileCount ?? 0) > 0) {
+          this.cycleEnemyTarget();
+        } else {
+          this.cycleTarget();
+        }
       }
+    }
+
+    if (this.photoMode) {
+      return;
     }
 
     this.keys.add(code);
@@ -1190,10 +1275,21 @@ export class SpaceEngine {
     this.isDragging = false;
     this.activeDragPointerId = null;
     this.mouseFireLaser = false;
+    this.photoPointers.clear();
+    this.photoPinchDist = 0;
   };
 
   private handlePointerDown = (e: PointerEvent): void => {
     if (e.target !== this.renderer?.domElement) return;
+    if (this.photoMode) {
+      this.photoPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (this.photoPointers.size === 2) {
+        const pts = Array.from(this.photoPointers.values());
+        this.photoPinchDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      }
+      this.markActive();
+      return;
+    }
     if (e.pointerType === 'mouse' && e.button === 2) {
       this.queuedMissileFire = true;
       this.markActive();
@@ -1215,6 +1311,29 @@ export class SpaceEngine {
   };
 
   private handlePointerMove = (e: PointerEvent): void => {
+    if (this.photoMode) {
+      const prev = this.photoPointers.get(e.pointerId);
+      if (!prev) return;
+      const dx = e.clientX - prev.x;
+      const dy = e.clientY - prev.y;
+      prev.x = e.clientX;
+      prev.y = e.clientY;
+      if (this.photoPointers.size >= 2) {
+        const pts = Array.from(this.photoPointers.values());
+        const d = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        if (this.photoPinchDist > 8 && d > 8) {
+          const factor = d / this.photoPinchDist;
+          this.setPhotoZoom(this.photoZoom * factor, true);
+        }
+        this.photoPinchDist = d;
+      } else {
+        this.photoYaw -= dx * 0.0068;
+        this.photoPitch = THREE.MathUtils.clamp(this.photoPitch + dy * 0.0058, -1.38, 1.38);
+      }
+      this.markActive();
+      return;
+    }
+
     if (e.pointerType === 'mouse') {
       const w = window.innerWidth || 1;
       const h = window.innerHeight || 1;
@@ -1240,6 +1359,13 @@ export class SpaceEngine {
   };
 
   private handlePointerUp = (e: PointerEvent): void => {
+    if (this.photoMode) {
+      this.photoPointers.delete(e.pointerId);
+      if (this.photoPointers.size < 2) {
+        this.photoPinchDist = 0;
+      }
+      return;
+    }
     if (e.pointerType === 'mouse' && e.button === 0) {
       this.mouseFireLaser = false;
     }
@@ -1409,6 +1535,12 @@ export class SpaceEngine {
 
   private handleWheel = (e: WheelEvent): void => {
     e.preventDefault();
+    if (this.photoMode) {
+      const step = e.deltaY > 0 ? -0.14 : 0.14;
+      this.setPhotoZoom(this.photoZoom + step, true);
+      this.markActive();
+      return;
+    }
     const delta = e.deltaY > 0 ? -0.15 : 0.15;
     this.throttleLimit = THREE.MathUtils.clamp(this.throttleLimit + delta, 0.25, 2.5);
     this.markActive();
@@ -1452,10 +1584,124 @@ export class SpaceEngine {
     this.publishTelemetry(true);
   }
 
+  public setPhotoZoomHandler(cb: ((zoom: number) => void) | null): void {
+    this.photoZoomHandler = cb;
+  }
+
+  public setPhotoMode(active: boolean): void {
+    if (this.photoMode === active) return;
+    this.photoMode = active;
+    this.photoPointers.clear();
+    this.photoPinchDist = 0;
+    this.keys.clear();
+    this.mouseFireLaser = false;
+    this.isDragging = false;
+    this.activeDragPointerId = null;
+
+    if (active) {
+      this.photoPrevShipVisible = this.ship?.group.visible ?? true;
+      if (this.ship) this.ship.group.visible = true;
+      this.photoBaseFov = 50;
+      this.photoZoom = 1.0;
+      // Seed orbit right from the current camera angle behind/above the ship
+      const invShip = _tmpTargetQuat.copy(this.shipQuat).invert();
+      _camOffset.copy(this.camera.position).sub(this.shipLocalPos);
+      const curDist = _camOffset.length();
+      const baseDist = Math.max(10, this.shipMetrics.camBack * 0.92);
+      this.photoDist = THREE.MathUtils.clamp(curDist > 6 ? curDist : baseDist, 7 * this.shipMetrics.scale, 140 * this.shipMetrics.scale);
+      _camOffset.applyQuaternion(invShip);
+      const len = Math.max(0.001, _camOffset.length());
+      this.photoYaw = Math.atan2(_camOffset.x, _camOffset.z) + 0.42;
+      this.photoPitch = THREE.MathUtils.clamp(Math.asin(THREE.MathUtils.clamp(_camOffset.y / len, -0.95, 0.95)) + 0.1, -1.25, 1.25);
+      this.photoZoomHandler?.(this.photoZoom);
+    } else {
+      if (this.ship) this.ship.group.visible = this.photoPrevShipVisible;
+      this.lastTime = performance.now();
+      this.lastRenderTime = 0;
+      this.camera.fov = this.camFov;
+      this.camera.updateProjectionMatrix();
+    }
+    this.markActive();
+  }
+
+  public setPhotoZoom(zoom: number, notify = false): number {
+    const clamped = THREE.MathUtils.clamp(zoom, 0.45, 2.8);
+    this.photoZoom = clamped;
+    if (notify) this.photoZoomHandler?.(clamped);
+    this.markActive();
+    return clamped;
+  }
+
+  public resetPhotoCamera(): void {
+    this.photoYaw = 0.52;
+    this.photoPitch = 0.22;
+    this.photoDist = Math.max(10, this.shipMetrics.camBack * 0.92);
+    this.setPhotoZoom(1.0, true);
+  }
+
+  public capturePhoto(): boolean {
+    if (!this.renderer || !this.camera) return false;
+    try {
+      this.updatePhotoCamera();
+      this.camera.updateMatrixWorld();
+      if (this.composer && this.useComposer && !this.isSoftwareGl) {
+        this.composer.render();
+      } else {
+        this.renderer.render(this.scene, this.camera);
+      }
+      const dataUrl = this.renderer.domElement.toDataURL('image/png');
+      const link = document.createElement('a');
+      link.download = `AiSpaceSlop-${Date.now()}.png`;
+      link.href = dataUrl;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private updatePhotoCamera(): void {
+    const m = this.shipMetrics;
+    const dist = THREE.MathUtils.clamp(
+      this.photoDist / Math.max(0.45, Math.min(1.65, this.photoZoom)),
+      6.5 * m.scale,
+      160 * m.scale,
+    );
+    const cosP = Math.cos(this.photoPitch);
+    _camOffset
+      .set(
+        Math.sin(this.photoYaw) * cosP * dist,
+        Math.sin(this.photoPitch) * dist,
+        Math.cos(this.photoYaw) * cosP * dist,
+      )
+      .applyQuaternion(this.shipQuat);
+    this.camera.position.copy(this.shipLocalPos).add(_camOffset);
+
+    if (this.closestBody && this.closestBody.params.biome !== 'gas-giant' && this.closestSurfaceDist < 2200) {
+      const camAlt = this.closestBody.getAltitudeInfo(this.floatingOrigin, this.camera.position);
+      if (camAlt.altitudeAboveSurface < 6) {
+        this.camera.position.addScaledVector(camAlt.surfaceNormal, 6 - camAlt.altitudeAboveSurface);
+      }
+    }
+
+    _vecUp.set(0, 1, 0).applyQuaternion(this.shipQuat);
+    this.camera.up.copy(_vecUp);
+    this.camera.lookAt(this.shipLocalPos);
+
+    const zoomFovScale = this.photoZoom > 1.2 ? 1 / Math.pow(this.photoZoom / 1.2, 0.72) : 1.0;
+    const targetFov = THREE.MathUtils.clamp(this.photoBaseFov * zoomFovScale, 18, 72);
+    if (Math.abs(this.camera.fov - targetFov) > 0.05) {
+      this.camera.fov = targetFov;
+      this.camera.updateProjectionMatrix();
+    }
+  }
+
   private computeBasePixelRatio(dpr: number): number {
     if (this.isSoftwareGl) return 1;
     if (this.qualityMode === 'high') return Math.min(dpr, 2.25);
-    if (this.qualityMode === 'eco') return Math.min(dpr, 1.25);
+    if (this.qualityMode === 'eco') return Math.min(dpr, 1.0);
     return Math.min(dpr, 2.0);
   }
 
@@ -1473,6 +1719,7 @@ export class SpaceEngine {
     if (this.composer || !(this.renderer instanceof THREE.WebGLRenderer)) return;
     const rtW = Math.max(1, Math.floor(width * pixelRatio));
     const rtH = Math.max(1, Math.floor(height * pixelRatio));
+    const bloomShift = this.isMobile ? 2 : 1;
     const makeComposer = (samples: number) => {
       const rt = new THREE.WebGLRenderTarget(rtW, rtH, {
         type: THREE.HalfFloatType,
@@ -1484,7 +1731,7 @@ export class SpaceEngine {
       composer.addPass(new RenderPass(this.scene, this.camera));
 
       const bloom = new UnrealBloomPass(
-        new THREE.Vector2(Math.max(1, width >> 1), Math.max(1, height >> 1)),
+        new THREE.Vector2(Math.max(1, width >> bloomShift), Math.max(1, height >> bloomShift)),
         0.16,
         0.22,
         1.45,
@@ -1493,8 +1740,9 @@ export class SpaceEngine {
       composer.addPass(new OutputPass());
       return { rt, bloom, composer };
     };
+    const preferredSamples = this.qualityMode === 'high' ? (this.isMobile ? 2 : 4) : 2;
     try {
-      const built = makeComposer(this.isMobile ? 2 : 4);
+      const built = makeComposer(preferredSamples);
       this.composerTarget = built.rt;
       this.bloomPass = built.bloom;
       this.composer = built.composer;
@@ -1547,13 +1795,16 @@ export class SpaceEngine {
           this.composer.setSize(width, height);
         }
         if (this.bloomPass) {
-          this.bloomPass.resolution.set(Math.max(1, width >> 1), Math.max(1, height >> 1));
+          const bloomShift = this.isMobile ? 2 : 1;
+          this.bloomPass.resolution.set(Math.max(1, width >> bloomShift), Math.max(1, height >> bloomShift));
         }
       }
     }
     const highSky = !this.isSoftwareGl && (mode === 'high' || (mode === 'auto' && !this.isMobile));
     this.env?.setHighQuality(highSky, this.maxTextureSize);
     this.systemManager?.setQualityMode(mode, this.isMobile);
+    this.combatWorld?.setQualityMode(mode);
+    this.lastRenderTime = 0;
     this.markActive();
     this.publishTelemetry(true);
   }
@@ -1626,6 +1877,47 @@ export class SpaceEngine {
   public fireMissileOnce(): void {
     this.queuedMissileFire = true;
     this.markActive();
+  }
+
+  public setWeapon(id: PlayerWeaponId): void {
+    this.combatWorld?.setWeapon(id);
+    this.markActive();
+    this.publishTelemetry(true);
+  }
+
+  public cycleWeapon(): void {
+    this.combatWorld?.cycleWeapon();
+    this.markActive();
+    this.publishTelemetry(true);
+  }
+
+  /** War Robots-style enemy targeting cycle: first press locks nearest hostile, next presses cycle through hostiles. */
+  public cycleEnemyTarget(): void {
+    if (this.hyperspacePhase !== 'idle' || !this.combatWorld) return;
+    const res = this.combatWorld.cycleEnemyTarget(this.shipLocalPos, this.pvpTargetsScratch);
+    if (!res) {
+      this.publishTelemetry(true);
+      return;
+    }
+    this.selectedTargetId = res.id;
+    this.autoAlignActive = false;
+    this.markActive();
+    this.publishTelemetry(true);
+  }
+
+  /** Launch or recall embarked escort fighters when piloting a carrier-class spacecraft. */
+  public toggleCarrierFighters(): void {
+    if (this.hyperspacePhase !== 'idle' || !this.combatWorld || !this.ship) return;
+    if (this.shipMetrics.fighterBayCapacity <= 0) return;
+    this.combatWorld.toggleCarrierFighters(
+      this.shipMetrics.fighterBayCapacity,
+      this.shipLocalPos,
+      this.shipQuat,
+      this.shipVel,
+      this.ship.hangarBayPoints,
+    );
+    this.markActive();
+    this.publishTelemetry(true);
   }
 
   public getOutboxPvpState(): { pvpEnabled: boolean; fireSeq: number; hitSlot: number; hitDmg: number } {
@@ -1931,10 +2223,10 @@ export class SpaceEngine {
   // --- Render loop & software WebGL safe pacing ---
 
   private scheduleNextFrame(): void {
-    if (this.disposed || !this.renderer || this.tabHidden) return;
+    if (this.disposed || !this.renderer || this.tabHidden || this.mapOpen) return;
     if (this.isSoftwareGl) {
       this.afterDraw(() => {
-        if (!this.disposed && !this.tabHidden) this.tick();
+        if (!this.disposed && !this.tabHidden && !this.mapOpen) this.tick();
       });
     } else {
       this.frameId = requestAnimationFrame(() => this.tick());
@@ -2180,7 +2472,8 @@ export class SpaceEngine {
       this.hemiFill.groundColor.lerp(_reentryWarmColor, this.reentryHeatLevel * 0.65);
     }
     this.hemiFill.intensity =
-      0.22 + planetshineStrength * 0.28 + this.reentryHeatLevel * 0.42;
+      0.34 + planetshineStrength * 0.30 + this.reentryHeatLevel * 0.42;
+    this.bellyFill.intensity = 0.42 + planetshineStrength * 0.24;
   }
 
   private stepHyperspace(dt: number): void {
@@ -2397,33 +2690,33 @@ export class SpaceEngine {
   }
 
   private tick(): void {
-    if (this.disposed || !this.renderer || this.tabHidden) return;
-
-    // When full-screen Space Map modal covers the viewport, pace background 3D at half rate to stay cool
-    if (this.mapOpen) {
-      this.mapFrameSkip = !this.mapFrameSkip;
-      if (this.mapFrameSkip) {
-        this.scheduleNextFrame();
-        return;
-      }
-    }
+    if (this.disposed || !this.renderer || this.tabHidden || this.mapOpen) return;
 
     const now = performance.now();
+    // Strict FPS pacing: 60 FPS max (high/auto), 30 FPS in Eco mode (stops 90/120 Hz phone overheating)
+    const targetFps = this.qualityMode === 'eco' ? 30 : 60;
+    const minFrameMs = 1000 / targetFps - 1.5;
+    if (!this.isSoftwareGl && this.lastRenderTime > 0 && now - this.lastRenderTime < minFrameMs) {
+      this.scheduleNextFrame();
+      return;
+    }
+
     const rawDt = (now - this.lastTime) / 1000;
-    const rawMs = now - this.lastTime;
+    const rawMs = this.lastRenderTime > 0 ? now - this.lastRenderTime : now - this.lastTime;
     this.lastTime = now;
+    this.lastRenderTime = now;
     const dt = Math.min(0.05, Math.max(0.001, rawDt));
     this.elapsed += dt;
 
     // Adaptive Dynamic Resolution Scaling (DRS) ONLY runs in 'auto' mode — 'high' keeps full native resolution!
-    if (this.qualityMode === 'auto' && !this.isSoftwareGl && !this.mapOpen && rawMs > 4 && rawMs < 140) {
+    if (this.qualityMode === 'auto' && !this.isSoftwareGl && rawMs > 4 && rawMs < 140) {
       this.emaFrameMs = this.emaFrameMs * 0.90 + rawMs * 0.10;
       if (now - this.lastDrsAdjustTime > 800) {
         let nextScale = this.drsScale;
-        const minScale = 0.78;
-        if (this.emaFrameMs > 24.0 && this.drsScale > minScale) {
+        const minScale = 0.72;
+        if (this.emaFrameMs > 22.0 && this.drsScale > minScale) {
           nextScale = Math.max(minScale, this.drsScale - 0.08);
-        } else if (this.emaFrameMs < 15.5 && this.drsScale < 1.0) {
+        } else if (this.emaFrameMs < 17.5 && this.drsScale < 1.0) {
           nextScale = Math.min(1.0, this.drsScale + 0.05);
         }
         if (Math.abs(nextScale - this.drsScale) >= 0.045) {
@@ -2442,6 +2735,33 @@ export class SpaceEngine {
       }
     }
 
+    if (this.photoMode) {
+      this.updatePhotoCamera();
+      this.camera.updateMatrixWorld();
+      this.env.skyGroup.position.copy(this.camera.position);
+      this.gasDiveMesh.position.copy(this.camera.position);
+      this.atmoSkyMesh.position.copy(this.camera.position);
+      if (this.renderer instanceof THREE.WebGLRenderer) {
+        this.env.bakeIfNeeded(this.renderer);
+      }
+      this.keyLight.target.position.copy(this.shipLocalPos);
+      this.keyLight.position.copy(this.shipLocalPos).addScaledVector(this.currentSunDir, 180);
+      this.rimLight.target.position.copy(this.shipLocalPos);
+      this.rimLight.position.copy(this.shipLocalPos).addScaledVector(this.currentSunDir, -110);
+      this.rimLight.position.y += 42;
+      this.bellyFill.target.position.copy(this.shipLocalPos);
+      this.bellyFill.position.copy(this.shipLocalPos).addScaledVector(this.currentSunDir, -35);
+      this.bellyFill.position.y -= 130;
+      if (this.composer && this.useComposer && !this.isSoftwareGl) {
+        this.composer.render();
+      } else {
+        this.renderer.render(this.scene, this.camera);
+      }
+      this.scheduleNextFrame();
+      return;
+    }
+
+    const t0 = performance.now();
     this.lastDt = dt;
     if (this.hyperspacePhase !== 'idle') {
       this.stepHyperspace(dt);
@@ -2462,11 +2782,15 @@ export class SpaceEngine {
     if (this.renderer instanceof THREE.WebGLRenderer) {
       this.env.bakeIfNeeded(this.renderer);
     }
+    const t1 = performance.now();
 
     // Update active star system (planets, moons, host star, neighbor stars) & dynamic sunlight
     this.updateSystemState();
     this.stepRemoteAllyVisuals(dt);
+    const t2 = performance.now();
+
     this.stepCombat(dt);
+    const t3 = performance.now();
 
     // Push 60 FPS reticle/gimbal/lead-pip/brackets directly to canvas overlay (zero React lag, zero 1-frame camera lag)
     this.emitReticleFrame();
@@ -2479,6 +2803,13 @@ export class SpaceEngine {
       .copy(this.shipLocalPos)
       .addScaledVector(this.currentSunDir, -110);
     this.rimLight.position.y += 42;
+    this.bellyFill.target.position.copy(this.shipLocalPos);
+    this.bellyFill.position.copy(this.shipLocalPos).addScaledVector(this.currentSunDir, -35);
+    this.bellyFill.position.y -= 130;
+
+    if (this.renderer.info) {
+      this.renderer.info.reset();
+    }
 
     if (this.composer && this.useComposer && !this.isSoftwareGl) {
       if (this.bloomPass) {
@@ -2495,6 +2826,44 @@ export class SpaceEngine {
     } else {
       this.renderer.render(this.scene, this.camera);
     }
+    const t4 = performance.now();
+
+    // Smooth per-phase CPU/GPU profiling for Options diagnostic readout
+    this.emaPhysicsMs = this.emaPhysicsMs * 0.88 + (t1 - t0) * 0.12;
+    this.emaPlanetsMs = this.emaPlanetsMs * 0.88 + (t2 - t1) * 0.12;
+    this.emaCombatMs = this.emaCombatMs * 0.88 + (t3 - t2) * 0.12;
+    this.emaRenderMs = this.emaRenderMs * 0.88 + (t4 - t3) * 0.12;
+    this.perfFrames += 1;
+    this.perfAccumMs += rawMs;
+    if (this.perfAccumMs >= 500) {
+      const fps = Math.round(Math.min(targetFps, (this.perfFrames * 1000) / Math.max(1, this.perfAccumMs)));
+      const frameMs = Number((this.perfAccumMs / Math.max(1, this.perfFrames)).toFixed(1));
+      const info = this.renderer.info;
+      const topCandidates: Array<[string, number]> = [
+        ['Rendu GPU', this.emaRenderMs],
+        ['Planètes', this.emaPlanetsMs],
+        ['Combat', this.emaCombatMs],
+        ['Physique', this.emaPhysicsMs],
+      ];
+      topCandidates.sort((a, b) => b[1] - a[1]);
+      this.lastPerfMetrics = {
+        fps,
+        frameMs,
+        targetFps,
+        drawCalls: info ? info.render.calls : 0,
+        triangles: info ? info.render.triangles : 0,
+        geometries: info ? info.memory.geometries : 0,
+        textures: info ? info.memory.textures : 0,
+        physicsMs: Number(this.emaPhysicsMs.toFixed(1)),
+        planetsMs: Number(this.emaPlanetsMs.toFixed(1)),
+        combatMs: Number(this.emaCombatMs.toFixed(1)),
+        renderMs: Number(this.emaRenderMs.toFixed(1)),
+        topCost: topCandidates[0][0],
+        paused: false,
+      };
+      this.perfAccumMs = 0;
+      this.perfFrames = 0;
+    }
 
     if (!this.firstFrameEmitted) {
       this.firstFrameEmitted = true;
@@ -2506,7 +2875,7 @@ export class SpaceEngine {
     }
 
     const isIdle = now - this.lastInputTime > 2400;
-    const telemetryInterval = this.isMobile ? (isIdle ? 320 : 140) : isIdle ? 220 : 95;
+    const telemetryInterval = this.isMobile ? (isIdle ? 420 : 210) : isIdle ? 260 : 120;
     if (now - this.lastTelemetryTime > telemetryInterval) {
       this.publishTelemetry(false);
       this.lastTelemetryTime = now;
@@ -2525,9 +2894,10 @@ export class SpaceEngine {
     const fireMissile = this.queuedMissileFire || Boolean(this.touchInput.fireMissile);
     this.queuedMissileFire = false;
 
-    // Build PvP proxy list for same-system multiplayer pilots who also opted in to PvP
+    // Build PvP proxy list using pooled objects (zero per-frame Vector3 allocations)
     this.pvpTargetsScratch.length = 0;
     if (this.pvpEnabled) {
+      let poolIdx = 0;
       for (let i = 0; i < this.remotePilots.length; i++) {
         const peer = this.remotePilots[i];
         if (!peer.sameSystem || !peer.pvpEnabled) continue;
@@ -2536,13 +2906,24 @@ export class SpaceEngine {
         if (!vis || !vis.initialized) {
           this.getAllyRenderPos(peer, this.allyTargetScratch);
         }
-        this.pvpTargetsScratch.push({
-          slot: peer.slot,
-          callsign: peer.callsign,
-          pos: pos.clone(),
-          vel: new THREE.Vector3(peer.fwdX * 30, peer.fwdY * 30, peer.fwdZ * 30),
-          radius: 14,
-        });
+        let proxy = this.pvpTargetPool[poolIdx];
+        if (!proxy) {
+          proxy = {
+            slot: 0,
+            callsign: '',
+            pos: new THREE.Vector3(),
+            vel: new THREE.Vector3(),
+            radius: 14,
+          };
+          this.pvpTargetPool.push(proxy);
+        }
+        proxy.slot = peer.slot;
+        proxy.callsign = peer.callsign;
+        proxy.pos.copy(pos);
+        proxy.vel.set(peer.fwdX * 30, peer.fwdY * 30, peer.fwdZ * 30);
+        proxy.radius = 14;
+        this.pvpTargetsScratch.push(proxy);
+        poolIdx += 1;
       }
     }
 
@@ -2553,6 +2934,9 @@ export class SpaceEngine {
       shipQuat: this.shipQuat,
       shipScale: this.shipMetrics.scale,
       weaponHardpoints: this.ship.weaponHardpoints,
+      turretGroups: this.ship.turretGroups,
+      hangarBayPoints: this.ship.hangarBayPoints,
+      fighterBayCapacity: this.shipMetrics.fighterBayCapacity,
       blasterCaliber: this.shipMetrics.blasterCaliber,
       camera: this.camera,
       fireLaser,
@@ -2627,14 +3011,14 @@ export class SpaceEngine {
     }
 
     const yawInput = THREE.MathUtils.clamp(
-      this.dragYawInput * 8.2 + pYaw * 0.78 + this.touchInput.steerYaw * 0.76 + (this.gyroEnabled ? this.gyroYaw * 0.75 : 0),
-      -1.2,
-      1.2,
+      this.dragYawInput * 8.2 + pYaw * 0.78 + this.touchInput.steerYaw * 1.18 + (this.gyroEnabled ? this.gyroYaw * 0.85 : 0),
+      -1.35,
+      1.35,
     );
     const pitchInput = THREE.MathUtils.clamp(
-      this.dragPitchInput * 8.2 + pPitch * 0.72 + this.touchInput.steerPitch * 0.7 + (this.gyroEnabled ? this.gyroPitch * 0.72 : 0),
-      -1.2,
-      1.2,
+      this.dragPitchInput * 8.2 + pPitch * 0.72 + this.touchInput.steerPitch * 1.08 + (this.gyroEnabled ? this.gyroPitch * 0.82 : 0),
+      -1.35,
+      1.35,
     );
     this.dragYawInput = THREE.MathUtils.damp(this.dragYawInput, 0, 15, dt);
     this.dragPitchInput = THREE.MathUtils.damp(this.dragPitchInput, 0, 15, dt);
@@ -2821,12 +3205,14 @@ export class SpaceEngine {
         this.combatWorld.setAutoPursuitActive(false);
       }
     } else {
-      // 1. Smooth, weighted angular inertia (scaled by ship engine/RCS upgrades)
-      const angRate = (cruiseActive ? 0.62 : 0.94) * this.shipStats.turnMult;
-      const rollRate = 1.22 * this.shipStats.turnMult;
-      this.angVel.x = THREE.MathUtils.damp(this.angVel.x, pitchInput * angRate, 7.2, dt);
-      this.angVel.y = THREE.MathUtils.damp(this.angVel.y, yawInput * angRate, 7.2, dt);
-      this.angVel.z = THREE.MathUtils.damp(this.angVel.z, roll * rollRate - yawInput * 0.22, 6.2, dt);
+      // 1. Crisp, responsive angular steering with tight stop damping (scaled by ship upgrades)
+      const angRate = (cruiseActive ? 0.98 : 1.48) * this.shipStats.turnMult;
+      const rollRate = 1.32 * this.shipStats.turnMult;
+      const pitchLambda = Math.abs(pitchInput) < 0.02 ? 12.5 : 10.5;
+      const yawLambda = Math.abs(yawInput) < 0.02 ? 12.5 : 10.5;
+      this.angVel.x = THREE.MathUtils.damp(this.angVel.x, pitchInput * angRate, pitchLambda, dt);
+      this.angVel.y = THREE.MathUtils.damp(this.angVel.y, yawInput * angRate, yawLambda, dt);
+      this.angVel.z = THREE.MathUtils.damp(this.angVel.z, roll * rollRate - yawInput * 0.14, 7.6, dt);
 
       _eulerDelta.set(this.angVel.x * dt, this.angVel.y * dt, this.angVel.z * dt, 'YXZ');
       _quatDelta.setFromEuler(_eulerDelta);
@@ -2945,92 +3331,302 @@ export class SpaceEngine {
       if (starHeading && starSurf < minSolidApproach) minSolidApproach = starSurf;
     }
 
+    // 2b. Scan proximity to other players & active combat hostiles for smooth, controllable flight
+    let minAllyDist = Infinity;
+    for (const vis of this.allyVisuals.values()) {
+      if (!vis.initialized) continue;
+      const d = vis.smoothPos.distanceTo(this.shipLocalPos);
+      if (d < minAllyDist) minAllyDist = d;
+    }
+    let minEnemyDist = Infinity;
+    if (this.combatWorld) {
+      const nearestHostile = this.combatWorld.getBestPursuitTarget(
+        this.shipLocalPos,
+        this.pursuitPosScratch,
+        this.pursuitVelScratch,
+      );
+      if (nearestHostile) {
+        minEnemyDist = nearestHostile.dist;
+      }
+    }
+
+    let proximityAccelMult = 1.0;
+    let proximitySpeedCap = Infinity;
+    if (minAllyDist < 1400) {
+      this.nearEntityMode = 'player';
+      const t = THREE.MathUtils.clamp((minAllyDist - 180) / 1220, 0, 1);
+      proximityAccelMult = THREE.MathUtils.lerp(0.24, 0.62, t);
+      proximitySpeedCap = THREE.MathUtils.lerp(85, 950, t);
+    } else if (minEnemyDist < 2400) {
+      this.nearEntityMode = 'combat';
+      const t = THREE.MathUtils.clamp((minEnemyDist - 220) / 2180, 0, 1);
+      proximityAccelMult = THREE.MathUtils.lerp(0.32, 0.64, t);
+      proximitySpeedCap = THREE.MathUtils.lerp(190, 820, t);
+    } else {
+      this.nearEntityMode = 'none';
+    }
+
+    // 2c. Automatic destination slowdown during manual flight when heading toward the selected target
+    let destApproachCap = Infinity;
+    const preSpeed = this.shipVel.length();
+    if (!this.autoCruiseToTargetActive && preSpeed > 25 && this.selectedTargetId) {
+      const selAlly = this.resolveSelectedAlly();
+      const selTarget = selAlly ? null : this.resolveSelectedTarget();
+      const selTactical =
+        !selAlly && !selTarget
+          ? this.combatWorld?.findTargetPosition(this.selectedTargetId, this.tacticalTargetPosScratch) ?? null
+          : null;
+
+      let dDist = 0;
+      let hasDest = false;
+      let destKind: 'ally' | 'tactical' | 'celestial' = 'celestial';
+      let destRadius = 0;
+
+      if (selAlly && selAlly.sameSystem) {
+        const vis = this.allyVisuals.get(selAlly.slot);
+        if (vis && vis.initialized) {
+          _alignDirScratch.copy(vis.smoothPos);
+        } else {
+          this.getAllyRenderPos(selAlly, _alignDirScratch);
+        }
+        _alignDirScratch.sub(this.shipLocalPos);
+        dDist = _alignDirScratch.length();
+        destKind = 'ally';
+        hasDest = dDist > 1;
+      } else if (selTactical) {
+        _alignDirScratch.copy(this.tacticalTargetPosScratch).sub(this.shipLocalPos);
+        dDist = _alignDirScratch.length();
+        destKind = 'tactical';
+        hasDest = dDist > 1;
+      } else if (selTarget) {
+        _alignDirScratch.copy(selTarget.renderPos).sub(this.shipLocalPos);
+        dDist = selTarget.realDist;
+        destRadius = selTarget.radius;
+        destKind = 'celestial';
+        hasDest = _alignDirScratch.lengthSq() > 1;
+      }
+
+      if (hasDest) {
+        _alignDirScratch.normalize();
+        const velDotDest =
+          (this.shipVel.x * _alignDirScratch.x +
+            this.shipVel.y * _alignDirScratch.y +
+            this.shipVel.z * _alignDirScratch.z) /
+          preSpeed;
+        if (velDotDest > 0.42) {
+          if (destKind === 'ally' && dDist < 2400) {
+            destApproachCap = Math.max(22, (dDist - 105) * 0.42);
+          } else if (destKind === 'tactical' && dDist < 1800) {
+            destApproachCap = Math.max(48, (dDist - 140) * 0.48);
+          } else if (destKind === 'celestial') {
+            const safeStop = Math.max(destRadius * 1.9, 25_000);
+            const slowZone = Math.max(destRadius * 14.0, 450_000);
+            if (dDist < slowZone) {
+              const frac = THREE.MathUtils.clamp((dDist - safeStop) / Math.max(1, slowZone - safeStop), 0, 1);
+              destApproachCap = Math.max(240, THREE.MathUtils.lerp(240, Math.max(3500, dDist * 0.55), frac * frac));
+            }
+          }
+        }
+      }
+    }
+
     const surfDist = minAnySurfDist;
-    const MAX_THRUST_RAMP_SEC = 28;
-    const holdingForwardThrust = (fwd > 0.52 || cruiseActive) && !brake && !this.inGasGiant;
-    if (holdingForwardThrust && surfDist > 3000) {
-      // Brisk continuous acceleration: 0 -> 28 s reaches exact 0.10 al/s (9.46073e14 m/s)
+    const C_LIGHT = 299_792_458;
+    const STICK_MAX_SPEED = C_LIGHT * 0.95; // ~284,802,835 m/s (near light speed)
+    const MAX_OVERDRIVE_SPEED = LY_METERS * 0.1; // kept for explicit interstellar cruise/auto-cruise
+
+    const analogMoveActive = Boolean(this.touchInput.analogMove) && !cruiseActive && autoCruiseFwd === 0;
+    const stickMoveMag = analogMoveActive ? Math.min(1, Math.hypot(this.touchInput.moveX, this.touchInput.moveY)) : 0;
+
+    const MAX_THRUST_RAMP_SEC = 34;
+    const holdingForwardThrust = (fwd > 0.52 || cruiseActive) && !brake && !this.inGasGiant && !analogMoveActive;
+    if (holdingForwardThrust && surfDist > 3500 && this.nearEntityMode === 'none') {
       this.continuousThrustSec = Math.min(MAX_THRUST_RAMP_SEC, this.continuousThrustSec + dt);
     } else if (brake || fwd < -0.1) {
-      this.continuousThrustSec = Math.max(0, this.continuousThrustSec - dt * 18);
-    } else if (surfDist <= 14_000) {
-      // Automatic gravity-well damping near planets and stars
-      this.continuousThrustSec = Math.max(0, this.continuousThrustSec - dt * 12);
+      this.continuousThrustSec = Math.max(0, this.continuousThrustSec - dt * 42);
+    } else if (surfDist <= 18_000 || this.nearEntityMode !== 'none') {
+      this.continuousThrustSec = Math.max(0, this.continuousThrustSec - dt * 14);
     } else {
-      this.continuousThrustSec = Math.max(0, this.continuousThrustSec - dt * 7);
+      this.continuousThrustSec = Math.max(0, this.continuousThrustSec - dt * 8);
     }
     this.boostDuration = this.continuousThrustSec;
 
-    // Continuous exponential curve from local flight to 0.10 al/s over 28 seconds:
-    // - 0..2.2 s: 280 -> 4,200 m/s
-    // - 2.2..28 s: 4,200 * exp(ln(max/4200) * u) -> exact 0.100 al/s at t = 28 s
-    const MAX_OVERDRIVE_SPEED = LY_METERS * 0.1; // 9.46073047e14 m/s (0.10 al/s)
+    // Gentler continuous exponential curve for keyboard/cruise mode
     let continuousEnvelope: number;
-    if (this.continuousThrustSec <= 2.2) {
-      const k = this.continuousThrustSec / 2.2;
-      continuousEnvelope = THREE.MathUtils.lerp(280, 4200, k * k);
+    if (this.continuousThrustSec <= 4.5) {
+      const k = this.continuousThrustSec / 4.5;
+      continuousEnvelope = THREE.MathUtils.lerp(120, 1800, k * k);
     } else {
-      const u = (this.continuousThrustSec - 2.2) / (MAX_THRUST_RAMP_SEC - 2.2);
+      const u = (this.continuousThrustSec - 4.5) / (MAX_THRUST_RAMP_SEC - 4.5);
       continuousEnvelope = Math.min(
         MAX_OVERDRIVE_SPEED,
-        4200 * Math.exp(Math.log(MAX_OVERDRIVE_SPEED / 4200) * u),
+        1800 * Math.exp(Math.log(MAX_OVERDRIVE_SPEED / 1800) * u),
       );
     }
 
-    // Gravity-well envelope near planets & stars: smooth slowdown on close approach, brisk departure
+    // Gravity-well envelope near planets & stars
     let gravityWellCap: number;
     if (this.inGasGiant) {
-      gravityWellCap = 420;
-    } else if (surfDist < 6000) {
-      gravityWellCap = THREE.MathUtils.lerp(240, 1500, surfDist / 6000);
-    } else if (surfDist < 90_000) {
-      const t = (surfDist - 6000) / 84_000;
-      gravityWellCap = THREE.MathUtils.lerp(1500, 450_000, t * t);
+      gravityWellCap = 360;
+    } else if (surfDist < 7000) {
+      gravityWellCap = THREE.MathUtils.lerp(180, 1200, surfDist / 7000);
+    } else if (surfDist < 110_000) {
+      const t = (surfDist - 7000) / 103_000;
+      gravityWellCap = THREE.MathUtils.lerp(1200, 380_000, t * t);
     } else {
       gravityWellCap = MAX_OVERDRIVE_SPEED;
     }
 
+    // Progressive left-stick speed mapping:
+    // - Few mm (0..0.25): 1.5 -> 35 m/s
+    // - Mid push (0.25..0.56): 35 -> 3,500 m/s
+    // - Deep push (0.56..0.80): 3,500 -> 350,000 m/s
+    // - Full push (0.80..1.00): 350,000 -> 0.95 c
+    const stickTargetSpeedFromMag = (m: number): number => {
+      if (m <= 0.001) return 0;
+      if (m <= 0.25) {
+        return 1.5 + Math.pow(m / 0.25, 1.8) * 33.5;
+      }
+      if (m <= 0.56) {
+        return 35 * Math.exp(Math.log(3500 / 35) * ((m - 0.25) / 0.31));
+      }
+      if (m <= 0.80) {
+        return 3500 * Math.exp(Math.log(350_000 / 3500) * ((m - 0.56) / 0.24));
+      }
+      return Math.min(
+        STICK_MAX_SPEED,
+        350_000 * Math.exp(Math.log(STICK_MAX_SPEED / 350_000) * ((m - 0.80) / 0.20)),
+      );
+    };
+
     const baseManeuverSpeed =
-      THREE.MathUtils.clamp(260 + surfDist * 0.0038, 260, 4800) * this.throttleLimit * this.shipStats.thrustMult;
+      THREE.MathUtils.clamp(160 + surfDist * 0.0024, 160, 3200) * this.throttleLimit * this.shipStats.thrustMult;
     const overdriveCap = Math.min(
       Math.max(baseManeuverSpeed, continuousEnvelope) * this.throttleLimit,
       gravityWellCap,
+      proximitySpeedCap,
     );
 
-    const safeApproachCap = minSolidApproach < Infinity ? Math.max(280, minSolidApproach * 0.62) : Infinity;
+    const safeApproachCap = minSolidApproach < Infinity ? Math.max(220, minSolidApproach * 0.55) : Infinity;
+    const combinedApproachCap = Math.min(safeApproachCap, destApproachCap);
     const maxCruiseSpeed = Math.min(
-      Math.max(overdriveCap, Math.min(gravityWellCap, 180_000) * this.throttleLimit),
-      safeApproachCap,
+      Math.max(overdriveCap, Math.min(gravityWellCap, 160_000) * this.throttleLimit),
+      combinedApproachCap,
       autoCruiseCap,
+      proximitySpeedCap < Infinity ? proximitySpeedCap * 1.4 : Infinity,
     );
-    const overdriveVisual = THREE.MathUtils.clamp((this.continuousThrustSec - 1.8) / 8, 0, 1);
+    const overdriveVisual = THREE.MathUtils.clamp((this.continuousThrustSec - 2.6) / 9, 0, 1);
     const activeBlend = Math.max(this.currentCruiseBlend, overdriveVisual, autoCruiseBlendBoost ? 1 : 0);
     const maxSpeed = Math.min(
       autoCruiseCap,
-      safeApproachCap,
-      THREE.MathUtils.lerp(overdriveCap, maxCruiseSpeed, activeBlend),
+      combinedApproachCap,
+      analogMoveActive
+        ? Math.min(gravityWellCap, proximitySpeedCap, STICK_MAX_SPEED)
+        : THREE.MathUtils.lerp(overdriveCap, maxCruiseSpeed, activeBlend),
     );
 
-    const maneuverAccel =
-      THREE.MathUtils.clamp(160 + surfDist * 0.0022, 160, 1200) * this.throttleLimit * this.shipStats.accelMult;
-    const dynamicAccel = Math.max(maneuverAccel, maxSpeed * 2.55);
-    const thrustAccel = THREE.MathUtils.lerp(maneuverAccel, dynamicAccel, Math.max(activeBlend, this.continuousThrustSec > 2 ? 0.85 : 0));
-    const strafeAccel =
-      THREE.MathUtils.clamp(105 + surfDist * 0.001, 105, 680) * this.throttleLimit * this.shipStats.accelMult;
-
     const effectiveFwd = (cruiseActive || autoCruiseFwd > 0) && fwd === 0 ? 1 : fwd;
-
-    _vecWish.set(0, 0, 0);
-    _vecWish.addScaledVector(_vecForward, effectiveFwd * thrustAccel);
-    _vecWish.addScaledVector(_vecRight, right * strafeAccel);
-    _vecWish.addScaledVector(_vecUp, up * strafeAccel);
+    const velAlongFwd =
+      this.shipVel.x * _vecForward.x + this.shipVel.y * _vecForward.y + this.shipVel.z * _vecForward.z;
+    const stickRetroBrake = fwd < -0.22 && velAlongFwd > 140;
 
     if (brake) {
-      this.shipVel.x = THREE.MathUtils.damp(this.shipVel.x, 0, 5.4, dt);
-      this.shipVel.y = THREE.MathUtils.damp(this.shipVel.y, 0, 5.4, dt);
-      this.shipVel.z = THREE.MathUtils.damp(this.shipVel.z, 0, 5.4, dt);
+      this.autoSlowdownActive = false;
+      const curSpd = this.shipVel.length();
+      // High-speed progressive braking: drops rapidly from near-c/overdrive down to a crisp stop
+      let brakeLambda = 7.5;
+      if (curSpd > 100_000) {
+        const hi = Math.min(1, (Math.log10(curSpd) - 5) / 5);
+        brakeLambda = THREE.MathUtils.lerp(11.5, 18.0, hi);
+      } else if (curSpd > 400) {
+        const mid = Math.min(1, (Math.log10(curSpd) - 2.6) / 2.4);
+        brakeLambda = THREE.MathUtils.lerp(7.5, 11.5, mid);
+      }
+      this.shipVel.x = THREE.MathUtils.damp(this.shipVel.x, 0, brakeLambda, dt);
+      this.shipVel.y = THREE.MathUtils.damp(this.shipVel.y, 0, brakeLambda, dt);
+      this.shipVel.z = THREE.MathUtils.damp(this.shipVel.z, 0, brakeLambda, dt);
+      if (this.shipVel.lengthSq() < 1.44) {
+        this.shipVel.set(0, 0, 0);
+      }
+    } else if (analogMoveActive && keyFwd === 0 && keyRight === 0 && keyUp === 0) {
+      // Progressive long-travel joystick velocity control (smooth, dosable acceleration & gentle release)
+      const targetStickSpeed = Math.min(
+        stickTargetSpeedFromMag(stickMoveMag) * this.throttleLimit,
+        maxSpeed,
+      );
+      if (stickMoveMag > 0.001) {
+        const invMag = 1 / Math.max(0.0001, Math.hypot(this.touchInput.moveX, this.touchInput.moveY));
+        const nx = this.touchInput.moveX * invMag;
+        const ny = this.touchInput.moveY * invMag;
+        _vecWish.set(0, 0, 0);
+        _vecWish.addScaledVector(_vecForward, ny * targetStickSpeed);
+        _vecWish.addScaledVector(_vecRight, nx * targetStickSpeed);
+
+        const curSpeed = this.shipVel.length();
+        const isSlowing = targetStickSpeed < curSpeed * 0.96 || stickRetroBrake;
+        const baseLambda = isSlowing
+          ? curSpeed > 50_000
+            ? 8.5
+            : 4.2
+          : targetStickSpeed <= 45
+            ? 2.2
+            : targetStickSpeed <= 3500
+              ? 1.55
+              : 1.05;
+        const dampRate = baseLambda * this.shipStats.accelMult * (isSlowing ? 1.0 : proximityAccelMult);
+        this.shipVel.x = THREE.MathUtils.damp(this.shipVel.x, _vecWish.x, dampRate, dt);
+        this.shipVel.y = THREE.MathUtils.damp(this.shipVel.y, _vecWish.y, dampRate, dt);
+        this.shipVel.z = THREE.MathUtils.damp(this.shipVel.z, _vecWish.z, dampRate, dt);
+      } else if (this.flightAssist) {
+        const stopLambda = preSpeed > 50_000 ? 3.8 : 1.35;
+        this.shipVel.x = THREE.MathUtils.damp(this.shipVel.x, 0, stopLambda, dt);
+        this.shipVel.y = THREE.MathUtils.damp(this.shipVel.y, 0, stopLambda, dt);
+        this.shipVel.z = THREE.MathUtils.damp(this.shipVel.z, 0, stopLambda, dt);
+        if (this.shipVel.lengthSq() < 0.25) {
+          this.shipVel.set(0, 0, 0);
+        }
+      }
+
+      const postSpeed = this.shipVel.length();
+      if (postSpeed > maxSpeed) {
+        const decelLambda = postSpeed > combinedApproachCap * 1.15 ? 16.0 : 8.0;
+        const nextSpd = THREE.MathUtils.damp(postSpeed, maxSpeed, decelLambda, dt);
+        this.shipVel.multiplyScalar(nextSpd / postSpeed);
+        this.autoSlowdownActive = combinedApproachCap < Infinity && postSpeed > combinedApproachCap * 1.02;
+      } else {
+        this.autoSlowdownActive = false;
+      }
     } else {
-      this.shipVel.addScaledVector(_vecWish, dt);
+      const maneuverAccel =
+        THREE.MathUtils.clamp(42 + surfDist * 0.0009, 42, 360) *
+        this.throttleLimit *
+        this.shipStats.accelMult *
+        proximityAccelMult;
+      const dynamicAccel = Math.max(maneuverAccel, maxSpeed * 1.05 * proximityAccelMult);
+      const thrustAccel = THREE.MathUtils.lerp(
+        maneuverAccel,
+        dynamicAccel,
+        Math.max(activeBlend, this.continuousThrustSec > 3.2 ? 0.65 : 0),
+      );
+      const strafeAccel =
+        THREE.MathUtils.clamp(34 + surfDist * 0.0006, 34, 230) *
+        this.throttleLimit *
+        this.shipStats.accelMult *
+        proximityAccelMult;
+
+      _vecWish.set(0, 0, 0);
+      _vecWish.addScaledVector(_vecForward, effectiveFwd * thrustAccel);
+      _vecWish.addScaledVector(_vecRight, right * strafeAccel);
+      _vecWish.addScaledVector(_vecUp, up * strafeAccel);
+
+      if (stickRetroBrake) {
+        const retroLambda = preSpeed > 50_000 ? 11.0 : 5.5;
+        this.shipVel.x = THREE.MathUtils.damp(this.shipVel.x, 0, retroLambda, dt);
+        this.shipVel.y = THREE.MathUtils.damp(this.shipVel.y, 0, retroLambda, dt);
+        this.shipVel.z = THREE.MathUtils.damp(this.shipVel.z, 0, retroLambda, dt);
+      } else {
+        this.shipVel.addScaledVector(_vecWish, dt);
+      }
 
       // Subtle local planetary gravity pull in low orbit (non-cruise, tactile orbital weight)
       if (
@@ -3052,7 +3648,7 @@ export class SpaceEngine {
       }
 
       if (this.flightAssist) {
-        const dampLambda = this.inGasGiant ? 1.85 : effectiveFwd !== 0 || right !== 0 || up !== 0 ? 0.65 : 0.42;
+        const dampLambda = this.inGasGiant ? 1.85 : effectiveFwd !== 0 || right !== 0 || up !== 0 ? 0.58 : 0.68;
         this.shipVel.x = THREE.MathUtils.damp(this.shipVel.x, 0, dampLambda, dt);
         this.shipVel.y = THREE.MathUtils.damp(this.shipVel.y, 0, dampLambda, dt);
         this.shipVel.z = THREE.MathUtils.damp(this.shipVel.z, 0, dampLambda, dt);
@@ -3060,11 +3656,14 @@ export class SpaceEngine {
 
       const curSpeed = this.shipVel.length();
       if (curSpeed > maxSpeed) {
-        // Rapid gravity-well safety deceleration when approaching a planet/moon so we never overshoot or tunnel
-        const brakeRate = curSpeed > safeApproachCap * 1.15 ? 42.0 : curSpeed > maxSpeed * 1.8 ? 18.0 : 4.8;
+        // Rapid safety & destination-approach deceleration so the ship glides into arrival cleanly
+        const brakeRate = curSpeed > safeApproachCap * 1.15 ? 36.0 : curSpeed > maxSpeed * 1.5 ? 14.0 : 5.2;
         const nextSpeed = THREE.MathUtils.damp(curSpeed, maxSpeed, brakeRate, dt);
         const clampedNext = safeApproachCap < Infinity ? Math.min(nextSpeed, safeApproachCap * 1.25) : nextSpeed;
         this.shipVel.multiplyScalar(clampedNext / curSpeed);
+        this.autoSlowdownActive = combinedApproachCap < Infinity && curSpeed > combinedApproachCap * 1.02;
+      } else {
+        this.autoSlowdownActive = false;
       }
     }
 
@@ -3198,7 +3797,13 @@ export class SpaceEngine {
     // 5. Reactive thrusters & audio
     const speed = this.shipVel.length();
     const speedRatio = Math.min(1, Math.log10(1 + speed) / 5.2);
-    const throttleVisual = brake ? 0.04 : Math.max(0.14, Math.abs(effectiveFwd) * 0.95, speedRatio * 0.5);
+    const rampBoost = Math.min(0.42, this.continuousThrustSec / 24);
+    const throttleVisual = brake
+      ? 0.05
+      : Math.min(
+          1.0,
+          Math.max(0.18, Math.abs(effectiveFwd) * 0.98 + rampBoost * 0.38, speedRatio * 0.72),
+        );
     const rcsInput: RcsInput = {
       forward: effectiveFwd,
       right,
@@ -3275,11 +3880,13 @@ export class SpaceEngine {
       const m = this.shipMetrics;
       // Automatically pull camera back further on narrow portrait screens so the ship frames cleanly in lower-center
       const aspect = this.camera.aspect || 1.6;
-      const portraitPull = aspect < 1.0 ? Math.min(1.58, 1.0 + (1.0 - aspect) * 0.92) : 1.0;
-      const baseBack = m.camBack * portraitPull;
-      const baseUp = m.camUp * (1.0 + (portraitPull - 1.0) * 0.42);
-      let backDist = baseBack + speedNorm * 3.4 * m.scale + this.currentCruiseBlend * 4.2 * m.scale;
-      let upDist = baseUp - this.currentCruiseBlend * 0.4 * m.scale;
+      const portraitPull = aspect < 1.0 ? Math.min(1.52, 1.0 + (1.0 - aspect) * 0.86) : 1.0;
+      const baseBack = m.camBack * 0.76 * portraitPull;
+      const baseUp = m.camUp * 0.82 * (1.0 + (portraitPull - 1.0) * 0.36);
+      let backDist =
+        baseBack + speedNorm * 6.9 * m.scale + this.currentCruiseBlend * 7.6 * m.scale;
+      let upDist =
+        baseUp + speedNorm * 0.9 * m.scale - this.currentCruiseBlend * 0.55 * m.scale;
 
       if (this.hyperspacePhase === 'charge') {
         backDist = baseBack * 0.92;
@@ -3564,9 +4171,14 @@ export class SpaceEngine {
       destinations,
       allyMarkers: this.computeAllyScreenMarkers(),
       combat: this.lastCombatTelemetry,
-      thrustRampRatio: Math.min(1, this.continuousThrustSec / 28),
+      thrustRampRatio: Math.min(1, this.continuousThrustSec / 34),
       thrustRampSec: this.continuousThrustSec,
       blasterCount: this.shipMetrics.blasterCount,
+      turretCount: this.shipMetrics.turretCount,
+      isCarrier: this.shipMetrics.isCarrier,
+      autoSlowdown: this.autoSlowdownActive,
+      nearEntityMode: this.nearEntityMode,
+      perf: this.lastPerfMetrics,
     });
   }
 
@@ -3970,9 +4582,15 @@ export class SpaceEngine {
       }
     }
 
-    for (const [slot, vis] of this.allyVisuals.entries()) {
+    for (const [slot, vis] of Array.from(this.allyVisuals.entries())) {
       if (!activeSlots.has(slot)) {
-        vis.group.visible = false;
+        this.allyGroup.remove(vis.group);
+        if (vis.assembly) {
+          vis.assembly.dispose();
+          vis.assembly = null;
+        }
+        vis.spriteMat.dispose();
+        this.allyVisuals.delete(slot);
       }
     }
   }
