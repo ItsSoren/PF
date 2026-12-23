@@ -824,6 +824,7 @@ function AstraeaApp() {
 
   const handleTogglePvp = useCallback(() => setPvpEnabled((prev) => !prev), []);
   const handleSpawnCombatWave = useCallback(() => engineRef.current?.spawnCombatWave(), []);
+  const handleToggleAutoPursuit = useCallback(() => engineRef.current?.toggleAutoPursuit(), []);
   const handleFireMissile = useCallback(() => engineRef.current?.fireMissileOnce(), []);
 
   const handleTouchInput = useCallback((partial: Partial<TouchFlightInput>) => {
@@ -915,8 +916,11 @@ function AstraeaApp() {
         activeInput={telemetry.activeInput}
         missileAmmo={telemetry.combat?.missileAmmo}
         missileLocked={telemetry.combat?.lockedOn}
+        autoPursuitActive={telemetry.combat?.autoPursuitActive}
+        hasHostiles={(telemetry.combat?.hostileCount ?? 0) > 0}
         onInput={handleTouchInput}
         onFireMissile={handleFireMissile}
+        onToggleAutoPursuit={handleToggleAutoPursuit}
         onTapCanvas={handleCanvasTap}
         onToggleCruise={handleToggleCruise}
       />
@@ -941,6 +945,7 @@ function AstraeaApp() {
         onOpenHangar={handleOpenHangar}
         onOpenWorkshop={handleOpenWorkshop}
         onSpawnCombatWave={handleSpawnCombatWave}
+        onToggleAutoPursuit={handleToggleAutoPursuit}
         onCycleTarget={handleCycleTarget}
         onSelectTarget={handleSelectTarget}
         onSelectAlly={handleSelectAlly}
@@ -953,6 +958,7 @@ function AstraeaApp() {
 
       <MiniRadar
         visible={!zenMode && !mapOpen && !networkOpen && !hangarOpen && !workshopOpen && telemetry.hyperspacePhase === 'idle'}
+        touchLayout={touchControlsVisible}
         getSnapshot={handleGetMapSnapshot}
         onOpenMap={handleOpenMap}
         remotePilots={remotePilots}

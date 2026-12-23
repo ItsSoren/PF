@@ -372,7 +372,7 @@ export function SpaceMapModal({
       if (rIdx === 1 || rIdx === 3) {
         const lp = project(viewSpan * f, 0, 0);
         if (lp.sx > 22 && lp.sx < cw - 28 && lp.sy > 18 && lp.sy < ch - 18) {
-          ctx.font = '500 8.5px "JetBrains Mono", monospace';
+          ctx.font = '500 8.5px "IBM Plex Mono", monospace';
           ctx.fillStyle = rIdx === 3 ? 'rgba(56, 189, 248, 0.56)' : 'rgba(148, 163, 184, 0.36)';
           ctx.textAlign = 'left';
           ctx.fillText(formatScaleBar(viewSpan * f), lp.sx + 4, lp.sy - 3);
@@ -394,7 +394,7 @@ export function SpaceMapModal({
     }
     ctx.stroke();
 
-    ctx.font = '500 9px "JetBrains Mono", monospace';
+    ctx.font = '500 9px "IBM Plex Mono", monospace';
     ctx.fillStyle = 'rgba(148, 163, 184, 0.42)';
     ctx.textAlign = 'center';
     const cardinals: Array<{ deg: number; label: string }> = [
@@ -504,7 +504,7 @@ export function SpaceMapModal({
       ctx.arc(coreP.sx, coreP.sy, 32, 0, Math.PI * 2);
       ctx.fill();
 
-      ctx.font = '500 10.5px Inter, system-ui, sans-serif';
+      ctx.font = '500 10.5px "Plus Jakarta Sans", system-ui, sans-serif';
       ctx.fillStyle = '#E2E8F0';
       ctx.textAlign = 'center';
       ctx.fillText(`Voie Lactée · ${snapshot.systemName}`, coreP.sx, coreP.sy + 28);
@@ -559,7 +559,7 @@ export function SpaceMapModal({
           ctx.stroke();
         }
 
-        ctx.font = '500 10.5px Inter, system-ui, sans-serif';
+        ctx.font = '500 10.5px "Plus Jakarta Sans", system-ui, sans-serif';
         ctx.fillStyle = selected ? '#DDD6FE' : '#CBD5E1';
         ctx.textAlign = 'center';
         ctx.fillText(g.name, p.sx, p.sy + 21);
@@ -615,7 +615,7 @@ export function SpaceMapModal({
           }
 
           if (viewSpan >= AU_METERS * 45 || selected) {
-            ctx.font = '10px Inter, system-ui, sans-serif';
+            ctx.font = '10px "Plus Jakarta Sans", system-ui, sans-serif';
             ctx.fillStyle = selected ? '#FEF3C7' : 'rgba(226, 232, 240, 0.78)';
             ctx.textAlign = 'left';
             ctx.fillText(st.name, p.sx + 9, p.sy + 3);
@@ -722,7 +722,7 @@ export function SpaceMapModal({
             ctx.stroke();
           }
 
-          ctx.font = '500 10.5px Inter, system-ui, sans-serif';
+          ctx.font = '500 10.5px "Plus Jakarta Sans", system-ui, sans-serif';
           ctx.fillStyle = '#FEF3C7';
           ctx.textAlign = 'center';
           ctx.fillText(body.name, proj.sx, proj.sy + 20);
@@ -803,7 +803,7 @@ export function SpaceMapModal({
           }
 
           if (viewSpan < 4e12 && (body.kind === 'planet' || selected || (body.kind === 'moon' && viewSpan < 3e9))) {
-            ctx.font = selected ? '500 10.5px Inter, system-ui, sans-serif' : '10px Inter, system-ui, sans-serif';
+            ctx.font = selected ? '500 10.5px "Plus Jakarta Sans", system-ui, sans-serif' : '10px "Plus Jakarta Sans", system-ui, sans-serif';
             ctx.fillStyle = selected ? '#BAE6FD' : 'rgba(226, 232, 240, 0.85)';
             ctx.textAlign = 'left';
             ctx.fillText(body.name, proj.sx + rPx + 6, proj.sy + 3);
@@ -860,7 +860,7 @@ export function SpaceMapModal({
 
         const mx = (sp.sx + selectedScreenPos.sx) * 0.5;
         const my = (sp.sy + selectedScreenPos.sy) * 0.5;
-        ctx.font = '500 9.5px "JetBrains Mono", monospace';
+        ctx.font = '500 9.5px "IBM Plex Mono", monospace';
         const tw = ctx.measureText(selectedScreenPos.distLabel).width;
         ctx.fillStyle = 'rgba(8, 12, 20, 0.85)';
         ctx.fillRect(mx - tw * 0.5 - 5, my - 8, tw + 10, 16);
@@ -943,7 +943,7 @@ export function SpaceMapModal({
           ctx.stroke();
         }
 
-        ctx.font = '500 10px Inter, system-ui, sans-serif';
+        ctx.font = '500 10px "Plus Jakarta Sans", system-ui, sans-serif';
         ctx.fillStyle = ally.colorHex;
         ctx.textAlign = 'left';
         ctx.fillText(ally.callsign, ap.sx + 9, ap.sy + 3);
@@ -1105,49 +1105,59 @@ export function SpaceMapModal({
 
   return (
     <div
-      className="pointer-events-auto fixed inset-0 z-40 flex items-center justify-center bg-[#020408]/82 p-2.5 sm:p-6"
+      className="pointer-events-auto fixed inset-0 z-40 flex items-center justify-center bg-[#02050B]/80 p-2.5 sm:p-6"
       role="dialog"
       aria-modal="true"
       aria-label="Carte galactique interactive"
+      onClick={onClose}
     >
-      <div className="relative flex h-[min(90dvh,700px)] w-[min(96vw,940px)] flex-col overflow-hidden rounded-xl border border-[#E2E8F0]/18 bg-[#080C14]/96 text-slate-200">
+      <div
+        className="modal-shell relative flex h-[min(90dvh,720px)] w-[min(96vw,960px)] flex-col overflow-hidden rounded-[4px] text-sky-50"
+        onClick={(e) => e.stopPropagation()}
+      >
         {/* Header */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0]/12 px-3.5 py-2.5 sm:px-4">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 bg-sky-950/20 px-4 py-3 sm:px-5">
           <div className="min-w-0">
-            <div className="flex items-center gap-2 text-[12px] font-medium tracking-wide text-[#F1F5F9]">
-              <Compass className="h-3.5 w-3.5 text-[#38BDF8]" aria-hidden="true" />
-              <span>Carte Spatiale · {snapshot.systemName}</span>
+            <div className="flex items-center gap-2">
+              <Compass className="h-4 w-4 shrink-0 text-sky-300" aria-hidden="true" />
+              <h2 className="truncate font-display text-[14px] font-semibold tracking-[0.08em] text-sky-50 sm:text-[15px]">
+                Carte spatiale · {snapshot.systemName}
+              </h2>
             </div>
-            <div className="font-telemetry text-[10px] text-slate-400">
+            <div className="mt-0.5 font-telemetry text-[10.5px] text-sky-200/55">
               Classe {snapshot.starSpectralClass} · {snapshot.starTempK.toLocaleString('fr-FR')} K · Échelle {formatScaleBar(viewSpan)}
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-            {SCALE_PRESETS.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => applyPreset(item.id)}
-                className={`whitespace-nowrap rounded-md border px-2 py-1 text-[10.5px] transition-colors sm:px-2.5 ${
-                  preset === item.id
-                    ? 'border-[#38BDF8]/65 bg-[#38BDF8]/18 text-[#BAE6FD]'
-                    : 'border-[#E2E8F0]/14 text-slate-300 hover:text-[#F1F5F9]'
-                }`}
-              >
-                {item.label}
-              </button>
-            ))}
+          <div className="flex items-center gap-2.5 overflow-x-auto no-scrollbar">
+            <div className="flex items-center gap-1 border-b border-sky-300/16">
+              {SCALE_PRESETS.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => applyPreset(item.id)}
+                  className={`min-h-[32px] whitespace-nowrap px-2.5 text-[11px] font-medium transition-colors ${
+                    preset === item.id
+                      ? 'text-sky-100 shadow-[inset_0_-1.5px_0_rgba(125,211,252,0.92)]'
+                      : 'text-sky-200/55 hover:text-sky-100'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
             <button
               type="button"
               onClick={onClose}
               aria-label="Fermer la carte"
-              className="ml-1 flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-[#E2E8F0]/14 text-slate-300 hover:text-[#F1F5F9]"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[2px] border border-sky-300/20 text-sky-200/80 transition-colors hover:border-sky-300/50 hover:bg-sky-400/12 hover:text-white"
             >
               <X className="h-4 w-4" aria-hidden="true" />
             </button>
           </div>
         </div>
+
+        <div className="holo-hairline" />
 
         {/* Interactive 3D Map Viewport */}
         <div className="relative flex-1 overflow-hidden">
@@ -1167,7 +1177,7 @@ export function SpaceMapModal({
               type="button"
               onClick={() => setViewSpan((prev) => Math.max(1.5e7, prev * 0.55))}
               aria-label="Zoomer"
-              className="flex h-9 w-9 items-center justify-center rounded-md border border-[#E2E8F0]/18 bg-[#080C14]/84 text-slate-200 hover:text-[#38BDF8]"
+              className="hud-holo flex h-10 w-10 items-center justify-center rounded-[2px] text-sky-100 transition-colors hover:border-sky-300/60 hover:text-sky-200"
             >
               <Plus className="h-4 w-4" aria-hidden="true" />
             </button>
@@ -1175,7 +1185,7 @@ export function SpaceMapModal({
               type="button"
               onClick={() => setViewSpan((prev) => Math.min(350 * LY_METERS, prev * 1.8))}
               aria-label="Dézoomer"
-              className="flex h-9 w-9 items-center justify-center rounded-md border border-[#E2E8F0]/18 bg-[#080C14]/84 text-slate-200 hover:text-[#38BDF8]"
+              className="hud-holo flex h-10 w-10 items-center justify-center rounded-[2px] text-sky-100 transition-colors hover:border-sky-300/60 hover:text-sky-200"
             >
               <Minus className="h-4 w-4" aria-hidden="true" />
             </button>
@@ -1184,10 +1194,10 @@ export function SpaceMapModal({
               onClick={recenterOnShip}
               aria-label="Centrer sur le vaisseau"
               title="Centrer sur le vaisseau"
-              className={`flex h-9 w-9 items-center justify-center rounded-md border bg-[#080C14]/84 transition-colors ${
+              className={`hud-holo flex h-10 w-10 items-center justify-center rounded-[2px] transition-colors ${
                 focusedOnShip
-                  ? 'border-[#38BDF8]/65 text-[#38BDF8]'
-                  : 'border-[#E2E8F0]/18 text-slate-200 hover:text-[#38BDF8]'
+                  ? '!border-sky-300/75 text-sky-200'
+                  : 'text-sky-100 hover:border-sky-300/60 hover:text-sky-200'
               }`}
             >
               <Crosshair className="h-4 w-4" aria-hidden="true" />
@@ -1197,26 +1207,26 @@ export function SpaceMapModal({
               onClick={resetView}
               aria-label="Réinitialiser la vue"
               title="Réinitialiser la vue"
-              className="flex h-9 w-9 items-center justify-center rounded-md border border-[#E2E8F0]/18 bg-[#080C14]/84 text-slate-200 hover:text-[#38BDF8]"
+              className="hud-holo flex h-10 w-10 items-center justify-center rounded-[2px] text-sky-100 transition-colors hover:border-sky-300/60 hover:text-sky-200"
             >
               <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
           </div>
 
-          <div className="pointer-events-none absolute left-3 top-3 text-[10px] text-slate-400">
+          <div className="holo-text pointer-events-none absolute left-3.5 top-3 text-[10.5px] text-sky-200/60">
             Glisser : pivoter 3D · Pincer : zoom · Toucher : cibler
           </div>
 
           {/* Live Scale Ruler & Habitable Zone Legend */}
-          <div className="pointer-events-none absolute bottom-3 left-3 flex flex-col gap-1">
+          <div className="pointer-events-none absolute bottom-3 left-3.5 flex flex-col gap-1">
             {viewSpan < 45 * LY_METERS && (
-              <div className="flex items-center gap-1.5 text-[9.5px] text-emerald-300/75">
-                <span className="inline-block h-2 w-2 border border-emerald-400/50 bg-emerald-400/20" />
+              <div className="holo-text flex items-center gap-1.5 text-[10px] text-emerald-300/85">
+                <span className="inline-block h-2 w-2 border border-emerald-300/60 bg-emerald-400/22" />
                 <span>Zone habitable</span>
               </div>
             )}
-            <div className="flex items-center gap-2 font-telemetry text-[10px] text-slate-300/85">
-              <span className="block h-[2px] w-14 border-x border-b border-sky-300/65" />
+            <div className="holo-text flex items-center gap-2 font-telemetry text-[10.5px] text-sky-100/85">
+              <span className="block h-[2px] w-14 border-x border-b border-sky-300/75" />
               <span>{formatScaleBar(viewSpan * 0.42)}</span>
             </div>
           </div>
@@ -1224,7 +1234,7 @@ export function SpaceMapModal({
 
         {/* Horizontal Quick-Select Celestial Bar (Mobile Friendly) */}
         {quickChips.length > 0 && (
-          <div className="flex items-center gap-1.5 overflow-x-auto border-t border-[#E2E8F0]/10 bg-[#060A12] px-3 py-2 no-scrollbar">
+          <div className="flex items-center gap-1.5 overflow-x-auto border-t border-sky-300/14 bg-sky-950/20 px-3.5 py-2 no-scrollbar">
             {quickChips.map((chip) => {
               const isSelected = activeId === chip.id;
               return (
@@ -1232,37 +1242,41 @@ export function SpaceMapModal({
                   key={chip.id}
                   type="button"
                   onClick={() => focusAndSelect(chip.id)}
-                  className={`flex shrink-0 items-center gap-1.5 rounded-md border px-2.5 py-1 text-[10.5px] transition-colors ${
+                  className={`flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-[2px] border px-2.5 text-[11px] transition-colors ${
                     isSelected
-                      ? 'border-[#38BDF8]/65 bg-[#38BDF8]/16 text-[#BAE6FD]'
-                      : 'border-[#E2E8F0]/12 bg-[#0B111C]/80 text-slate-300 hover:text-[#F1F5F9]'
+                      ? 'border-sky-300/70 bg-sky-400/16 text-sky-50'
+                      : 'holo-card text-sky-100/80 hover:text-white'
                   }`}
                 >
                   <span
-                    className="h-2 w-2 rounded-full"
+                    className="h-2 w-2 shrink-0 rounded-full"
                     style={{ backgroundColor: hexToCss(chip.colorHex, 1) }}
                     aria-hidden="true"
                   />
                   <span className="font-medium">{chip.name}</span>
-                  <span className="font-telemetry text-[9.5px] text-slate-400">{chip.dist}</span>
+                  <span className="font-telemetry text-[10px] text-sky-200/55">{chip.dist}</span>
                 </button>
               );
             })}
           </div>
         )}
 
+        <div className="holo-hairline" />
+
         {/* Bottom Selection Action Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E2E8F0]/12 bg-[#05080F] px-3.5 py-2.5 sm:px-4">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 bg-sky-950/20 px-4 py-3 sm:px-5">
           {selectedSummary ? (
             <>
               <div className="min-w-0">
-                <div className="truncate text-[12px] font-medium text-[#F1F5F9]">
-                  {selectedSummary.name}
+                <div className="flex flex-wrap items-baseline gap-x-2">
+                  <span className="truncate font-display text-[13.5px] font-semibold tracking-wide text-sky-50">
+                    {selectedSummary.name}
+                  </span>
+                  <span className="font-telemetry text-[10.5px] text-sky-200/60">
+                    {selectedSummary.kindLabel} · {selectedSummary.dist}
+                  </span>
                 </div>
-                <div className="font-telemetry text-[10px] text-slate-400">
-                  {selectedSummary.kindLabel} · {selectedSummary.dist}
-                </div>
-                <div className="font-telemetry text-[9.5px] text-sky-300/80">
+                <div className="mt-0.5 font-telemetry text-[10px] text-sky-300/85">
                   {selectedSummary.meta}
                 </div>
               </div>
@@ -1273,7 +1287,7 @@ export function SpaceMapModal({
                     onSelectTarget(selectedSummary.id);
                     onClose();
                   }}
-                  className="min-h-[40px] whitespace-nowrap rounded-md border border-[#E2E8F0]/18 px-3.5 py-2 text-[11px] text-slate-200 hover:text-[#F1F5F9]"
+                  className="min-h-[40px] whitespace-nowrap rounded-[2px] border border-sky-300/22 bg-sky-400/[0.07] px-3.5 text-xs font-medium text-sky-100 transition-colors hover:border-sky-300/50 hover:bg-sky-400/16"
                 >
                   Cibler
                 </button>
@@ -1283,15 +1297,15 @@ export function SpaceMapModal({
                     onJumpToTarget(selectedSummary.id);
                     onClose();
                   }}
-                  className="flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-md border border-[#38BDF8]/55 bg-[#38BDF8]/18 px-3.5 py-2 text-[11px] font-medium text-[#BAE6FD] hover:bg-[#38BDF8]/28"
+                  className="flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-[2px] border border-sky-300/70 bg-sky-400/18 px-4 text-xs font-semibold text-sky-50 shadow-[inset_0_0_16px_rgba(56,189,248,0.2)] transition-colors hover:bg-sky-400/28"
                 >
-                  <Navigation className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <Navigation className="h-3.5 w-3.5 shrink-0 text-sky-300" aria-hidden="true" />
                   <span>Saut hyperespace</span>
                 </button>
               </div>
             </>
           ) : (
-            <div className="text-[11px] text-slate-400">
+            <div className="text-xs text-sky-200/60">
               Touchez un astre sur la carte ou dans la barre rapide pour définir votre cap.
             </div>
           )}

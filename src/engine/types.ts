@@ -120,6 +120,8 @@ export interface RadarTacticalBlip {
   kind: 'enemy' | 'aerial' | 'wreck' | 'asteroid' | 'salvage';
 }
 
+export type SectorThreat = 'peaceful' | 'contested' | 'pirate';
+
 export interface CombatTelemetry {
   shield: number;
   maxShield: number;
@@ -137,6 +139,13 @@ export interface CombatTelemetry {
   leadPipOnScreen: boolean;
   leadPipX: number;
   leadPipY: number;
+  gimbalActive: boolean;
+  gimbalX: number;
+  gimbalY: number;
+  autoPursuitActive: boolean;
+  threatLevel: SectorThreat;
+  threatLabel: string;
+  planetHostile: boolean;
   miningActive: boolean;
   miningTargetName: string;
   miningProgress: number; // 0..1

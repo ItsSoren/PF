@@ -48,28 +48,25 @@ interface WorkshopModalProps {
   onSpawnCombatWave: () => void;
 }
 
-function CostRow({ cost, cargo }: { cost: Partial<ResourceCargo>; cargo: ResourceCargo }) {
+function CostReadout({ cost, cargo }: { cost: Partial<ResourceCargo>; cargo: ResourceCargo }) {
   const entries = RESOURCE_ORDER.filter((k) => (cost[k] ?? 0) > 0);
   if (entries.length === 0) {
-    return <span className="text-[11px] font-mono text-emerald-300">Gratuit</span>;
+    return <span className="font-telemetry text-xs text-emerald-300">Gratuit</span>;
   }
   return (
-    <div className="flex flex-wrap gap-1.5">
-      {entries.map((k) => {
+    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 font-telemetry text-[11.5px]">
+      {entries.map((k, idx) => {
         const need = cost[k] ?? 0;
         const have = cargo[k] ?? 0;
         const ok = have >= need;
         const meta = RESOURCE_META[k];
         return (
-          <span
-            key={k}
-            className={`px-1.5 py-0.5 text-[10px] font-mono tabular-nums border ${
-              ok
-                ? 'border-white/15 bg-white/[0.04] text-slate-200'
-                : 'border-rose-400/40 bg-rose-500/10 text-rose-300'
-            }`}
-          >
-            <span style={{ color: meta.color }}>{meta.short}</span> {need}
+          <span key={k} className="inline-flex items-center gap-1 whitespace-nowrap">
+            {idx > 0 && <span aria-hidden="true" className="mr-1.5 text-slate-600">·</span>}
+            <span style={{ color: ok ? meta.color : '#FB7185' }}>{meta.short}</span>
+            <span className={ok ? 'text-slate-200' : 'text-rose-300 font-medium'}>
+              {need}
+            </span>
           </span>
         );
       })}
@@ -131,103 +128,108 @@ export const WorkshopModal: React.FC<WorkshopModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-2 sm:p-4 select-none"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#02050B]/78 p-2.5 sm:p-5 select-none"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Atelier, soute et flotte"
       onPointerDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-4xl max-h-[92dvh] flex flex-col border border-white/15 bg-[#070B12] text-slate-100 shadow-2xl overflow-hidden">
+      <div className="modal-shell flex w-full max-w-4xl max-h-[90dvh] flex-col overflow-hidden rounded-[4px] text-sky-50">
         {/* Header */}
-        <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-white/10 bg-[#0B111C]">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <Wrench className="w-4 h-4 text-sky-400 shrink-0" />
+        <div className="flex items-center justify-between gap-4 bg-sky-950/20 px-5 py-3.5">
+          <div className="flex items-center gap-3 min-w-0">
+            <Wrench className="h-4 w-4 text-sky-300 shrink-0" aria-hidden="true" />
             <div className="min-w-0">
-              <div className="text-xs font-mono tracking-[0.18em] text-sky-300 uppercase">
-                ATELIER, SOUTE & FLOTTE
-              </div>
-              <div className="text-[11px] text-slate-400 truncate">
-                Améliorations tactiques · Réparations · Flotte multi-vaisseaux
-              </div>
+              <h2 className="font-display text-base font-semibold tracking-[0.08em] text-sky-50 truncate">
+                Atelier, soute et flotte
+              </h2>
+              <p className="text-xs text-sky-200/60 truncate">
+                Améliorations de combat, réparations et gestion de vos vaisseaux
+              </p>
             </div>
           </div>
 
           <button
             type="button"
             onClick={onClose}
-            className="min-w-[44px] min-h-[44px] flex items-center justify-center border border-white/15 bg-white/[0.04] hover:bg-white/10 text-slate-200 transition-colors"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[2px] border border-sky-300/20 text-sky-200/80 hover:border-sky-300/50 hover:bg-sky-400/12 hover:text-white transition-colors"
             aria-label="Fermer l'atelier"
           >
-            <X className="w-4 h-4" />
+            <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
 
-        {/* Live Resource Strip */}
-        <div className="grid grid-cols-5 border-b border-white/10 bg-[#090E17] divide-x divide-white/10">
+        <div className="holo-hairline" />
+
+        {/* Unified Resource Ledger */}
+        <div className="grid grid-cols-5 divide-x divide-sky-300/12 bg-sky-950/15">
           {RESOURCE_ORDER.map((rk) => {
             const meta = RESOURCE_META[rk];
             return (
-              <div key={rk} className="px-2 py-2 flex flex-col items-center justify-center text-center">
-                <span
-                  className="text-[9px] sm:text-[10px] font-mono tracking-wider uppercase"
-                  style={{ color: meta.color }}
-                >
-                  {meta.short}
-                </span>
-                <span className="text-xs sm:text-sm font-mono font-semibold tabular-nums text-white">
-                  {cargo[rk]}
-                </span>
+              <div key={rk} className="px-2 py-2.5 text-center">
+                <div className="text-[10.5px] font-medium truncate" style={{ color: meta.color }}>
+                  <span className="hidden sm:inline">{meta.label}</span>
+                  <span className="sm:hidden">{meta.short}</span>
+                </div>
+                <div className="mt-0.5 font-telemetry text-sm font-semibold text-sky-50">
+                  {cargo[rk].toLocaleString('fr-FR')}
+                </div>
               </div>
             );
           })}
         </div>
 
-        {/* Tab Bar */}
-        <div className="grid grid-cols-3 border-b border-white/10 bg-[#0B111C]">
+        <div className="holo-hairline" />
+
+        {/* Minimalist Holographic Underline Navigation Rail */}
+        <div className="grid grid-cols-3 border-b border-sky-300/14 px-2 sm:px-4">
           <button
             type="button"
             onClick={() => setTab('upgrades')}
-            className={`min-h-[44px] flex items-center justify-center gap-2 text-xs font-mono tracking-wider uppercase border-b-2 transition-colors ${
+            className={`flex min-h-[42px] items-center justify-center gap-2 px-2 text-xs font-medium transition-colors whitespace-nowrap ${
               tab === 'upgrades'
-                ? 'border-sky-400 text-sky-300 bg-sky-500/10'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
+                ? 'bg-sky-400/10 text-sky-100 shadow-[inset_0_-2px_0_rgba(125,211,252,0.92)]'
+                : 'text-sky-200/55 hover:text-sky-100'
             }`}
           >
-            <Sparkles className="w-3.5 h-3.5" />
+            <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>Améliorations</span>
           </button>
           <button
             type="button"
             onClick={() => setTab('cargo')}
-            className={`min-h-[44px] flex items-center justify-center gap-2 text-xs font-mono tracking-wider uppercase border-b-2 transition-colors ${
+            className={`flex min-h-[42px] items-center justify-center gap-2 px-2 text-xs font-medium transition-colors whitespace-nowrap ${
               tab === 'cargo'
-                ? 'border-emerald-400 text-emerald-300 bg-emerald-500/10'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
+                ? 'bg-emerald-400/10 text-emerald-100 shadow-[inset_0_-2px_0_rgba(52,211,153,0.92)]'
+                : 'text-sky-200/55 hover:text-sky-100'
             }`}
           >
-            <Package className="w-3.5 h-3.5" />
-            <span>Soute & Coque</span>
+            <Package className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>Soute &amp; Coque</span>
           </button>
           <button
             type="button"
             onClick={() => setTab('fleet')}
-            className={`min-h-[44px] flex items-center justify-center gap-2 text-xs font-mono tracking-wider uppercase border-b-2 transition-colors ${
+            className={`flex min-h-[42px] items-center justify-center gap-2 px-2 text-xs font-medium transition-colors whitespace-nowrap ${
               tab === 'fleet'
-                ? 'border-amber-400 text-amber-300 bg-amber-500/10'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
+                ? 'bg-amber-400/10 text-amber-100 shadow-[inset_0_-2px_0_rgba(251,191,36,0.92)]'
+                : 'text-sky-200/55 hover:text-sky-100'
             }`}
           >
-            <Rocket className="w-3.5 h-3.5" />
+            <Rocket className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>
-              Ma Flotte ({fleet.ships.length}/{fleet.unlockedSlots})
+              Flotte ({fleet.ships.length}/{fleet.unlockedSlots})
             </span>
           </button>
         </div>
 
         {/* Scrollable Content */}
-        <div className="flex-1 overflow-y-auto p-3 sm:p-4 space-y-4">
+        <div className="astraea-scroll flex-1 overflow-y-auto p-4 sm:p-5 space-y-5">
           {tab === 'upgrades' && (
             <>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
                 {UPGRADE_DEFS.map((def) => {
                   const lvl = upgrades[def.key];
                   const isMax = lvl >= MAX_UPGRADE_LEVEL;
@@ -237,43 +239,48 @@ export const WorkshopModal: React.FC<WorkshopModalProps> = ({
                   return (
                     <div
                       key={def.key}
-                      className="p-3 border border-white/12 bg-[#0B121E] flex flex-col justify-between gap-2.5"
+                      className="holo-card flex flex-col justify-between gap-3 rounded-[3px] p-4"
                     >
-                      <div className="flex items-start justify-between gap-2">
-                        <div>
-                          <div className="text-xs font-mono font-semibold text-white uppercase tracking-wide">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <h3 className="font-display text-sm font-semibold tracking-wide text-sky-50">
                             {def.title}
-                          </div>
-                          <div className="text-[11px] text-slate-400 mt-0.5">{def.summary}</div>
-                          <div className="text-[10px] font-mono text-sky-300/90 mt-1">
+                          </h3>
+                          <p className="mt-0.5 text-xs text-sky-200/60">{def.summary}</p>
+                          <div className="mt-1.5 font-telemetry text-[11px] text-sky-300">
                             {def.statLabel(lvl)}
+                            {!isMax && (
+                              <span className="text-sky-200/45"> → {def.statLabel(lvl + 1)}</span>
+                            )}
                           </div>
                         </div>
-                        <span className="px-2 py-0.5 text-[11px] font-mono tabular-nums border border-sky-400/35 bg-sky-500/10 text-sky-300 shrink-0">
-                          NIV. {lvl}/{MAX_UPGRADE_LEVEL}
+                        <span className="font-telemetry text-xs font-medium text-sky-200/80 shrink-0">
+                          Niv. {lvl}/{MAX_UPGRADE_LEVEL}
                         </span>
                       </div>
 
-                      {/* 5-step progress segments */}
-                      <div className="grid grid-cols-5 gap-1">
+                      {/* 5-step holographic segment track */}
+                      <div className="grid grid-cols-5 gap-1.5">
                         {Array.from({ length: MAX_UPGRADE_LEVEL }).map((_, idx) => (
                           <div
                             key={idx}
-                            className={`h-1.5 ${
-                              idx < lvl ? 'bg-sky-400' : 'bg-white/10'
+                            className={`h-[3px] ${
+                              idx < lvl
+                                ? 'bg-sky-300 shadow-[0_0_8px_rgba(56,189,248,0.65)]'
+                                : 'bg-sky-300/14'
                             }`}
                           />
                         ))}
                       </div>
 
-                      <div className="flex items-center justify-between gap-2 pt-1">
+                      <div className="flex items-center justify-between gap-3 border-t border-sky-300/12 pt-3">
                         <div className="min-w-0">
                           {isMax ? (
-                            <span className="text-[11px] font-mono text-emerald-300 uppercase tracking-wider">
-                              Amélioration maximale
+                            <span className="text-xs font-medium text-emerald-300">
+                              Niveau maximal atteint
                             </span>
                           ) : (
-                            cost && <CostRow cost={cost} cargo={cargo} />
+                            cost && <CostReadout cost={cost} cargo={cargo} />
                           )}
                         </div>
 
@@ -282,10 +289,10 @@ export const WorkshopModal: React.FC<WorkshopModalProps> = ({
                             type="button"
                             disabled={!affordable}
                             onClick={() => onUpgrade(def.key)}
-                            className={`min-h-[40px] px-3 text-[11px] font-mono uppercase tracking-wider border transition-colors shrink-0 ${
+                            className={`min-h-[38px] rounded-[2px] border px-4 text-xs font-medium transition-colors shrink-0 whitespace-nowrap ${
                               affordable
-                                ? 'border-sky-400/70 bg-sky-500/20 hover:bg-sky-500/35 text-sky-100'
-                                : 'border-white/10 bg-white/[0.03] text-slate-500 cursor-not-allowed'
+                                ? 'border-sky-300/65 bg-sky-400/16 text-sky-50 shadow-[inset_0_0_14px_rgba(56,189,248,0.18)] hover:bg-sky-400/26'
+                                : 'border-sky-300/10 bg-sky-950/30 text-sky-200/35 cursor-not-allowed'
                             }`}
                           >
                             Niv. {lvl + 1}
@@ -297,38 +304,48 @@ export const WorkshopModal: React.FC<WorkshopModalProps> = ({
                 })}
               </div>
 
-              {/* Computed Live Specs Summary */}
-              <div className="p-3 border border-white/10 bg-[#090F18] grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs font-mono">
+              <div className="holo-hairline" />
+
+              {/* Clean Live Specs Summary Footer */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
                 <div>
-                  <div className="text-[10px] text-slate-400 uppercase">Lasers</div>
-                  <div className="text-sky-300 tabular-nums">{stats.laserDamage} dmg · {(1 / stats.laserCooldown).toFixed(1)}/s</div>
+                  <div className="text-[11px] text-sky-200/55">Lasers gimbal</div>
+                  <div className="mt-0.5 font-telemetry text-sm font-medium text-sky-300">
+                    {stats.laserDamage} dmg · {(1 / stats.laserCooldown).toFixed(1)}/s
+                  </div>
                 </div>
                 <div>
-                  <div className="text-[10px] text-slate-400 uppercase">Missiles</div>
-                  <div className="text-amber-300 tabular-nums">{stats.missileDamage} dmg · ×{stats.missileMaxAmmo}</div>
+                  <div className="text-[11px] text-sky-200/55">Missiles guidés</div>
+                  <div className="mt-0.5 font-telemetry text-sm font-medium text-amber-300">
+                    {stats.missileDamage} dmg · ×{stats.missileMaxAmmo}
+                  </div>
                 </div>
                 <div>
-                  <div className="text-[10px] text-slate-400 uppercase">Bouclier / Coque</div>
-                  <div className="text-emerald-300 tabular-nums">{stats.maxShield} / {stats.maxHull}</div>
+                  <div className="text-[11px] text-sky-200/55">Bouclier / Coque</div>
+                  <div className="mt-0.5 font-telemetry text-sm font-medium text-emerald-300">
+                    {stats.maxShield} / {stats.maxHull}
+                  </div>
                 </div>
                 <div>
-                  <div className="text-[10px] text-slate-400 uppercase">Poussée / Minage</div>
-                  <div className="text-violet-300 tabular-nums">×{stats.thrustMult.toFixed(2)} · {stats.miningRange} m</div>
+                  <div className="text-[11px] text-sky-200/55">Poussée / Minage</div>
+                  <div className="mt-0.5 font-telemetry text-sm font-medium text-violet-300">
+                    ×{stats.thrustMult.toFixed(2)} · {stats.miningRange} m
+                  </div>
                 </div>
               </div>
             </>
           )}
 
           {tab === 'cargo' && (
-            <div className="space-y-4">
-              {/* Integrity & Quick Repair */}
-              <div className="p-3.5 border border-white/12 bg-[#0B121E] space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="space-y-5">
+              {/* Ship Integrity & Instant Field Repair */}
+              <div className="holo-card rounded-[3px] p-4 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-2">
-                    <Shield className="w-4 h-4 text-sky-400" />
-                    <span className="text-xs font-mono uppercase tracking-wider text-white">
-                      Intégrité du vaisseau
-                    </span>
+                    <Shield className="h-4 w-4 text-sky-300" aria-hidden="true" />
+                    <h3 className="font-display text-sm font-semibold tracking-wide text-sky-50">
+                      Intégrité et réparation
+                    </h3>
                   </div>
                   <button
                     type="button"
@@ -336,107 +353,119 @@ export const WorkshopModal: React.FC<WorkshopModalProps> = ({
                       onSpawnCombatWave();
                       onClose();
                     }}
-                    className="min-h-[40px] px-3 flex items-center gap-1.5 text-[11px] font-mono uppercase tracking-wider border border-rose-400/50 bg-rose-500/15 hover:bg-rose-500/30 text-rose-200 transition-colors"
+                    className="flex min-h-[38px] items-center gap-1.5 rounded-[2px] border border-rose-400/45 bg-rose-500/12 px-3.5 text-xs font-medium text-rose-200 hover:bg-rose-500/22 transition-colors whitespace-nowrap"
                   >
-                    <Crosshair className="w-3.5 h-3.5" />
-                    <span>Appeler patrouille IA</span>
+                    <Crosshair className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>Appeler une patrouille IA</span>
                   </button>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
-                    <div className="flex justify-between text-[11px] font-mono mb-1">
-                      <span className="text-sky-300 uppercase">Bouclier (auto-régén.)</span>
-                      <span className="tabular-nums text-white">{shield} / {maxShield} ({shieldPct}%)</span>
+                    <div className="mb-1.5 flex items-center justify-between text-xs">
+                      <span className="text-sky-300 font-medium">Bouclier (auto-régén.)</span>
+                      <span className="font-telemetry text-sky-100">
+                        {shield} / {maxShield} ({shieldPct}%)
+                      </span>
                     </div>
-                    <div className="h-2 bg-white/10 overflow-hidden">
-                      <div className="h-full bg-sky-400 transition-all" style={{ width: `${shieldPct}%` }} />
+                    <div className="holo-bar-track !h-[5px]">
+                      <div className="holo-bar-fill bg-sky-400" style={{ width: `${shieldPct}%` }} />
                     </div>
                   </div>
                   <div>
-                    <div className="flex justify-between text-[11px] font-mono mb-1">
-                      <span className="text-emerald-300 uppercase">Coque blindée</span>
-                      <span className="tabular-nums text-white">{hull} / {maxHull} ({hullPct}%)</span>
+                    <div className="mb-1.5 flex items-center justify-between text-xs">
+                      <span className="text-emerald-300 font-medium">Coque blindée</span>
+                      <span className="font-telemetry text-sky-100">
+                        {hull} / {maxHull} ({hullPct}%)
+                      </span>
                     </div>
-                    <div className="h-2 bg-white/10 overflow-hidden">
+                    <div className="holo-bar-track !h-[5px]">
                       <div
-                        className={`h-full transition-all ${hullPct < 35 ? 'bg-rose-500' : 'bg-emerald-400'}`}
+                        className={`holo-bar-fill ${hullPct < 35 ? 'bg-rose-400' : 'bg-emerald-400'}`}
                         style={{ width: `${hullPct}%` }}
                       />
                     </div>
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-3 pt-1 border-t border-white/10">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-sky-300/12 pt-3.5">
                   <div>
-                    <div className="text-[11px] text-slate-300">
-                      {needsRepair ? 'Coût de réparation complète en vol :' : 'Coque à 100 % — aucune réparation nécessaire.'}
+                    <div className="text-xs text-sky-100/80">
+                      {needsRepair
+                        ? 'Coût de réparation complète en vol :'
+                        : 'Coque intacte — aucune réparation nécessaire.'}
                     </div>
-                    {needsRepair && <div className="mt-1"><CostRow cost={repairCost} cargo={cargo} /></div>}
+                    {needsRepair && (
+                      <div className="mt-1">
+                        <CostReadout cost={repairCost} cargo={cargo} />
+                      </div>
+                    )}
                   </div>
                   <button
                     type="button"
                     disabled={!canRepair}
                     onClick={onRepairHull}
-                    className={`min-h-[44px] px-4 flex items-center gap-2 text-xs font-mono uppercase tracking-wider border transition-colors ${
+                    className={`flex min-h-[40px] items-center gap-2 rounded-[2px] border px-4 text-xs font-medium transition-colors whitespace-nowrap ${
                       canRepair
-                        ? 'border-emerald-400/70 bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-100'
-                        : 'border-white/10 bg-white/[0.03] text-slate-500 cursor-not-allowed'
+                        ? 'border-emerald-300/65 bg-emerald-400/16 text-emerald-100 hover:bg-emerald-400/26'
+                        : 'border-sky-300/10 bg-sky-950/30 text-sky-200/35 cursor-not-allowed'
                     }`}
                   >
-                    <Hammer className="w-3.5 h-3.5" />
+                    <Hammer className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                     <span>Réparer la coque</span>
                   </button>
                 </div>
               </div>
 
-              {/* Resource Inventory Guide */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {/* Resource Inventory & Sources */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                 {RESOURCE_ORDER.map((rk) => {
                   const meta = RESOURCE_META[rk];
                   const sourceHint =
                     rk === 'titane'
-                      ? 'Astéroïdes métalliques, Corsaires, épaves'
+                      ? 'Astéroïdes métalliques, Corsaires et épaves'
                       : rk === 'silicium'
-                        ? 'Astéroïdes bleutés, Drones aériens, épaves'
+                        ? 'Astéroïdes bleutés, drones aériens et épaves'
                         : rk === 'plasma'
-                          ? 'Astéroïdes ambrés, Corvettes, combats'
+                          ? 'Astéroïdes ambrés, corvettes et combats'
                           : rk === 'quantique'
-                            ? 'Épaves spatiales & Corvettes lourdes'
+                            ? 'Épaves dérivantes et corvettes lourdes'
                             : 'Primes de combat, pillages et minage';
                   return (
-                    <div key={rk} className="p-3 border border-white/10 bg-[#0A101B]">
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-mono uppercase font-semibold" style={{ color: meta.color }}>
+                    <div key={rk} className="holo-card rounded-[3px] p-3.5">
+                      <div className="flex items-baseline justify-between gap-2">
+                        <span className="text-xs font-semibold" style={{ color: meta.color }}>
                           {meta.label}
                         </span>
-                        <span className="text-base font-mono font-bold tabular-nums text-white">
-                          {cargo[rk]}
+                        <span className="font-telemetry text-base font-semibold text-sky-50">
+                          {cargo[rk].toLocaleString('fr-FR')}
                         </span>
                       </div>
-                      <div className="text-[11px] text-slate-400 mt-1">{sourceHint}</div>
+                      <p className="mt-1 text-xs text-sky-200/60">{sourceHint}</p>
                     </div>
                   );
                 })}
               </div>
 
-              {/* Combat & Harvest Statistics */}
-              <div className="grid grid-cols-3 gap-2.5 text-center">
-                <div className="p-2.5 border border-white/10 bg-[#090F18]">
-                  <div className="text-[10px] font-mono text-slate-400 uppercase">Ennemis abattus</div>
-                  <div className="text-lg font-mono font-semibold tabular-nums text-rose-300 mt-0.5">
+              <div className="holo-hairline" />
+
+              {/* Career Statistics Strip */}
+              <div className="grid grid-cols-3 gap-4 text-center">
+                <div>
+                  <div className="text-xs text-sky-200/55">Ennemis abattus</div>
+                  <div className="mt-0.5 font-telemetry text-xl font-semibold text-rose-300">
                     {progression.kills}
                   </div>
                 </div>
-                <div className="p-2.5 border border-white/10 bg-[#090F18]">
-                  <div className="text-[10px] font-mono text-slate-400 uppercase">Épaves pillées</div>
-                  <div className="text-lg font-mono font-semibold tabular-nums text-amber-300 mt-0.5">
+                <div>
+                  <div className="text-xs text-sky-200/55">Épaves pillées</div>
+                  <div className="mt-0.5 font-telemetry text-xl font-semibold text-amber-300">
                     {progression.wrecksLooted}
                   </div>
                 </div>
-                <div className="p-2.5 border border-white/10 bg-[#090F18]">
-                  <div className="text-[10px] font-mono text-slate-400 uppercase">Astéroïdes minés</div>
-                  <div className="text-lg font-mono font-semibold tabular-nums text-emerald-300 mt-0.5">
+                <div>
+                  <div className="text-xs text-sky-200/55">Astéroïdes minés</div>
+                  <div className="mt-0.5 font-telemetry text-xl font-semibold text-emerald-300">
                     {progression.asteroidsMined}
                   </div>
                 </div>
@@ -445,27 +474,27 @@ export const WorkshopModal: React.FC<WorkshopModalProps> = ({
           )}
 
           {tab === 'fleet' && (
-            <div className="space-y-3">
-              <div className="p-2.5 border border-sky-400/25 bg-sky-500/10 text-[11px] text-sky-200 flex items-center justify-between gap-2">
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-sky-200/75">
                 <span>
-                  Le Hangar 3D reste <strong>100 % gratuit</strong> : sculptez librement chacun de vos vaisseaux.
+                  Le Hangar 3D est <strong className="font-semibold text-sky-50">entièrement gratuit</strong> : sculptez librement chaque appareil de votre flotte.
                 </span>
-                <span className="font-mono text-[10px] uppercase text-sky-300 shrink-0">
-                  {fleet.ships.length} / {fleet.unlockedSlots} actifs
+                <span className="font-telemetry text-sky-300 shrink-0">
+                  {fleet.ships.length} / {fleet.unlockedSlots} emplacements actifs
                 </span>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
                 {fleet.ships.map((ship) => {
                   const isActive = ship.id === fleet.activeId;
                   const isRenaming = renamingId === ship.id;
                   return (
                     <div
                       key={ship.id}
-                      className={`p-3 border flex flex-col justify-between gap-3 ${
+                      className={`flex flex-col justify-between gap-3.5 rounded-[3px] border p-4 transition-colors ${
                         isActive
-                          ? 'border-amber-400/60 bg-amber-500/[0.07]'
-                          : 'border-white/12 bg-[#0B121E]'
+                          ? 'border-amber-300/55 bg-amber-400/[0.07] shadow-[inset_0_0_24px_rgba(251,191,36,0.06)]'
+                          : 'holo-card'
                       }`}
                     >
                       <div className="flex items-start justify-between gap-2">
@@ -482,73 +511,71 @@ export const WorkshopModal: React.FC<WorkshopModalProps> = ({
                                 }}
                                 maxLength={22}
                                 autoFocus
-                                className="w-full px-2 py-1 text-xs font-mono bg-black/60 border border-sky-400/60 text-white focus:outline-none"
+                                className="h-8 w-full rounded-[2px] border border-sky-300/65 bg-sky-950/60 px-2.5 text-xs text-white focus:outline-none"
                               />
                               <button
                                 type="button"
                                 onClick={commitRename}
-                                className="p-1.5 border border-emerald-400/50 bg-emerald-500/20 text-emerald-200"
+                                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[2px] border border-emerald-300/55 bg-emerald-400/18 text-emerald-100"
                                 aria-label="Valider le nom"
                               >
-                                <Check className="w-3.5 h-3.5" />
+                                <Check className="h-3.5 w-3.5" aria-hidden="true" />
                               </button>
                             </div>
                           ) : (
                             <div className="flex items-center gap-1.5">
-                              <span className="text-sm font-mono font-semibold text-white truncate">
+                              <span className="font-display text-sm font-semibold tracking-wide text-sky-50 truncate">
                                 {ship.name}
                               </span>
                               <button
                                 type="button"
                                 onClick={() => startRename(ship.id, ship.name)}
-                                className="p-1 text-slate-400 hover:text-white"
+                                className="rounded-[2px] p-1 text-sky-200/55 hover:bg-sky-400/12 hover:text-white transition-colors"
                                 aria-label="Renommer le vaisseau"
                               >
-                                <Edit3 className="w-3 h-3" />
+                                <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
                               </button>
                             </div>
                           )}
-                          <div className="text-[11px] font-mono text-slate-400 mt-0.5">
+                          <div className="mt-1 font-telemetry text-[11px] text-sky-200/55">
                             {ship.blueprint.mode === 'custom'
-                              ? `Châssis 3D · Échelle ${ship.blueprint.scale.toFixed(1)}× · Graine #${ship.blueprint.detailSeed}`
+                              ? `Châssis 3D · ${ship.blueprint.scale.toFixed(1)}× · #${ship.blueprint.detailSeed}`
                               : 'Modèle principal Éole-X'}
                           </div>
                         </div>
 
                         {isActive && (
-                          <span className="px-2 py-0.5 text-[10px] font-mono uppercase tracking-wider border border-amber-400/60 bg-amber-500/20 text-amber-200 shrink-0">
+                          <span className="font-telemetry text-[10.5px] font-medium tracking-wider uppercase text-amber-300 shrink-0">
                             En vol
                           </span>
                         )}
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2 border-t border-sky-300/12 pt-3">
                         {!isActive && (
                           <button
                             type="button"
                             onClick={() => onSelectFleetShip(ship.id)}
-                            className="min-h-[40px] flex-1 px-3 text-[11px] font-mono uppercase tracking-wider border border-sky-400/60 bg-sky-500/20 hover:bg-sky-500/35 text-sky-100 transition-colors"
+                            className="min-h-[38px] flex-1 rounded-[2px] border border-sky-300/60 bg-sky-400/16 px-3 text-xs font-medium text-sky-50 hover:bg-sky-400/26 transition-colors whitespace-nowrap"
                           >
                             Piloter
                           </button>
                         )}
                         <button
                           type="button"
-                          onClick={() => {
-                            onEditFleetShipInHangar(ship.id);
-                          }}
-                          className="min-h-[40px] flex-1 px-3 text-[11px] font-mono uppercase tracking-wider border border-white/20 bg-white/[0.05] hover:bg-white/10 text-slate-100 transition-colors"
+                          onClick={() => onEditFleetShipInHangar(ship.id)}
+                          className="min-h-[38px] flex-1 rounded-[2px] border border-sky-300/20 bg-sky-400/[0.06] px-3 text-xs font-medium text-sky-100 hover:border-sky-300/45 hover:bg-sky-400/14 transition-colors whitespace-nowrap"
                         >
-                          Hangar 3D (Gratuit)
+                          Modifier au Hangar
                         </button>
                         {fleet.ships.length > 1 && (
                           <button
                             type="button"
                             onClick={() => onDeleteFleetShip(ship.id)}
-                            className="min-w-[40px] min-h-[40px] flex items-center justify-center border border-rose-400/30 bg-rose-500/10 hover:bg-rose-500/25 text-rose-300 transition-colors"
+                            className="flex h-[38px] w-[38px] items-center justify-center rounded-[2px] border border-rose-400/30 bg-rose-500/10 text-rose-300 hover:bg-rose-500/22 transition-colors"
                             aria-label="Retirer ce vaisseau"
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                           </button>
                         )}
                       </div>
@@ -561,36 +588,36 @@ export const WorkshopModal: React.FC<WorkshopModalProps> = ({
                   <button
                     type="button"
                     onClick={onCreateFleetShip}
-                    className="min-h-[124px] p-4 border border-dashed border-sky-400/45 bg-sky-500/[0.05] hover:bg-sky-500/10 flex flex-col items-center justify-center gap-2 text-sky-300 transition-colors"
+                    className="flex min-h-[136px] flex-col items-center justify-center gap-1.5 rounded-[3px] border border-dashed border-sky-300/40 bg-sky-400/[0.05] p-4 text-sky-200 hover:border-sky-300/70 hover:bg-sky-400/[0.1] transition-colors"
                   >
-                    <Plus className="w-5 h-5" />
-                    <span className="text-xs font-mono uppercase tracking-wider">
+                    <Plus className="h-5 w-5 text-sky-300" aria-hidden="true" />
+                    <span className="font-display text-sm font-semibold tracking-wide">
                       Nouveau vaisseau (Gratuit)
                     </span>
-                    <span className="text-[11px] text-slate-400">
-                      Emplacement {fleet.ships.length + 1} / {fleet.unlockedSlots} disponible
+                    <span className="text-xs text-sky-200/60">
+                      Emplacement {fleet.ships.length + 1} sur {fleet.unlockedSlots} disponible
                     </span>
                   </button>
                 )}
 
                 {/* Unlock additional hangar slot (slots 3..6) */}
                 {fleet.unlockedSlots < MAX_FLEET_SLOTS && nextSlotCost && (
-                  <div className="p-3.5 border border-white/12 bg-[#090F18] flex flex-col justify-between gap-3">
+                  <div className="holo-card flex flex-col justify-between gap-3 rounded-[3px] p-4">
                     <div className="flex items-center gap-2 text-amber-300">
-                      <Lock className="w-4 h-4 shrink-0" />
-                      <span className="text-xs font-mono uppercase tracking-wider">
-                        Débloquer emplacement #{fleet.unlockedSlots + 1} / {MAX_FLEET_SLOTS}
+                      <Lock className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      <span className="font-display text-sm font-semibold tracking-wide">
+                        Emplacement #{fleet.unlockedSlots + 1} / {MAX_FLEET_SLOTS}
                       </span>
                     </div>
-                    <CostRow cost={nextSlotCost} cargo={cargo} />
+                    <CostReadout cost={nextSlotCost} cargo={cargo} />
                     <button
                       type="button"
                       disabled={!canUnlockSlot}
                       onClick={onUnlockFleetSlot}
-                      className={`min-h-[40px] w-full text-[11px] font-mono uppercase tracking-wider border transition-colors ${
+                      className={`min-h-[38px] w-full rounded-[2px] border text-xs font-medium transition-colors ${
                         canUnlockSlot
-                          ? 'border-amber-400/70 bg-amber-500/20 hover:bg-amber-500/35 text-amber-100'
-                          : 'border-white/10 bg-white/[0.03] text-slate-500 cursor-not-allowed'
+                          ? 'border-amber-300/65 bg-amber-400/16 text-amber-100 hover:bg-amber-400/26'
+                          : 'border-sky-300/10 bg-sky-950/30 text-sky-200/35 cursor-not-allowed'
                       }`}
                     >
                       Débloquer l'emplacement

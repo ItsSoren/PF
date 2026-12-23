@@ -42,6 +42,7 @@ import {
   type PlanetAtmosphereContext,
   type PvpTargetProxy,
 } from './combatWorld';
+import { HexShieldRig } from './shieldDome';
 import {
   computeShipStats,
   DEFAULT_UPGRADES,
@@ -435,6 +436,8 @@ export class SpaceEngine {
 
   // Combat, mining, upgrades & multiplayer PvP state
   private combatWorld: CombatWorld | null = null;
+  private playerShieldRig: HexShieldRig | null = null;
+  private autoPursuitActive = false;
   private shipUpgrades: ShipUpgrades = { ...DEFAULT_UPGRADES };
   private shipStats: ComputedShipStats = computeShipStats(DEFAULT_UPGRADES);
   private combatCallbacks: CombatCallbacks | null = null;
@@ -450,6 +453,9 @@ export class SpaceEngine {
   private queuedMissileFire = false;
   private planetCenterScratch = new THREE.Vector3();
   private tacticalTargetPosScratch = new THREE.Vector3();
+  private pursuitPosScratch = new THREE.Vector3();
+  private pursuitVelScratch = new THREE.Vector3();
+  private shieldHitLocalScratch = new THREE.Vector3();
   private pvpTargetsScratch: PvpTargetProxy[] = [];
   private remoteTracerOriginScratch = new THREE.Vector3();
   private remoteTracerDirScratch = new THREE.Vector3();
@@ -705,48 +711,78 @@ export class SpaceEngine {
 
     // Space & atmospheric combat, mining asteroids, and derelict wrecks world
     this.shipStats = computeShipStats(this.shipUpgrades, this.shipMetrics);
-    this.combatWorld = new CombatWorld(this.shipStats, this.audio, {
-      onLootCollected: (gain, source) => this.combatCallbacks?.onLootCollected(gain, source),
-      onEnemyDestroyed: (kind) => this.combatCallbacks?.onEnemyDestroyed(kind),
-      onWreckLooted: () => this.combatCallbacks?.onWreckLooted(),
-      onAsteroidMined: () => this.combatCallbacks?.onAsteroidMined(),
-      onPlayerDestroyed: () => {
-        this.ship.group.visible = false;
-        this.autoAlignActive = false;
-        this.autoCruiseToTargetActive = false;
-        this.cruiseToggle = false;
-        if (this.combatCallbacks) return this.combatCallbacks.onPlayerDestroyed();
-        return {
-          lost: { titane: 0, silicium: 0, plasma: 0, quantique: 0, credits: 0 },
-          summary: '',
-        };
+    this.combatWorld = new CombatWorld(
+      this.shipStats,
+      this.audio,
+      {
+        onLootCollected: (gain, source) => this.combatCallbacks?.onLootCollected(gain, source),
+        onEnemyDestroyed: (kind) => this.combatCallbacks?.onEnemyDestroyed(kind),
+        onWreckLooted: () => this.combatCallbacks?.onWreckLooted(),
+        onAsteroidMined: () => this.combatCallbacks?.onAsteroidMined(),
+        onPlayerShieldHit: (worldHitDir, shieldBroken) => {
+          if (!this.playerShieldRig) return;
+          _tmpTargetQuat.copy(this.shipQuat).invert();
+          this.shieldHitLocalScratch.copy(worldHitDir).applyQuaternion(_tmpTargetQuat);
+          this.playerShieldRig.triggerImpact(this.shieldHitLocalScratch, shieldBroken);
+        },
+        onPlayerDestroyed: () => {
+          this.ship.group.visible = false;
+          this.autoAlignActive = false;
+          this.autoCruiseToTargetActive = false;
+          this.autoPursuitActive = false;
+          this.combatWorld?.setAutoPursuitActive(false);
+          this.cruiseToggle = false;
+          if (this.combatCallbacks) return this.combatCallbacks.onPlayerDestroyed();
+          return {
+            lost: { titane: 0, silicium: 0, plasma: 0, quantique: 0, credits: 0 },
+            summary: '',
+          };
+        },
+        onPlayerRespawn: () => {
+          // Safe nearby respawn ~580m away from destruction point, facing forward
+          _vecForward.set(0, 0, -1).applyQuaternion(this.shipQuat);
+          this.shipLocalPos.addScaledVector(_vecForward, -580);
+          this.shipLocalPos.y += 140;
+          this.shipVel.copy(_vecForward).multiplyScalar(24);
+          this.angVel.set(0, 0, 0);
+          this.ship.group.visible = true;
+          this.ship.group.position.copy(this.shipLocalPos);
+          this.combatCallbacks?.onPlayerRespawn();
+          this.publishTelemetry(true);
+        },
+        onPvpHitDealt: (targetSlot, damage) => {
+          this.outboxFireSeq = (this.outboxFireSeq + 1) % 100;
+          this.outboxHitSlot = targetSlot;
+          this.outboxHitDmg = Math.max(1, Math.min(99, Math.round(damage)));
+          this.outboxHitClearAt = performance.now() + 480;
+          this.combatCallbacks?.onPvpHitDealt(targetSlot, damage);
+        },
+        onPlayerFiredLaser: () => {
+          this.outboxFireSeq = (this.outboxFireSeq + 1) % 100;
+          this.combatCallbacks?.onPlayerFiredLaser();
+        },
       },
-      onPlayerRespawn: () => {
-        // Safe nearby respawn ~580m away from destruction point, facing forward
-        _vecForward.set(0, 0, -1).applyQuaternion(this.shipQuat);
-        this.shipLocalPos.addScaledVector(_vecForward, -580);
-        this.shipLocalPos.y += 140;
-        this.shipVel.copy(_vecForward).multiplyScalar(24);
-        this.angVel.set(0, 0, 0);
-        this.ship.group.visible = true;
-        this.ship.group.position.copy(this.shipLocalPos);
-        this.combatCallbacks?.onPlayerRespawn();
-        this.publishTelemetry(true);
+      {
+        plumeTexture: this.textures.thrusterPlume,
+        nozzleGlowTexture: this.textures.nozzleGlow,
+        maxAnisotropy: maxAniso,
+        isMobile: this.isMobile,
       },
-      onPvpHitDealt: (targetSlot, damage) => {
-        this.outboxFireSeq = (this.outboxFireSeq + 1) % 100;
-        this.outboxHitSlot = targetSlot;
-        this.outboxHitDmg = Math.max(1, Math.min(99, Math.round(damage)));
-        this.outboxHitClearAt = performance.now() + 480;
-        this.combatCallbacks?.onPvpHitDealt(targetSlot, damage);
-      },
-      onPlayerFiredLaser: () => {
-        this.outboxFireSeq = (this.outboxFireSeq + 1) % 100;
-        this.combatCallbacks?.onPlayerFiredLaser();
-      },
-    });
+    );
     this.combatWorld.setPvpEnabled(this.pvpEnabled);
     this.scene.add(this.combatWorld.group);
+
+    // Conformal ship-shaped 3D hexagonal energy shield hugging the player spacecraft hull
+    this.playerShieldRig = new HexShieldRig({
+      sourceGroup: this.ship.group,
+      colorFull: 0x38bdf8,
+      colorMid: 0xf59e0b,
+      colorLow: 0xef4444,
+      baseOpacity: 0.36,
+      hexScale: 8.2,
+      offsetFactor: 0.025,
+    });
+    this.scene.add(this.playerShieldRig.mesh);
 
     // Load origin star system (Hélios-01, 7 planets + moons + reachable neighboring stars)
     this.loadOriginSystemAndSpawn();
@@ -1060,9 +1096,14 @@ export class SpaceEngine {
       if (code === 'KeyB') {
         this.queuedMissileFire = true;
       }
+      if (code === 'KeyP') {
+        this.toggleAutoPursuit();
+      }
       if (code === 'Escape') {
         this.selectedTargetId = null;
         this.autoAlignActive = false;
+        this.autoPursuitActive = false;
+        this.combatWorld?.setAutoPursuitActive(false);
         this.combatWorld?.setManualTarget(null);
         this.publishTelemetry(true);
       }
@@ -1318,7 +1359,21 @@ export class SpaceEngine {
 
   public spawnCombatWave(): void {
     if (!this.combatWorld) return;
-    this.combatWorld.spawnCombatWave(this.shipLocalPos, this.buildPlanetAtmoCtx());
+    _vecForward.set(0, 0, -1).applyQuaternion(this.shipQuat);
+    this.combatWorld.spawnCombatWave(this.shipLocalPos, this.buildPlanetAtmoCtx(), _vecForward);
+    this.markActive();
+    this.publishTelemetry(true);
+  }
+
+  public toggleAutoPursuit(): void {
+    if (this.hyperspacePhase !== 'idle') return;
+    this.autoPursuitActive = !this.autoPursuitActive;
+    if (this.autoPursuitActive) {
+      this.autoAlignActive = false;
+      this.autoCruiseToTargetActive = false;
+      this.cruiseToggle = false;
+    }
+    this.combatWorld?.setAutoPursuitActive(this.autoPursuitActive);
     this.markActive();
     this.publishTelemetry(true);
   }
@@ -1349,6 +1404,7 @@ export class SpaceEngine {
         center: this.planetCenterScratch,
         radiusMeters: this.closestBody.params.radius,
         inGasGiant: this.inGasGiant,
+        planetKey: this.closestBody.params.name,
       };
     }
     return {
@@ -1364,7 +1420,8 @@ export class SpaceEngine {
     const sysSeed = hashString(
       `${this.seedString}:${this.systemManager.currentSpec.key}:${this.sectorJumpCount}`,
     );
-    this.combatWorld.populateAroundShip(sysSeed, this.shipLocalPos, this.buildPlanetAtmoCtx());
+    _vecForward.set(0, 0, -1).applyQuaternion(this.shipQuat);
+    this.combatWorld.populateAroundShip(sysSeed, this.shipLocalPos, this.buildPlanetAtmoCtx(), _vecForward);
   }
 
   public async toggleGyro(): Promise<boolean> {
@@ -1482,6 +1539,7 @@ export class SpaceEngine {
     nextShip.group.quaternion.copy(prevQuat);
     this.scene.add(nextShip.group);
     this.ship = nextShip;
+    this.playerShieldRig?.rebuildFromShip(nextShip.group);
 
     if (oldShip) {
       this.scene.remove(oldShip.group);
@@ -1563,6 +1621,8 @@ export class SpaceEngine {
       this.cruiseToggle = false;
       this.autoAlignActive = false;
       this.autoCruiseToTargetActive = false;
+      this.autoPursuitActive = false;
+      this.combatWorld?.setAutoPursuitActive(false);
       this.markActive();
       this.publishTelemetry(true);
       return;
@@ -1580,6 +1640,8 @@ export class SpaceEngine {
     this.cruiseToggle = false;
     this.autoAlignActive = false;
     this.autoCruiseToTargetActive = false;
+    this.autoPursuitActive = false;
+    this.combatWorld?.setAutoPursuitActive(false);
     this.markActive();
     this.publishTelemetry(true);
   }
@@ -2240,6 +2302,24 @@ export class SpaceEngine {
       planetCtx: this.buildPlanetAtmoCtx(),
       pvpTargets: this.pvpTargetsScratch,
     });
+
+    if (this.playerShieldRig) {
+      const shieldVisible =
+        !this.combatWorld.isDestroyed() &&
+        this.hyperspacePhase === 'idle' &&
+        this.cameraMode !== 'cockpit';
+      this.playerShieldRig.mesh.position.copy(this.shipLocalPos);
+      this.playerShieldRig.mesh.quaternion.copy(this.shipQuat);
+      this.playerShieldRig.update(
+        dt,
+        this.elapsed,
+        this.combatWorld.getShieldRatio(),
+        this.combatWorld.isPlayerShieldRegenerating(),
+      );
+      if (!shieldVisible) {
+        this.playerShieldRig.mesh.visible = false;
+      }
+    }
   }
 
   private stepPhysics(dt: number): void {
@@ -2417,6 +2497,64 @@ export class SpaceEngine {
         } else if (this.shipQuat.angleTo(_alignQuatScratch) < 0.015 && !ally && !tacticalInfo) {
           this.autoAlignActive = false;
         }
+      }
+    } else if (
+      this.autoPursuitActive &&
+      Math.abs(yawInput) <= 0.08 &&
+      Math.abs(pitchInput) <= 0.08 &&
+      this.combatWorld
+    ) {
+      const pursuitTarget = this.combatWorld.getBestPursuitTarget(
+        this.shipLocalPos,
+        this.pursuitPosScratch,
+        this.pursuitVelScratch,
+      );
+      if (pursuitTarget) {
+        const dist = this.pursuitPosScratch.distanceTo(this.shipLocalPos);
+        const leadT = THREE.MathUtils.clamp(dist / 1450, 0, 0.85);
+        _alignDirScratch
+          .copy(this.pursuitPosScratch)
+          .addScaledVector(this.pursuitVelScratch, leadT)
+          .sub(this.shipLocalPos);
+
+        if (_alignDirScratch.lengthSq() > 1e-4) {
+          _alignDirScratch.normalize();
+          _alignUpScratch.set(0, 1, 0).applyQuaternion(this.shipQuat);
+          if (Math.abs(_alignUpScratch.dot(_alignDirScratch)) > 0.94) {
+            _alignUpScratch.set(0, 0, 1).applyQuaternion(this.shipQuat);
+          }
+          _alignRightScratch.crossVectors(_alignDirScratch, _alignUpScratch).normalize();
+          _alignOrthoUpScratch.crossVectors(_alignRightScratch, _alignDirScratch).normalize();
+          _alignNegFwdScratch.copy(_alignDirScratch).negate();
+          _alignMatScratch.makeBasis(
+            _alignRightScratch,
+            _alignOrthoUpScratch,
+            _alignNegFwdScratch,
+          );
+          _alignQuatScratch.setFromRotationMatrix(_alignMatScratch);
+          this.shipQuat.slerp(_alignQuatScratch, 1 - Math.exp(-3.4 * dt)).normalize();
+          this.angVel.x = THREE.MathUtils.damp(this.angVel.x, 0, 9, dt);
+          this.angVel.y = THREE.MathUtils.damp(this.angVel.y, 0, 9, dt);
+          this.angVel.z = THREE.MathUtils.damp(this.angVel.z, 0, 9, dt);
+        }
+
+        // Smooth combat engagement speed matching when pilot isn't manually overriding throttle
+        if (!brake && Math.abs(fwd) < 0.08) {
+          const targetSpeed = this.pursuitVelScratch.length();
+          if (dist > 480) {
+            autoCruiseFwd = 1;
+            autoCruiseCap = Math.min(360, Math.max(130, (dist - 240) * 0.65));
+          } else if (dist > 250) {
+            autoCruiseFwd = 1;
+            autoCruiseCap = Math.max(72, Math.min(185, targetSpeed + 28));
+          } else {
+            autoCruiseCap = Math.max(46, targetSpeed * 0.82);
+          }
+        }
+      } else {
+        // No hostile left nearby — disengage pursuit cleanly
+        this.autoPursuitActive = false;
+        this.combatWorld.setAutoPursuitActive(false);
       }
     } else {
       // 1. Smooth, weighted angular inertia (scaled by ship engine/RCS upgrades)
@@ -3465,6 +3603,7 @@ export class SpaceEngine {
     window.clearTimeout(this.frameId);
     this.unbindEvents();
     this.audio.dispose();
+    this.playerShieldRig?.dispose();
     this.combatWorld?.dispose();
     this.hyperspaceFx?.dispose();
     this.systemManager?.dispose();

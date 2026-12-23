@@ -13,14 +13,29 @@
 
 import * as THREE from 'three';
 import type { SpaceAudio } from './audio';
+import { buildCustomSpacecraft } from './customShipBuilder';
+import {
+  type EnemyArch,
+  type EnemyFactionTheme,
+  generateEnemyShipSpec,
+} from './enemyShipGenerator';
 import {
   type ComputedShipStats,
   formatLootSummary,
   type ResourceCargo,
   type ResourceKey,
 } from './gameProgression';
-import { hashInt, hashToUnit } from './hash';
-import type { CombatTelemetry, RadarTacticalBlip, TacticalScreenMarker } from './types';
+import { hashInt, hashString, hashToUnit } from './hash';
+import { HexShieldRig } from './shieldDome';
+import type { SpacecraftAssembly } from './shipBuilder';
+import type { CombatTelemetry, RadarTacticalBlip, SectorThreat, TacticalScreenMarker } from './types';
+
+export interface CombatRenderAssets {
+  plumeTexture: THREE.Texture;
+  nozzleGlowTexture: THREE.Texture;
+  maxAnisotropy: number;
+  isMobile: boolean;
+}
 
 export interface PvpTargetProxy {
   slot: number;
@@ -35,6 +50,7 @@ export interface PlanetAtmosphereContext {
   center: THREE.Vector3 | null;
   radiusMeters: number;
   inGasGiant: boolean;
+  planetKey?: string;
 }
 
 export interface CombatCallbacks {
@@ -46,17 +62,36 @@ export interface CombatCallbacks {
   onPlayerRespawn: () => void;
   onPvpHitDealt: (targetSlot: number, damage: number) => void;
   onPlayerFiredLaser: () => void;
+  onPlayerShieldHit?: (worldHitDir: THREE.Vector3, shieldBroken: boolean) => void;
 }
 
-type EnemyArch = 'corsair' | 'corvette' | 'aerial_fighter' | 'aerial_drone';
 type AsteroidKind = 'titane' | 'silicium' | 'plasma';
+type EnemyAiPhase = 'patrol' | 'attack_pass' | 'overshoot' | 'regroup';
+
+export function computeSectorThreat(systemSeed: number): { level: SectorThreat; label: string } {
+  const u = hashToUnit(hashInt(systemSeed ^ 0x4f1bbcdc));
+  if (u < 0.45) return { level: 'peaceful', label: 'Secteur paisible' };
+  if (u < 0.80) return { level: 'contested', label: 'Secteur contesté' };
+  return { level: 'pirate', label: 'Zone pirate' };
+}
+
+export function isPlanetHostile(systemSeed: number, planetKey: string | undefined, threat: SectorThreat): boolean {
+  if (!planetKey || threat === 'peaceful') return false;
+  const h = hashInt(systemSeed ^ hashString(planetKey) ^ 0x2c1b3c6d);
+  const u = hashToUnit(h);
+  // Contested systems: ~18% hostile planets; Pirate zones: ~52% hostile planets (~20% galaxy-wide)
+  return threat === 'pirate' ? u < 0.52 : u < 0.18;
+}
 
 interface EnemyUnit {
   id: string;
   name: string;
   arch: EnemyArch;
+  faction: EnemyFactionTheme;
   isAerial: boolean;
   group: THREE.Group;
+  assembly: SpacecraftAssembly;
+  shieldRig: HexShieldRig;
   pos: THREE.Vector3;
   vel: THREE.Vector3;
   quat: THREE.Quaternion;
@@ -72,6 +107,9 @@ interface EnemyUnit {
   aggro: boolean;
   patrolAnchor: THREE.Vector3;
   patrolPhase: number;
+  aiPhase: EnemyAiPhase;
+  phaseTimer: number;
+  overshootDir: THREE.Vector3;
   hitFlash: number;
 }
 
@@ -205,6 +243,7 @@ export class CombatWorld {
   private audio: SpaceAudio;
   private callbacks: CombatCallbacks;
   private stats: ComputedShipStats;
+  private renderAssets: CombatRenderAssets;
 
   private enemies: EnemyUnit[] = [];
   private asteroids: MineableAsteroid[] = [];
@@ -241,11 +280,14 @@ export class CombatWorld {
   private missileReloadTimer = 0;
   private missileFireCooldown = 0;
 
-  // Lock-on & tactical state
+  // Lock-on, gimbal & tactical state
   private lockedTargetId: string | null = null;
   private manualTargetId: string | null = null;
   private lockProgress = 0;
   private lockBeepTimer = 0;
+  private gimbalActive = false;
+  private gimbalWorldPoint = new THREE.Vector3();
+  private autoPursuitActive = false;
   private hitMarkerAlpha = 0;
   private damageFlash = 0;
   private shieldFlash = 0;
@@ -257,18 +299,28 @@ export class CombatWorld {
   private miningTargetName = '';
   private miningProgress = 0;
 
-  // World lifecycle & aerial patrol tracking
+  // World lifecycle, sector threat & aerial patrol tracking
   private systemSeed = 101;
+  private threatLevel: SectorThreat = 'peaceful';
+  private threatLabel = 'Secteur paisible';
+  private currentPlanetHostile = false;
   private encounterCounter = 1;
   private worldAnchor = new THREE.Vector3();
   private aerialSpawnCooldown = 0;
+  private lastAerialPlanetKey = '';
   private pvpEnabled = false;
   private elapsed = 0;
 
-  constructor(stats: ComputedShipStats, audio: SpaceAudio, callbacks: CombatCallbacks) {
+  constructor(
+    stats: ComputedShipStats,
+    audio: SpaceAudio,
+    callbacks: CombatCallbacks,
+    renderAssets: CombatRenderAssets,
+  ) {
     this.stats = stats;
     this.audio = audio;
     this.callbacks = callbacks;
+    this.renderAssets = renderAssets;
     this.shield = stats.maxShield;
     this.hull = stats.maxHull;
     this.missileAmmo = stats.missileMaxAmmo;
@@ -471,6 +523,14 @@ export class CombatWorld {
     return this.shield / Math.max(1, this.stats.maxShield);
   }
 
+  public isPlayerShieldRegenerating(): boolean {
+    return this.shieldDelayTimer <= 0 && this.shield < this.stats.maxShield - 0.5 && this.destroyedTimer <= 0;
+  }
+
+  public setAutoPursuitActive(active: boolean): void {
+    this.autoPursuitActive = active;
+  }
+
   public isDestroyed(): boolean {
     return this.destroyedTimer > 0;
   }
@@ -486,6 +546,37 @@ export class CombatWorld {
     if (id && id !== this.lockedTargetId) {
       this.lockProgress = 0;
     }
+  }
+
+  /** Returns the best hostile (locked, manual, or nearest enemy) for optional Auto-Pursuit. */
+  public getBestPursuitTarget(
+    shipPos: THREE.Vector3,
+    outPos: THREE.Vector3,
+    outVel: THREE.Vector3,
+  ): { id: string; name: string; dist: number } | null {
+    let pick: EnemyUnit | null = null;
+    if (this.manualTargetId) {
+      pick = this.enemies.find((e) => e.id === this.manualTargetId) ?? null;
+    }
+    if (!pick && this.lockedTargetId) {
+      pick = this.enemies.find((e) => e.id === this.lockedTargetId) ?? null;
+    }
+    if (!pick && this.enemies.length > 0) {
+      let bestD = Infinity;
+      for (let i = 0; i < this.enemies.length; i++) {
+        const d = this.enemies[i].pos.distanceTo(shipPos);
+        if (d < bestD) {
+          bestD = d;
+          pick = this.enemies[i];
+        }
+      }
+    }
+    if (!pick) return null;
+    const dist = pick.pos.distanceTo(shipPos);
+    if (dist > 4200) return null;
+    outPos.copy(pick.pos);
+    outVel.copy(pick.vel);
+    return { id: pick.id, name: pick.name, dist };
   }
 
   public getTacticalTargets(): Array<{ id: string; kind: 'enemy' | 'wreck' | 'asteroid'; name: string; pos: THREE.Vector3 }> {
@@ -590,28 +681,41 @@ export class CombatWorld {
     }
   }
 
-  /** Clear & deterministically generate asteroid field, wrecks, and patrol squadrons around player. */
+  /** Clear & deterministically generate asteroids, wrecks, and threat-appropriate patrols ahead of ship. */
   public populateAroundShip(
     seed: number,
     playerPos: THREE.Vector3,
     planetCtx?: PlanetAtmosphereContext,
+    shipForward?: THREE.Vector3,
   ): void {
     this.clearDynamicEntities();
     this.systemSeed = seed;
     this.worldAnchor.copy(playerPos);
+    const threat = computeSectorThreat(seed);
+    this.threatLevel = threat.level;
+    this.threatLabel = threat.label;
+    this.currentPlanetHostile = isPlanetHostile(seed, planetCtx?.planetKey, this.threatLevel);
+    this.lastAerialPlanetKey = '';
+
     const rng = new DetRng(hashInt(seed ^ (this.encounterCounter * 7919)));
     this.encounterCounter += 1;
 
-    // 1. Mineable asteroid cluster (22 asteroids within 320m .. 2500m)
+    const fwd = shipForward && shipForward.lengthSq() > 0.01 ? shipForward.clone().normalize() : new THREE.Vector3(0, 0, -1);
+    const right = new THREE.Vector3().crossVectors(fwd, _upAxis);
+    if (right.lengthSq() < 0.01) right.set(1, 0, 0);
+    right.normalize();
+    const up = new THREE.Vector3().crossVectors(right, fwd).normalize();
+
+    // 1. Mineable asteroid cluster (always generous so mining is fun in every sector!)
     const asteroidCount = planetCtx?.inAtmosphere ? 6 : 22;
     for (let i = 0; i < asteroidCount; i++) {
       const ang = rng.range(0, Math.PI * 2);
-      const elev = rng.range(-0.38, 0.38);
-      const dist = i < 6 ? rng.range(280, 780) : rng.range(680, 2400);
+      const elev = rng.range(-0.36, 0.36);
+      const dist = i < 6 ? rng.range(280, 760) : rng.range(680, 2400);
       const pos = new THREE.Vector3(
         playerPos.x + Math.cos(ang) * Math.cos(elev) * dist,
         playerPos.y + Math.sin(elev) * dist,
-        playerPos.z + Math.sin(ang) * Math.cos(elev) * dist - (i < 4 ? 260 : 0),
+        playerPos.z + Math.sin(ang) * Math.cos(elev) * dist,
       );
       if (this.isInsidePlanet(pos, planetCtx, 220)) continue;
 
@@ -620,98 +724,135 @@ export class CombatWorld {
       this.spawnAsteroid(pos, kind, rng);
     }
 
-    // 2. Derelict wrecks with quantum/titanium salvage (3 wrecks within 600m .. 2900m)
+    // 2. Derelict wrecks with quantum/titanium salvage
     const wreckCount = planetCtx?.inAtmosphere ? 1 : 3;
     for (let i = 0; i < wreckCount; i++) {
       const ang = rng.range(-1.1, 1.1) + i * 2.1;
-      const dist = i === 0 ? rng.range(520, 920) : rng.range(1150, 2700);
+      const dist = i === 0 ? rng.range(520, 920) : rng.range(1150, 2650);
       const pos = new THREE.Vector3(
         playerPos.x + Math.sin(ang) * dist,
-        playerPos.y + rng.range(-240, 240),
+        playerPos.y + rng.range(-220, 220),
         playerPos.z - Math.cos(ang) * dist,
       );
       if (this.isInsidePlanet(pos, planetCtx, 260)) continue;
       this.spawnWreck(pos, i, rng);
     }
 
-    // 3. Space pirate patrols (or atmospheric squadron if inside atmosphere)
+    // 3. Threat-appropriate enemy presence — ALWAYS spawned in the forward arc (never ambushing behind!)
     if (planetCtx?.inAtmosphere && planetCtx.center) {
-      this.spawnAerialSquadron(playerPos, planetCtx, 3);
-    } else {
-      const spaceCount = 4;
-      for (let i = 0; i < spaceCount; i++) {
-        const ang = (i / spaceCount) * Math.PI * 2 + rng.range(-0.4, 0.4);
-        const dist = i === 0 ? rng.range(850, 1250) : rng.range(1350, 2500);
-        const pos = new THREE.Vector3(
-          playerPos.x + Math.sin(ang) * dist,
-          playerPos.y + rng.range(-220, 260),
-          playerPos.z - Math.cos(ang) * dist,
-        );
-        if (this.isInsidePlanet(pos, planetCtx, 320)) continue;
-        const arch: EnemyArch = i === spaceCount - 1 ? 'corvette' : 'corsair';
-        this.spawnEnemy(pos, arch, rng);
+      if (this.currentPlanetHostile && !planetCtx.inGasGiant) {
+        this.spawnAerialSquadron(playerPos, planetCtx, 2, fwd);
+        this.lastAerialPlanetKey = planetCtx.planetKey ?? '';
       }
-    }
-  }
-
-  /** Explicitly spawn a fresh pirate or aerial wave near the player (for action on demand). */
-  public spawnCombatWave(playerPos: THREE.Vector3, planetCtx?: PlanetAtmosphereContext): void {
-    const rng = new DetRng(hashInt(this.systemSeed ^ (this.encounterCounter * 2654435761)));
-    this.encounterCounter += 1;
-    if (planetCtx?.inAtmosphere && planetCtx.center) {
-      this.spawnAerialSquadron(playerPos, planetCtx, 3);
       return;
     }
-    const existing = this.enemies.filter((e) => !e.isAerial).length;
-    const toAdd = Math.max(1, Math.min(4, 6 - existing));
-    for (let i = 0; i < toAdd; i++) {
-      const ang = rng.range(-0.9, 0.9) + i * 0.55;
-      const dist = rng.range(720, 1380);
-      const pos = new THREE.Vector3(
-        playerPos.x + Math.sin(ang) * dist,
-        playerPos.y + rng.range(-160, 180),
-        playerPos.z - Math.cos(ang) * dist,
-      );
-      if (this.isInsidePlanet(pos, planetCtx, 250)) continue;
-      const arch: EnemyArch = i === toAdd - 1 && toAdd >= 3 ? 'corvette' : 'corsair';
-      const unit = this.spawnEnemy(pos, arch, rng);
-      unit.aggro = true;
+
+    // Peaceful systems (~45%) stay calm for pure exploration & mining (player can call a patrol anytime)
+    if (this.threatLevel === 'peaceful') return;
+
+    // Contested systems (~35%): 2 distant passive pirates patrolling ahead (aggro only if approached or shot)
+    // Pirate zones (~20%): 3 active raiders (2 corsairs + 1 corvette) ahead in forward arc
+    const spaceCount = this.threatLevel === 'pirate' ? 3 : 2;
+    for (let i = 0; i < spaceCount; i++) {
+      const spreadAngle = (i - (spaceCount - 1) * 0.5) * 0.42 + rng.range(-0.14, 0.14);
+      const dist = this.threatLevel === 'pirate' ? rng.range(880, 1450) : rng.range(1350, 1950);
+      const vert = rng.range(-160, 180);
+      const pos = playerPos
+        .clone()
+        .addScaledVector(fwd, Math.cos(spreadAngle) * dist)
+        .addScaledVector(right, Math.sin(spreadAngle) * dist)
+        .addScaledVector(up, vert);
+      if (this.isInsidePlanet(pos, planetCtx, 340)) continue;
+      const arch: EnemyArch = this.threatLevel === 'pirate' && i === spaceCount - 1 ? 'corvette' : 'corsair';
+      const unit = this.spawnEnemy(pos, arch, rng, fwd);
+      unit.aggro = this.threatLevel === 'pirate';
     }
   }
 
-  /** Spawn an aerial atmospheric squadron patrolling above a planet's terrain. */
+  /** Explicitly spawn a fresh pirate or aerial wave in front of the player (for action on demand). */
+  public spawnCombatWave(
+    playerPos: THREE.Vector3,
+    planetCtx?: PlanetAtmosphereContext,
+    shipForward?: THREE.Vector3,
+  ): void {
+    const rng = new DetRng(hashInt(this.systemSeed ^ (this.encounterCounter * 2654435761)));
+    this.encounterCounter += 1;
+    const fwd = shipForward && shipForward.lengthSq() > 0.01 ? shipForward.clone().normalize() : new THREE.Vector3(0, 0, -1);
+
+    if (planetCtx?.inAtmosphere && planetCtx.center) {
+      const existingAerial = this.enemies.filter((e) => e.isAerial).length;
+      const toAdd = Math.max(1, Math.min(3, 3 - existingAerial));
+      this.spawnAerialSquadron(playerPos, planetCtx, toAdd, fwd);
+      return;
+    }
+
+    const right = new THREE.Vector3().crossVectors(fwd, _upAxis);
+    if (right.lengthSq() < 0.01) right.set(1, 0, 0);
+    right.normalize();
+    const up = new THREE.Vector3().crossVectors(right, fwd).normalize();
+
+    const existing = this.enemies.filter((e) => !e.isAerial).length;
+    const toAdd = Math.max(1, Math.min(3, 4 - existing));
+    for (let i = 0; i < toAdd; i++) {
+      const spread = (i - (toAdd - 1) * 0.5) * 0.36 + rng.range(-0.1, 0.1);
+      const dist = rng.range(720, 1180);
+      const pos = playerPos
+        .clone()
+        .addScaledVector(fwd, Math.cos(spread) * dist)
+        .addScaledVector(right, Math.sin(spread) * dist)
+        .addScaledVector(up, rng.range(-120, 150));
+      if (this.isInsidePlanet(pos, planetCtx, 280)) continue;
+      const arch: EnemyArch = i === toAdd - 1 && toAdd >= 3 ? 'corvette' : 'corsair';
+      const unit = this.spawnEnemy(pos, arch, rng, fwd);
+      unit.aggro = true;
+      unit.aiPhase = 'attack_pass';
+      unit.phaseTimer = rng.range(4.5, 6.5);
+    }
+  }
+
+  /** Spawn an aerial atmospheric squadron cleanly AHEAD of the player above a hostile planet. */
   private spawnAerialSquadron(
     playerPos: THREE.Vector3,
     planetCtx: PlanetAtmosphereContext,
     count: number,
+    shipForward?: THREE.Vector3,
   ): void {
     if (!planetCtx.center) return;
     const rng = new DetRng(hashInt(this.systemSeed ^ (this.encounterCounter * 4127)));
     this.encounterCounter += 1;
 
     const upDir = playerPos.clone().sub(planetCtx.center).normalize();
-    const tangentA = new THREE.Vector3(1, 0, 0);
-    if (Math.abs(upDir.dot(tangentA)) > 0.85) tangentA.set(0, 0, 1);
-    tangentA.crossVectors(upDir, tangentA).normalize();
-    const tangentB = new THREE.Vector3().crossVectors(upDir, tangentA).normalize();
+    // Project player's forward heading onto the planet's local horizontal tangent plane
+    const fwdProj = (shipForward && shipForward.lengthSq() > 0.01 ? shipForward.clone() : new THREE.Vector3(0, 0, -1))
+      .addScaledVector(upDir, -upDir.dot(shipForward ?? new THREE.Vector3(0, 0, -1)));
+    if (fwdProj.lengthSq() < 0.01) {
+      fwdProj.set(1, 0, 0);
+      if (Math.abs(upDir.dot(fwdProj)) > 0.85) fwdProj.set(0, 0, 1);
+      fwdProj.crossVectors(upDir, fwdProj);
+    }
+    fwdProj.normalize();
+    const sideProj = new THREE.Vector3().crossVectors(fwdProj, upDir).normalize();
 
-    const playerAlt = Math.max(220, playerPos.distanceTo(planetCtx.center) - planetCtx.radiusMeters);
+    const playerAlt = Math.max(240, playerPos.distanceTo(planetCtx.center) - planetCtx.radiusMeters);
+    const cappedCount = Math.min(3, Math.max(1, count));
 
-    for (let i = 0; i < count; i++) {
-      const ang = (i / count) * Math.PI * 2 + rng.range(-0.35, 0.35);
-      const horiz = rng.range(480, 1150);
-      const altOffset = rng.range(-90, 220);
-      const targetAlt = Math.max(180, playerAlt + altOffset);
+    for (let i = 0; i < cappedCount; i++) {
+      const ang = (i - (cappedCount - 1) * 0.5) * 0.42 + rng.range(-0.12, 0.12);
+      const horiz = rng.range(680, 1120);
+      const altOffset = rng.range(40, 210);
+      const targetAlt = Math.max(220, playerAlt + altOffset);
       const dirFromCenter = upDir
         .clone()
         .multiplyScalar(planetCtx.radiusMeters + targetAlt)
-        .addScaledVector(tangentA, Math.cos(ang) * horiz)
-        .addScaledVector(tangentB, Math.sin(ang) * horiz)
+        .addScaledVector(fwdProj, Math.cos(ang) * horiz)
+        .addScaledVector(sideProj, Math.sin(ang) * horiz)
         .normalize();
       const pos = planetCtx.center.clone().addScaledVector(dirFromCenter, planetCtx.radiusMeters + targetAlt);
       const arch: EnemyArch = i === 0 ? 'aerial_fighter' : 'aerial_drone';
-      const unit = this.spawnEnemy(pos, arch, rng);
+      const unit = this.spawnEnemy(pos, arch, rng, fwdProj);
       unit.aggro = true;
+      unit.aiPhase = 'attack_pass';
+      unit.phaseTimer = rng.range(4.2, 6.0);
     }
   }
 
@@ -724,157 +865,93 @@ export class CombatWorld {
     return pos.distanceTo(planetCtx.center) < planetCtx.radiusMeters + clearance;
   }
 
-  // --- Composite Procedural 3D Models (Enemies, Asteroids, Wrecks) ---
-
-  private buildEnemyMesh(arch: EnemyArch): THREE.Group {
-    const root = new THREE.Group();
-    const isCorvette = arch === 'corvette';
-    const isAerial = arch === 'aerial_fighter' || arch === 'aerial_drone';
-
-    const hullMat = new THREE.MeshStandardMaterial({
-      color: isAerial ? 0x334155 : isCorvette ? 0x262c38 : 0x2d3340,
-      roughness: 0.42,
-      metalness: 0.72,
-    });
-    const trimMat = new THREE.MeshStandardMaterial({
-      color: isAerial ? 0xf97316 : 0xdc2626,
-      roughness: 0.32,
-      metalness: 0.55,
-      emissive: isAerial ? 0x7c2d12 : 0x7f1d1d,
-      emissiveIntensity: 0.35,
-    });
-    const canopyMat = new THREE.MeshStandardMaterial({
-      color: 0x0f172a,
-      emissive: isAerial ? 0x38bdf8 : 0xf59e0b,
-      emissiveIntensity: 0.55,
-      roughness: 0.12,
-      metalness: 0.9,
-    });
-    const engineMat = new THREE.MeshBasicMaterial({
-      color: isAerial ? 0x38bdf8 : 0xf97316,
-    });
-
-    if (isCorvette) {
-      // Armored twin-hull pirate gunship (8 parts)
-      const core = new THREE.Mesh(new THREE.BoxGeometry(8.5, 4.6, 22), hullMat);
-      const prow = new THREE.Mesh(new THREE.ConeGeometry(4.6, 9, 4), hullMat);
-      prow.rotation.x = -Math.PI / 2;
-      prow.rotation.y = Math.PI / 4;
-      prow.position.set(0, -0.2, -15);
-      const bridge = new THREE.Mesh(new THREE.BoxGeometry(4.8, 2.5, 6.5), canopyMat);
-      bridge.position.set(0, 3.2, -2.5);
-      const wingL = new THREE.Mesh(new THREE.BoxGeometry(9.5, 1.4, 11), trimMat);
-      wingL.position.set(-8.2, -0.4, 2);
-      const wingR = wingL.clone();
-      wingR.position.x = 8.2;
-      const podL = new THREE.Mesh(new THREE.CylinderGeometry(1.7, 2.0, 12, 8), hullMat);
-      podL.rotation.x = Math.PI / 2;
-      podL.position.set(-12, -0.3, 3.5);
-      const podR = podL.clone();
-      podR.position.x = 12;
-      const glowL = new THREE.Mesh(new THREE.CylinderGeometry(1.3, 1.3, 1.4, 8), engineMat);
-      glowL.rotation.x = Math.PI / 2;
-      glowL.position.set(-12, -0.3, 10);
-      const glowR = glowL.clone();
-      glowR.position.x = 12;
-      const glowC = new THREE.Mesh(new THREE.CylinderGeometry(1.8, 1.8, 1.6, 8), engineMat);
-      glowC.rotation.x = Math.PI / 2;
-      glowC.position.set(0, 0, 11.4);
-      root.add(core, prow, bridge, wingL, wingR, podL, podR, glowL, glowR, glowC);
-    } else if (isAerial) {
-      // Sleek swept-wing atmospheric fighter / drone (7 parts + wingtip contrails)
-      const body = new THREE.Mesh(new THREE.ConeGeometry(2.1, 13, 6), hullMat);
-      body.rotation.x = -Math.PI / 2;
-      const canopy = new THREE.Mesh(new THREE.BoxGeometry(1.6, 1.1, 3.4), canopyMat);
-      canopy.position.set(0, 0.9, -1.6);
-      const wing = new THREE.Mesh(new THREE.BoxGeometry(14.5, 0.45, 3.6), trimMat);
-      wing.position.set(0, -0.1, 1.2);
-      const tailL = new THREE.Mesh(new THREE.BoxGeometry(0.4, 2.6, 2.8), hullMat);
-      tailL.position.set(-2.0, 1.1, 4.4);
-      tailL.rotation.z = 0.25;
-      const tailR = tailL.clone();
-      tailR.position.x = 2.0;
-      tailR.rotation.z = -0.25;
-      const eng = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 1.15, 1.6, 8), engineMat);
-      eng.rotation.x = Math.PI / 2;
-      eng.position.set(0, 0, 6.8);
-      // Subtle aerodynamic contrail ribbons
-      const trailMat = new THREE.MeshBasicMaterial({
-        color: 0xe2e8f0,
-        transparent: true,
-        opacity: 0.34,
-        depthWrite: false,
-      });
-      const trailL = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.14, 18), trailMat);
-      trailL.position.set(-7.1, -0.1, 11.5);
-      const trailR = trailL.clone();
-      trailR.position.x = 7.1;
-      root.add(body, canopy, wing, tailL, tailR, eng, trailL, trailR);
-    } else {
-      // Angular space corsair interceptor (7 parts)
-      const fuselage = new THREE.Mesh(new THREE.ConeGeometry(2.4, 12.5, 5), hullMat);
-      fuselage.rotation.x = -Math.PI / 2;
-      const canopy = new THREE.Mesh(new THREE.BoxGeometry(1.8, 1.1, 3.2), canopyMat);
-      canopy.position.set(0, 1.0, -1.2);
-      const wingL = new THREE.Mesh(new THREE.BoxGeometry(5.8, 0.55, 5.2), trimMat);
-      wingL.position.set(-4.1, -0.2, 1.4);
-      wingL.rotation.z = -0.22;
-      const wingR = wingL.clone();
-      wingR.position.x = 4.1;
-      wingR.rotation.z = 0.22;
-      const fangL = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.65, 5.8), hullMat);
-      fangL.position.set(-2.5, -0.2, -3.2);
-      const fangR = fangL.clone();
-      fangR.position.x = 2.5;
-      const eng = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.25, 1.5, 8), engineMat);
-      eng.rotation.x = Math.PI / 2;
-      eng.position.set(0, 0, 6.6);
-      root.add(fuselage, canopy, wingL, wingR, fangL, fangR, eng);
-    }
-
-    return root;
+  private disposeEnemy(e: EnemyUnit): void {
+    e.assembly.dispose();
+    e.shieldRig.dispose();
+    this.group.remove(e.group);
   }
 
-  private spawnEnemy(pos: THREE.Vector3, arch: EnemyArch, rng: DetRng): EnemyUnit {
-    const group = this.buildEnemyMesh(arch);
-    group.position.copy(pos);
-    this.group.add(group);
+  // --- Player-Grade Procedural 24x24 Enemy Spacecraft + Hex Shield Dome ---
+
+  private spawnEnemy(
+    pos: THREE.Vector3,
+    arch: EnemyArch,
+    rng: DetRng,
+    playerFwd?: THREE.Vector3,
+  ): EnemyUnit {
+    const shipSeed = hashInt(this.systemSeed ^ Math.imul(this.encounterCounter + 11, 2654435761) ^ rng.int(1, 999999));
+    const { blueprint, faction, displayName } = generateEnemyShipSpec(arch, shipSeed);
+
+    const assembly = buildCustomSpacecraft(
+      blueprint,
+      shipSeed,
+      this.renderAssets.plumeTexture,
+      this.renderAssets.maxAnisotropy,
+      this.renderAssets.nozzleGlowTexture,
+      true, // keep shadows off for enemy ships to stay silky at 60fps
+      true, // lightweight merged draw calls (~15 draw calls, zero extra PBR canvas allocation)
+    );
 
     const isCorvette = arch === 'corvette';
     const isAerial = arch === 'aerial_fighter' || arch === 'aerial_drone';
-    const id = `enemy-${this.encounterCounter}-${this.enemies.length}-${Math.floor(rng.next() * 9999)}`;
-    const names: Record<EnemyArch, string[]> = {
-      corsair: ['Corsaire Krait', 'Pillard Vex', 'Raider Scorp'],
-      corvette: ['Corvette Kraken', 'Frégate Ravageur'],
-      aerial_fighter: ['Intercepteur Atmo', 'Faucon Stratosphère'],
-      aerial_drone: ['Drone Aérien', 'Sentinelle Ciel'],
-    };
-    const pool = names[arch];
-    const name = pool[rng.int(0, pool.length - 1)];
+    const s = blueprint.scale;
 
-    const maxHp = isCorvette ? 280 : isAerial ? 72 : 88;
-    const maxShield = isCorvette ? 180 : isAerial ? 42 : 55;
+    // Conformal 3D hexagonal energy shield hugging the procedural enemy ship silhouette
+    const shieldRig = new HexShieldRig({
+      sourceGroup: assembly.group,
+      colorFull: faction.shieldColorHex,
+      colorMid: 0xf59e0b,
+      colorLow: 0xef4444,
+      baseOpacity: 0.30,
+      hexScale: isCorvette ? 9.5 : 7.4,
+      offsetFactor: 0.028,
+    });
+
+    const root = new THREE.Group();
+    root.add(assembly.group);
+    root.add(shieldRig.mesh);
+    root.position.copy(pos);
+    this.group.add(root);
+
+    const id = `enemy-${this.encounterCounter}-${this.enemies.length}-${rng.int(100, 9999)}`;
+    const maxHp = isCorvette ? 250 : isAerial ? 68 : 82;
+    const maxShield = isCorvette ? 165 : isAerial ? 46 : 58;
+
+    // Initial heading faces roughly back toward the player for dramatic visual approach
+    const initQuat = new THREE.Quaternion();
+    if (playerFwd && playerFwd.lengthSq() > 0.01) {
+      const towardPlayer = playerFwd.clone().negate();
+      _mat.lookAt(pos, pos.clone().add(towardPlayer), _upAxis);
+      initQuat.setFromRotationMatrix(_mat);
+    }
+
     const unit: EnemyUnit = {
       id,
-      name,
+      name: displayName,
       arch,
+      faction,
       isAerial,
-      group,
+      group: root,
+      assembly,
+      shieldRig,
       pos: pos.clone(),
       vel: new THREE.Vector3(),
-      quat: new THREE.Quaternion(),
+      quat: initQuat,
       hp: maxHp,
       maxHp,
       shield: maxShield,
       maxShield,
       shieldRegenDelay: 0,
-      radius: isCorvette ? 17 : 8.5,
-      fireCooldown: rng.range(0.6, 1.8),
-      missileCooldown: rng.range(5.5, 9.0),
+      radius: Math.max(8.5, 7.6 * s),
+      fireCooldown: rng.range(1.2, 2.2),
+      missileCooldown: rng.range(7.0, 10.5),
       strafeSign: rng.next() > 0.5 ? 1 : -1,
       aggro: false,
       patrolAnchor: pos.clone(),
       patrolPhase: rng.range(0, Math.PI * 2),
+      aiPhase: 'patrol',
+      phaseTimer: rng.range(3.5, 5.5),
+      overshootDir: new THREE.Vector3(0, 0, -1),
       hitFlash: 0,
     };
     this.enemies.push(unit);
@@ -1044,7 +1121,7 @@ export class CombatWorld {
       this.group.remove(grp);
     };
 
-    for (let i = 0; i < this.enemies.length; i++) disposeGroup(this.enemies[i].group);
+    for (let i = 0; i < this.enemies.length; i++) this.disposeEnemy(this.enemies[i]);
     for (let i = 0; i < this.asteroids.length; i++) disposeGroup(this.asteroids[i].mesh);
     for (let i = 0; i < this.wrecks.length; i++) disposeGroup(this.wrecks[i].group);
     this.enemies.length = 0;
@@ -1058,6 +1135,7 @@ export class CombatWorld {
     }
     this.lockedTargetId = null;
     this.lockProgress = 0;
+    this.gimbalActive = false;
   }
 
   // --- Weapon & VFX Spawners ---
@@ -1187,9 +1265,9 @@ export class CombatWorld {
     }
   }
 
-  // --- Damage Handling ---
+  // --- Damage Handling (with localized 3D Hex Shield impact ripples!) ---
 
-  private damagePlayer(amount: number, shipPos: THREE.Vector3): void {
+  private damagePlayer(amount: number, shipPos: THREE.Vector3, impactWorldDir?: THREE.Vector3): void {
     if (this.destroyedTimer > 0) return;
     this.shieldDelayTimer = this.stats.shieldDelaySec;
     let rem = amount;
@@ -1197,8 +1275,12 @@ export class CombatWorld {
       const absorbed = Math.min(this.shield, rem);
       this.shield -= absorbed;
       rem -= absorbed;
-      this.shieldFlash = Math.min(1, this.shieldFlash + 0.65);
+      const broke = this.shield <= 0.01;
+      this.shieldFlash = Math.min(1, this.shieldFlash + (broke ? 1.0 : 0.65));
       this.audio.playHit(true, true);
+      if (this.callbacks.onPlayerShieldHit) {
+        this.callbacks.onPlayerShieldHit(impactWorldDir ?? _v4.set(0, 0.2, -1), broke);
+      }
     }
     if (rem > 0) {
       this.hull = Math.max(0, this.hull - rem * this.stats.hullDamageMult);
@@ -1226,12 +1308,16 @@ export class CombatWorld {
     }
   }
 
-  private damageEnemy(idx: number, amount: number): void {
+  private damageEnemy(idx: number, amount: number, impactWorldPos?: THREE.Vector3): void {
     const e = this.enemies[idx];
     if (!e) return;
     e.aggro = true;
+    if (e.aiPhase === 'patrol') {
+      e.aiPhase = 'attack_pass';
+      e.phaseTimer = 4.5;
+    }
     e.hitFlash = 0.16;
-    e.shieldRegenDelay = 4.2;
+    e.shieldRegenDelay = 4.4;
     this.hitMarkerAlpha = 1.0;
 
     let rem = amount;
@@ -1239,6 +1325,16 @@ export class CombatWorld {
       const abs = Math.min(e.shield, rem);
       e.shield -= abs;
       rem -= abs;
+      const broke = e.shield <= 0.01;
+      // Convert hit point into enemy-local direction for exact hexagonal shield ripple
+      if (impactWorldPos) {
+        _v4.copy(impactWorldPos).sub(e.pos);
+      } else {
+        _v4.set(0, 0.2, -1);
+      }
+      _quat.copy(e.quat).invert();
+      _v4.applyQuaternion(_quat);
+      e.shieldRig.triggerImpact(_v4, broke);
       this.audio.playHit(true, false);
     }
     if (rem > 0) {
@@ -1261,15 +1357,7 @@ export class CombatWorld {
         this.lockedTargetId = null;
         this.lockProgress = 0;
       }
-      e.group.traverse((obj) => {
-        const m = obj as THREE.Mesh;
-        if (m.isMesh) {
-          m.geometry?.dispose();
-          if (Array.isArray(m.material)) m.material.forEach((mat) => mat.dispose());
-          else m.material?.dispose();
-        }
-      });
-      this.group.remove(e.group);
+      this.disposeEnemy(e);
       this.enemies.splice(idx, 1);
     }
   }
@@ -1337,19 +1425,32 @@ export class CombatWorld {
       return this.buildTelemetry(shipPos, shipVel, camera, pvpTargets, planetCtx);
     }
 
+    // Compute live planet hostility for orbital scanner warning
+    this.currentPlanetHostile = isPlanetHostile(this.systemSeed, planetCtx.planetKey, this.threatLevel);
+
     // Dynamic world refresh when player cruises > 6.5 km away from old asteroid/wreck cluster
+    _fwd.set(0, 0, -1).applyQuaternion(shipQuat).normalize();
+    _right.set(1, 0, 0).applyQuaternion(shipQuat).normalize();
+    _up.set(0, 1, 0).applyQuaternion(shipQuat).normalize();
+
     if (!inHyperspace && shipPos.distanceTo(this.worldAnchor) > 6500 && this.enemies.length === 0) {
-      this.populateAroundShip(hashInt(this.systemSeed + Math.round(shipPos.x)), shipPos, planetCtx);
+      this.populateAroundShip(this.systemSeed, shipPos, planetCtx, _fwd);
     }
 
-    // Spawn aerial squadron automatically when entering a planet's atmosphere
+    // Spawn aerial squadron ONLY on genuinely HOSTILE planets (~20% of planets), never ambushing peaceful worlds!
     if (!inHyperspace && planetCtx.inAtmosphere && planetCtx.center && !planetCtx.inGasGiant) {
-      const aerialCount = this.enemies.filter((e) => e.isAerial).length;
-      this.aerialSpawnCooldown = Math.max(0, this.aerialSpawnCooldown - dt);
-      if (aerialCount === 0 && this.aerialSpawnCooldown <= 0) {
-        this.spawnAerialSquadron(shipPos, planetCtx, 3);
-        this.aerialSpawnCooldown = 38;
+      const pKey = planetCtx.planetKey ?? '';
+      if (this.currentPlanetHostile && pKey !== this.lastAerialPlanetKey) {
+        const aerialCount = this.enemies.filter((e) => e.isAerial).length;
+        this.aerialSpawnCooldown = Math.max(0, this.aerialSpawnCooldown - dt);
+        if (aerialCount === 0 && this.aerialSpawnCooldown <= 0) {
+          this.spawnAerialSquadron(shipPos, planetCtx, 2, _fwd);
+          this.lastAerialPlanetKey = pKey;
+          this.aerialSpawnCooldown = 75;
+        }
       }
+    } else if (!planetCtx.inAtmosphere) {
+      this.aerialSpawnCooldown = Math.max(0, this.aerialSpawnCooldown - dt);
     }
 
     // Shield regeneration
@@ -1379,27 +1480,31 @@ export class CombatWorld {
       this.missileReloadTimer = 0;
     }
 
-    _fwd.set(0, 0, -1).applyQuaternion(shipQuat).normalize();
-    _right.set(1, 0, 0).applyQuaternion(shipQuat).normalize();
-    _up.set(0, 1, 0).applyQuaternion(shipQuat).normalize();
-
-    // Update Lock-On candidate (AI hostiles + PvP targets if PvP enabled)
+    // Update Lock-On candidate & 25-degree smart Gimbal aim point
     const activeLock = this.updateLockOn(dt, shipPos, _fwd, pvpTargets);
+    const laserSpeed = Math.max(1280, this.stats.laserSpeed * 1.18);
 
-    // Player Twin Laser Fire
+    this.gimbalActive = false;
+    if (activeLock && activeLock.dist <= this.stats.laserRange * 1.15) {
+      const tFlight = Math.min(1.8, activeLock.dist / laserSpeed);
+      _v3.copy(activeLock.pos).addScaledVector(activeLock.vel, tFlight);
+      _v2.copy(_v3).sub(shipPos).normalize();
+      // Wide, satisfying 25° gimbal cone (cos(25°) ≈ 0.906)
+      if (_v2.dot(_fwd) >= 0.905) {
+        this.gimbalActive = true;
+        this.gimbalWorldPoint.copy(_v3);
+      }
+    }
+
+    // Player Gimballed Twin Laser Fire
     if (!inHyperspace && fireLaser && !this.overheated && this.laserCooldownTimer <= 0) {
       this.laserCooldownTimer = this.stats.laserCooldown;
       this.weaponHeat = Math.min(1, this.weaponHeat + this.stats.laserHeatPerShot);
       if (this.weaponHeat >= 0.995) this.overheated = true;
 
-      // Subtle convergence toward lead-pip when aiming within 11 deg of locked target
       const aimDir = _v2.copy(_fwd);
-      if (activeLock) {
-        const tFlight = Math.min(1.6, activeLock.dist / this.stats.laserSpeed);
-        _v3.copy(activeLock.pos).addScaledVector(activeLock.vel, tFlight).sub(shipPos).normalize();
-        if (_v3.dot(_fwd) > 0.98) {
-          aimDir.copy(_v3);
-        }
+      if (this.gimbalActive) {
+        aimDir.copy(this.gimbalWorldPoint).sub(shipPos).normalize();
       }
 
       const wingOff = 2.3 * shipScale;
@@ -1411,14 +1516,17 @@ export class CombatWorld {
         .addScaledVector(_right, side * wingOff)
         .addScaledVector(_up, -0.4 * shipScale);
 
-      this.spawnBolt(_v1, aimDir, this.stats.laserSpeed, this.stats.laserDamage, true, 0x38bdf8);
-      // Fire paired second bolt slightly offset for lush twin-cannon feel
+      const dirA = this.gimbalActive ? _v3.copy(this.gimbalWorldPoint).sub(_v1).normalize() : aimDir;
+      this.spawnBolt(_v1, dirA, laserSpeed, this.stats.laserDamage, true, 0x38bdf8);
+
+      // Fire paired second bolt converging cleanly on the same gimbal lead-pip
       _v1
         .copy(shipPos)
         .addScaledVector(_fwd, 4.2 * shipScale)
         .addScaledVector(_right, -side * wingOff)
         .addScaledVector(_up, -0.4 * shipScale);
-      this.spawnBolt(_v1, aimDir, this.stats.laserSpeed, this.stats.laserDamage * 0.55, true, 0x7dd3fc);
+      const dirB = this.gimbalActive ? _v3.copy(this.gimbalWorldPoint).sub(_v1).normalize() : aimDir;
+      this.spawnBolt(_v1, dirB, laserSpeed, this.stats.laserDamage * 0.55, true, 0x7dd3fc);
 
       this.audio.playLaser(false);
       this.callbacks.onPlayerFiredLaser();
@@ -1429,10 +1537,10 @@ export class CombatWorld {
       this.missileAmmo -= 1;
       this.missileFireCooldown = 0.65;
       _v1.copy(shipPos).addScaledVector(_fwd, 5.2 * shipScale).addScaledVector(_up, -1.4 * shipScale);
-      const locked = activeLock && this.lockProgress >= 0.98;
+      const locked = activeLock && this.lockProgress >= 0.96;
       this.spawnMissile(
         _v1,
-        _fwd,
+        this.gimbalActive ? _v2.copy(this.gimbalWorldPoint).sub(_v1).normalize() : _fwd,
         true,
         locked && !activeLock.isPvp ? activeLock.id : null,
         locked && activeLock.isPvp ? activeLock.pvpSlot : -1,
@@ -1462,8 +1570,8 @@ export class CombatWorld {
       }
     }
 
-    // Update Enemies (Space & Atmospheric AI)
-    this.updateEnemies(dt, shipPos, shipVel, planetCtx);
+    // Update Enemies (Readable 4-Phase Space & Atmospheric Dogfight AI + Thrusters + Hex Shields)
+    this.updateEnemies(dt, shipPos, shipVel, _fwd, planetCtx);
 
     // Update Projectiles, Homing Missiles, Loot Pods & Explosions
     this.updateBolts(dt, shipPos, pvpTargets);
@@ -1487,12 +1595,13 @@ export class CombatWorld {
     for (let i = 0; i < this.enemies.length; i++) {
       const e = this.enemies[i];
       const dist = e.pos.distanceTo(shipPos);
-      if (dist > 3400) continue;
+      if (dist > 3600) continue;
       _v1.copy(e.pos).sub(shipPos).divideScalar(Math.max(1, dist));
       const dot = _v1.dot(shipFwd);
-      if (dot < 0.88 && e.id !== this.manualTargetId) continue;
-      const bonus = e.id === this.manualTargetId ? 0.45 : 0;
-      const score = dot - dist * 0.00012 + bonus;
+      // Generous 36° acquisition cone (cos(36°) ≈ 0.81), or always include manually selected target
+      if (dot < 0.81 && e.id !== this.manualTargetId) continue;
+      const bonus = e.id === this.manualTargetId ? 0.55 : 0;
+      const score = dot - dist * 0.0001 + bonus;
       if (score > bestScore) {
         bestScore = score;
         best = { id: e.id, name: e.name, pos: e.pos, vel: e.vel, dist, isPvp: false, pvpSlot: -1 };
@@ -1503,11 +1612,11 @@ export class CombatWorld {
       for (let i = 0; i < pvpTargets.length; i++) {
         const p = pvpTargets[i];
         const dist = p.pos.distanceTo(shipPos);
-        if (dist > 3400) continue;
+        if (dist > 3600) continue;
         _v1.copy(p.pos).sub(shipPos).divideScalar(Math.max(1, dist));
         const dot = _v1.dot(shipFwd);
-        if (dot < 0.88) continue;
-        const score = dot - dist * 0.00012 + 0.1;
+        if (dot < 0.82) continue;
+        const score = dot - dist * 0.0001 + 0.1;
         if (score > bestScore) {
           bestScore = score;
           best = { id: `ally:${p.slot}`, name: p.callsign, pos: p.pos, vel: p.vel, dist, isPvp: true, pvpSlot: p.slot };
@@ -1517,7 +1626,7 @@ export class CombatWorld {
 
     if (!best) {
       this.lockedTargetId = null;
-      this.lockProgress = Math.max(0, this.lockProgress - dt * 2.2);
+      this.lockProgress = Math.max(0, this.lockProgress - dt * 2.0);
       return null;
     }
 
@@ -1526,7 +1635,8 @@ export class CombatWorld {
       this.lockProgress = 0;
     }
 
-    const inCone = _v1.copy(best.pos).sub(shipPos).normalize().dot(shipFwd) > 0.94 && best.dist < 2600;
+    // Wide 26° missile lock cone (matches gimbal ring so locking feels natural!)
+    const inCone = _v1.copy(best.pos).sub(shipPos).normalize().dot(shipFwd) > 0.895 && best.dist < 2800;
     if (inCone) {
       const prev = this.lockProgress;
       this.lockProgress = Math.min(1, this.lockProgress + dt / this.stats.missileLockSec);
@@ -1539,7 +1649,7 @@ export class CombatWorld {
         this.lockBeepTimer = 0.28;
       }
     } else {
-      this.lockProgress = Math.max(0, this.lockProgress - dt * 1.4);
+      this.lockProgress = Math.max(0, this.lockProgress - dt * 1.1);
     }
 
     return best;
@@ -1644,8 +1754,12 @@ export class CombatWorld {
     dt: number,
     shipPos: THREE.Vector3,
     shipVel: THREE.Vector3,
+    shipFwd: THREE.Vector3,
     planetCtx: PlanetAtmosphereContext,
   ): void {
+    let activeShootersThisFrame = 0;
+    const aggroDist = this.threatLevel === 'pirate' ? 1650 : 1020;
+
     for (let i = this.enemies.length - 1; i >= 0; i--) {
       const e = this.enemies[i];
       const toPlayer = _v1.copy(shipPos).sub(e.pos);
@@ -1653,34 +1767,42 @@ export class CombatWorld {
 
       // Despawn stale aerial units when player leaves atmosphere
       if (e.isAerial && (!planetCtx.inAtmosphere || dist > 5500)) {
-        e.group.traverse((obj) => {
-          const m = obj as THREE.Mesh;
-          if (m.isMesh) {
-            m.geometry?.dispose();
-            if (Array.isArray(m.material)) m.material.forEach((mat) => mat.dispose());
-            else m.material?.dispose();
-          }
-        });
-        this.group.remove(e.group);
+        this.disposeEnemy(e);
         this.enemies.splice(i, 1);
         continue;
       }
 
-      if (e.shieldRegenDelay > 0) e.shieldRegenDelay -= dt;
-      else if (e.shield < e.maxShield) e.shield = Math.min(e.maxShield, e.shield + 6 * dt);
+      // Enemy shield regen + live 3D Hex Shield Dome update
+      let enemyRegen = false;
+      if (e.shieldRegenDelay > 0) {
+        e.shieldRegenDelay -= dt;
+      } else if (e.shield < e.maxShield) {
+        e.shield = Math.min(e.maxShield, e.shield + 5.5 * dt);
+        enemyRegen = true;
+      }
+      e.shieldRig.update(dt, this.elapsed, e.shield / Math.max(1, e.maxShield), enemyRegen);
 
-      if (dist < 1850) e.aggro = true;
-      if (dist > 3800) e.aggro = false;
+      if (dist < aggroDist) {
+        if (!e.aggro) {
+          e.aggro = true;
+          e.aiPhase = 'attack_pass';
+          e.phaseTimer = 4.8;
+        }
+      }
+      if (dist > 3600) {
+        e.aggro = false;
+        e.aiPhase = 'patrol';
+      }
 
-      const maxSpeed = e.arch === 'corvette' ? 95 : e.isAerial ? 185 : 155;
+      // Fair, readable dogfight speeds & turn rates so the player can ALWAYS out-turn & track them!
+      const maxSpeed = e.arch === 'corvette' ? 84 : e.isAerial ? 136 : 118;
       const desiredDir = _v2;
 
-      if (!e.aggro) {
-        // Gentle orbital patrol around anchor
-        e.patrolPhase += dt * 0.32;
-        const tx = e.patrolAnchor.x + Math.cos(e.patrolPhase) * 280;
-        const ty = e.patrolAnchor.y + Math.sin(e.patrolPhase * 1.3) * 80;
-        const tz = e.patrolAnchor.z + Math.sin(e.patrolPhase) * 280;
+      if (!e.aggro || e.aiPhase === 'patrol') {
+        e.patrolPhase += dt * 0.28;
+        const tx = e.patrolAnchor.x + Math.cos(e.patrolPhase) * 320;
+        const ty = e.patrolAnchor.y + Math.sin(e.patrolPhase * 1.2) * 70;
+        const tz = e.patrolAnchor.z + Math.sin(e.patrolPhase) * 320;
         desiredDir.set(tx - e.pos.x, ty - e.pos.y, tz - e.pos.z).normalize();
       } else {
         const dirToP = _v3.copy(toPlayer).divideScalar(Math.max(1, dist));
@@ -1688,78 +1810,117 @@ export class CombatWorld {
         if (perp.lengthSq() < 0.01) perp.set(1, 0, 0);
         perp.normalize().multiplyScalar(e.strafeSign);
 
-        const idealDist = e.arch === 'corvette' ? 520 : e.isAerial ? 340 : 380;
-        if (dist > idealDist) {
-          desiredDir.copy(dirToP).addScaledVector(perp, 0.32).normalize();
-        } else if (dist < idealDist * 0.52) {
-          // Break off & loop around
-          desiredDir.copy(dirToP).multiplyScalar(-0.7).addScaledVector(perp, 0.72).normalize();
+        // Detect if enemy is lingering behind the player's tail — force an overshoot right PAST the player's front!
+        const playerToEnemyDot = -dirToP.dot(shipFwd); // < 0 means enemy is BEHIND player
+        e.phaseTimer -= dt;
+
+        if (e.aiPhase === 'attack_pass') {
+          // Aim slightly ahead of player's nose so passes cross in front of the canopy!
+          const targetPt = _v4
+            .copy(shipPos)
+            .addScaledVector(shipFwd, 190)
+            .addScaledVector(perp, 110 * e.strafeSign);
+          desiredDir.copy(targetPt).sub(e.pos).normalize();
+
+          // If too close, stuck behind player, or pass timer elapsed -> OVERSHOOT ahead into player's view!
+          if (dist < 360 || (playerToEnemyDot < -0.15 && dist < 820) || e.phaseTimer <= 0) {
+            e.aiPhase = 'overshoot';
+            e.phaseTimer = e.arch === 'corvette' ? 4.2 : 3.4;
+            // Fly forward past the player's windshield at a slight lateral angle so the player gets a juicy shot!
+            e.overshootDir
+              .copy(shipFwd)
+              .multiplyScalar(1.0)
+              .addScaledVector(perp, 0.32 * e.strafeSign)
+              .addScaledVector(_upAxis, 0.12)
+              .normalize();
+          }
+        } else if (e.aiPhase === 'overshoot') {
+          desiredDir.copy(e.overshootDir);
+          if (e.phaseTimer <= 0 || dist > 860) {
+            e.aiPhase = 'regroup';
+            e.phaseTimer = 2.6;
+            e.strafeSign = -e.strafeSign;
+          }
         } else {
-          // Dogfight strafe pass
-          desiredDir.copy(perp).addScaledVector(dirToP, 0.35).normalize();
+          // 'regroup': wide cinematic banking turn at 650-950m before re-entering attack pass
+          desiredDir.copy(perp).multiplyScalar(0.72).addScaledVector(dirToP, 0.45).normalize();
+          if (e.phaseTimer <= 0 || (dist > 620 && playerToEnemyDot > 0.25)) {
+            e.aiPhase = 'attack_pass';
+            e.phaseTimer = 5.4;
+          }
         }
       }
 
-      // Planetary aerial ground-clearance & aerodynamic banking
+      // Planetary aerial ground-clearance & aerodynamic altitude band
       let localUp = _upAxis;
       if (e.isAerial && planetCtx.center) {
         localUp = _up.copy(e.pos).sub(planetCtx.center).normalize();
         const alt = e.pos.distanceTo(planetCtx.center) - planetCtx.radiusMeters;
-        if (alt < 170) {
-          desiredDir.addScaledVector(localUp, 1.4).normalize();
-        } else if (alt > 1600) {
-          desiredDir.addScaledVector(localUp, -0.6).normalize();
+        if (alt < 200) {
+          desiredDir.addScaledVector(localUp, 1.35).normalize();
+        } else if (alt > 1650) {
+          desiredDir.addScaledVector(localUp, -0.55).normalize();
         }
       }
 
-      // Smooth velocity steering
-      const turnRate = e.arch === 'corvette' ? 1.8 : e.isAerial ? 3.8 : 3.1;
-      e.vel.lerp(desiredDir.multiplyScalar(maxSpeed), 1 - Math.exp(-turnRate * dt));
+      // Smooth human-beatable velocity steering
+      const turnRate = e.arch === 'corvette' ? 1.15 : e.isAerial ? 1.95 : 1.75;
+      const targetSpeed = e.aiPhase === 'overshoot' ? maxSpeed * 1.12 : e.aiPhase === 'patrol' ? maxSpeed * 0.55 : maxSpeed;
+      e.vel.lerp(desiredDir.multiplyScalar(targetSpeed), 1 - Math.exp(-turnRate * dt));
       e.pos.addScaledVector(e.vel, dt);
 
       // Keep clear of planet interior
       if (planetCtx.center && planetCtx.radiusMeters > 0) {
         const dCenter = e.pos.distanceTo(planetCtx.center);
-        const minR = planetCtx.radiusMeters + 115;
+        const minR = planetCtx.radiusMeters + 135;
         if (dCenter < minR) {
           _v4.copy(e.pos).sub(planetCtx.center).normalize();
           e.pos.copy(planetCtx.center).addScaledVector(_v4, minR);
         }
       }
 
-      // Orient enemy mesh smoothly along velocity with banking feel
+      // Orient procedural ship mesh along flight vector + animate shader thruster plumes!
       if (e.vel.lengthSq() > 1) {
         _v4.copy(e.vel).normalize();
         _mat.lookAt(e.pos, _v3.copy(e.pos).add(_v4), localUp);
         _quat.setFromRotationMatrix(_mat);
-        e.quat.slerp(_quat, 1 - Math.exp(-5.5 * dt));
+        e.quat.slerp(_quat, 1 - Math.exp(-3.8 * dt));
       }
       e.group.position.copy(e.pos);
       e.group.quaternion.copy(e.quat);
 
-      // Enemy Weapons Firing
-      if (e.aggro && dist < 1650 && this.destroyedTimer <= 0) {
+      const thrustNorm = Math.min(1, e.vel.length() / Math.max(1, maxSpeed));
+      e.assembly.updateThrusters(
+        thrustNorm,
+        e.aiPhase === 'overshoot' ? 0.55 : 0.12,
+        0,
+        { forward: thrustNorm, right: 0, up: 0, pitch: 0, yaw: 0, roll: 0 },
+        this.elapsed + i * 1.3,
+      );
+
+      // Fair Enemy Weapons Firing: only during attack_pass, max 2 active shooters at once, never blind-spamming from behind
+      if (e.aggro && e.aiPhase === 'attack_pass' && dist > 220 && dist < 1550 && this.destroyedTimer <= 0) {
         e.fireCooldown -= dt;
-        if (e.fireCooldown <= 0) {
+        if (e.fireCooldown <= 0 && activeShootersThisFrame < 2) {
           const enemyFwd = _v4.set(0, 0, -1).applyQuaternion(e.quat);
-          const dirToP = _v3.copy(shipPos).addScaledVector(shipVel, dist / 950).sub(e.pos).normalize();
-          if (enemyFwd.dot(dirToP) > 0.72) {
-            const boltDmg = e.arch === 'corvette' ? 16 : e.isAerial ? 9 : 11;
-            const color = e.isAerial ? 0xf97316 : 0xef4444;
-            this.spawnBolt(e.pos, dirToP, 760, boltDmg, false, color);
+          const dirToP = _v3.copy(shipPos).addScaledVector(shipVel, (dist / 840) * 0.65).sub(e.pos).normalize();
+          if (enemyFwd.dot(dirToP) > 0.84) {
+            activeShootersThisFrame += 1;
+            const boltDmg = e.arch === 'corvette' ? 14 : e.isAerial ? 8 : 9;
+            this.spawnBolt(e.pos, dirToP, 720, boltDmg, false, e.faction.boltColorHex);
             this.audio.playLaser(true);
-            e.fireCooldown = e.arch === 'corvette' ? 0.55 : 0.92;
+            e.fireCooldown = e.arch === 'corvette' ? 0.85 : 1.25;
           } else {
-            e.fireCooldown = 0.25;
+            e.fireCooldown = 0.35;
           }
         }
 
         if (e.arch === 'corvette') {
           e.missileCooldown -= dt;
-          if (e.missileCooldown <= 0 && dist > 380 && dist < 1500) {
+          if (e.missileCooldown <= 0 && dist > 450 && dist < 1450) {
             const dirToP = _v3.copy(shipPos).sub(e.pos).normalize();
-            this.spawnMissile(e.pos, dirToP, false, 'player', -1, 32, 260);
-            e.missileCooldown = 8.5;
+            this.spawnMissile(e.pos, dirToP, false, 'player', -1, 26, 240);
+            e.missileCooldown = 10.5;
           }
         }
       }
@@ -1780,12 +1941,13 @@ export class CombatWorld {
       if (b.isPvpVisual) continue;
 
       if (b.fromPlayer) {
-        // Check enemy hits
+        // Generous enemy hit sphere so gimballed dogfighting feels crisp & rewarding
         let hit = false;
         for (let j = this.enemies.length - 1; j >= 0; j--) {
           const e = this.enemies[j];
-          if (b.pos.distanceToSquared(e.pos) <= (e.radius + 7) * (e.radius + 7)) {
-            this.damageEnemy(j, b.damage);
+          const hitR = e.radius + 11.5;
+          if (b.pos.distanceToSquared(e.pos) <= hitR * hitR) {
+            this.damageEnemy(j, b.damage, b.pos);
             hit = true;
             break;
           }
@@ -1798,7 +1960,7 @@ export class CombatWorld {
         if (this.pvpEnabled) {
           for (let j = 0; j < pvpTargets.length; j++) {
             const p = pvpTargets[j];
-            if (b.pos.distanceToSquared(p.pos) <= (p.radius + 10) * (p.radius + 10)) {
+            if (b.pos.distanceToSquared(p.pos) <= (p.radius + 12) * (p.radius + 12)) {
               this.hitMarkerAlpha = 1.0;
               this.audio.playHit(true, false);
               this.callbacks.onPvpHitDealt(p.slot, Math.round(b.damage));
@@ -1809,19 +1971,21 @@ export class CombatWorld {
           }
           if (hit) continue;
         }
-        // Lasers can also chip mineable asteroids (slower than mining beam)
+        // Lasers can also chip mineable asteroids
         for (let j = this.asteroids.length - 1; j >= 0; j--) {
           const a = this.asteroids[j];
-          if (b.pos.distanceToSquared(a.pos) <= (a.radius + 4) * (a.radius + 4)) {
+          if (b.pos.distanceToSquared(a.pos) <= (a.radius + 5) * (a.radius + 5)) {
             this.damageAsteroid(j, b.damage * 0.45);
             b.active = false;
             break;
           }
         }
       } else {
-        // Enemy bolt vs player ship
-        if (b.pos.distanceToSquared(shipPos) <= 13 * 13) {
-          this.damagePlayer(b.damage, shipPos);
+        // Enemy bolt vs player ship (pass exact impact direction for 3D hex shield ripple!)
+        if (b.pos.distanceToSquared(shipPos) <= 13.5 * 13.5) {
+          const hitDir = _v4.copy(b.pos).sub(shipPos);
+          if (hitDir.lengthSq() < 0.01) hitDir.copy(b.dir).negate();
+          this.damagePlayer(b.damage, shipPos, hitDir);
           b.active = false;
         }
       }
@@ -1849,8 +2013,8 @@ export class CombatWorld {
         const e = this.enemies.find((en) => en.id === m.targetId);
         if (e) targetPos = e.pos;
       } else {
-        // Dumbfire auto-acquire nearest enemy ahead
-        let bestD = 320;
+        // Auto-acquire nearest enemy ahead
+        let bestD = 420;
         for (let j = 0; j < this.enemies.length; j++) {
           const d = this.enemies[j].pos.distanceTo(m.pos);
           if (d < bestD) {
@@ -1864,7 +2028,7 @@ export class CombatWorld {
       if (targetPos) {
         _v1.copy(targetPos).sub(m.pos).normalize();
         const curDir = _v2.copy(m.vel).normalize();
-        curDir.lerp(_v1, 1 - Math.exp(-5.4 * dt)).normalize();
+        curDir.lerp(_v1, 1 - Math.exp(-6.2 * dt)).normalize();
         m.vel.copy(curDir).multiplyScalar(m.speed);
       }
 
@@ -1873,9 +2037,9 @@ export class CombatWorld {
       if (m.fromPlayer) {
         for (let j = this.enemies.length - 1; j >= 0; j--) {
           const e = this.enemies[j];
-          if (m.pos.distanceToSquared(e.pos) <= (e.radius + 12) * (e.radius + 12)) {
+          if (m.pos.distanceToSquared(e.pos) <= (e.radius + 14) * (e.radius + 14)) {
             this.spawnExplosion(m.pos, 20, 0x38bdf8, false);
-            this.damageEnemy(j, m.damage);
+            this.damageEnemy(j, m.damage, m.pos);
             m.active = false;
             break;
           }
@@ -1892,7 +2056,8 @@ export class CombatWorld {
       } else {
         if (m.pos.distanceToSquared(shipPos) <= 15 * 15) {
           this.spawnExplosion(m.pos, 18, 0xef4444, false);
-          this.damagePlayer(m.damage, shipPos);
+          const hitDir = _v4.copy(m.pos).sub(shipPos);
+          this.damagePlayer(m.damage, shipPos, hitDir);
           m.active = false;
         }
       }
@@ -2217,6 +2382,19 @@ export class CombatWorld {
       });
     }
 
+    // Project active gimbal convergence point onto screen
+    let gimbalX = 50;
+    let gimbalY = 50;
+    let gimbalVisible = false;
+    if (this.gimbalActive) {
+      const gp = this.projectToScreen(this.gimbalWorldPoint, camera);
+      if (gp.onScreen) {
+        gimbalVisible = true;
+        gimbalX = gp.sx;
+        gimbalY = gp.sy;
+      }
+    }
+
     return {
       shield: Math.round(this.shield),
       maxShield: this.stats.maxShield,
@@ -2233,10 +2411,17 @@ export class CombatWorld {
       lockTargetId: this.lockedTargetId,
       lockTargetName,
       lockProgress: this.lockProgress,
-      lockedOn: this.lockProgress >= 0.98 && this.lockedTargetId !== null,
+      lockedOn: this.lockProgress >= 0.96 && this.lockedTargetId !== null,
       leadPipOnScreen,
       leadPipX,
       leadPipY,
+      gimbalActive: gimbalVisible,
+      gimbalX,
+      gimbalY,
+      autoPursuitActive: this.autoPursuitActive,
+      threatLevel: this.threatLevel,
+      threatLabel: this.threatLabel,
+      planetHostile: this.currentPlanetHostile,
       miningActive: this.miningActive,
       miningTargetName: this.miningTargetName,
       miningProgress: this.miningProgress,
