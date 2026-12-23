@@ -151,6 +151,11 @@ export function formatSpeed(metersPerSecond: number): { value: string; unit: str
       unit: 'km/s',
     };
   }
+  const lyPerSec = metersPerSecond / LY_METERS;
+  if (lyPerSec >= 0.0005) {
+    const val = lyPerSec >= 1 ? lyPerSec.toFixed(2) : lyPerSec >= 0.01 ? lyPerSec.toFixed(3) : lyPerSec.toFixed(4);
+    return { value: val.replace('.', ','), unit: 'al/s' };
+  }
   const cRatio = metersPerSecond / 299792458;
   if (cRatio >= 100) {
     return { value: Math.round(cRatio).toLocaleString('fr-FR'), unit: 'c' };

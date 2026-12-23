@@ -5,6 +5,8 @@ import type { RcsInput, ShipConfig } from './types';
 
 export interface SpacecraftAssembly {
   group: THREE.Group;
+  /** Local-space blaster muzzle positions (already scaled by ship scale). */
+  weaponHardpoints?: THREE.Vector3[];
   updateThrusters: (
     throttle: number,
     cruiseFactor: number,
@@ -2175,6 +2177,10 @@ export function buildSpacecraft(
 
   return {
     group,
+    weaponHardpoints: [
+      new THREE.Vector3(-2.65, -0.32, -3.9),
+      new THREE.Vector3(2.65, -0.32, -3.9),
+    ],
     updateThrusters,
     dispose: () => {
       pbr.dispose();

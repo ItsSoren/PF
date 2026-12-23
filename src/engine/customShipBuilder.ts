@@ -1,8 +1,10 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
+  computeShipMetrics,
   type CustomShipBlueprint,
   DETAIL_MAX,
+  SHIP_CUBE_METERS,
   SHIP_GRID,
   THRUSTER_TINTS,
 } from './shipBlueprint';
@@ -11,23 +13,21 @@ import { createShipPbrSuite, type ShipPbrSuite } from './shipTextures';
 import type { RcsInput } from './types';
 
 /**
- * Ultra Éole-X-grade 24×24 3-axis aerodynamic spacecraft sculptor & seed-driven detailer.
+ * Pulsar Frontiers 24×24×24 strictly isotropic 1:1:1 spacecraft sculptor & seed-driven detailer.
  *
- * - Continuous 3D SDF + Surface Nets + shrink-free Taubin fairing + crease-angle normals + box-planar UVs.
- * - 3 independent user colors (primaryColor, armorColor, accentColor) + 8 seed-modulated livery patterns.
- * - 16-bit procedural `detailSeed` driving piece variants (4 nacelle profiles, 3 turret architectures,
- *   wing branch angles, conduit trench layouts, cryo tank orientations, and asymmetric accents).
- * - 6 fine 0..15 (0%..100%) detail sliders where ~50% (7-8) matches the old "Complet" tier and
- *   55%..100% (9-15) layers full Éole-X multi-branch wings, outboard wing-pod booster nacelles,
- *   exposed trailing-edge conduit trenches, cryo tank banks, sensor/defense turrets, heavy heat-sinks,
- *   and full beacon illumination — all merged per material via mergeGeometries (~15 draw calls total!).
+ * - Equal X/Y/Z voxel scale (12.6m × 12.6m × 12.6m base cube => DX = DY = DZ = 0.525m):
+ *   filling all 3 axes to 100% sculpts a true square armored cube!
+ * - Continuous 3D SDF + Surface Nets with cube-preserving chamfer/faceted modes.
+ * - Dynamic physical plasma blaster cannon pods (2, 4, 6, or 8) scaled to sculpted volume + global scale,
+ *   exporting exact local muzzle hardpoints to CombatWorld.
+ * - All static details merged per material via mergeGeometries (~15 draw calls total).
  *
  * Zero Math.random().
  */
 
-const BASE_W = 9.4;
-const BASE_H = 4.3;
-const BASE_L = 14.0;
+const BASE_W = SHIP_CUBE_METERS;
+const BASE_H = SHIP_CUBE_METERS;
+const BASE_L = SHIP_CUBE_METERS;
 const DX = BASE_W / SHIP_GRID;
 const DY = BASE_H / SHIP_GRID;
 const DZ = BASE_L / SHIP_GRID;
@@ -353,10 +353,17 @@ function buildSculptedAerospaceHull(
   const sdfSide = compute2dSdf(sideMask);
   const sdfFront = compute2dSdf(frontMask);
 
+  let occCount = 0;
+  for (let i = 0; i < occ.length; i++) if (occ[i]) occCount += 1;
+  const fillRatio = occCount / (SHIP_GRID * SHIP_GRID * SHIP_GRID);
+  const isBoxyVolume = fillRatio >= 0.68;
+
   const smoothLevel = Math.max(0, Math.min(3, bp.hullSmooth | 0));
-  const bevelK = [0.06, 0.24, 0.44, 0.68][smoothLevel] ?? 0.44;
-  const taubinIters = [0, 1, 2, 4][smoothLevel] ?? 2;
-  const creaseCos = [0.95, 0.84, 0.72, 0.52][smoothLevel] ?? 0.72;
+  const rawBevelK = [0.0, 0.14, 0.36, 0.62][smoothLevel] ?? 0.36;
+  const bevelK = isBoxyVolume ? Math.min(rawBevelK, smoothLevel === 0 ? 0.0 : 0.16) : rawBevelK;
+  const rawTaubin = [0, 0, 2, 4][smoothLevel] ?? 2;
+  const taubinIters = isBoxyVolume ? 0 : rawTaubin;
+  const creaseCos = [0.96, 0.88, 0.74, 0.54][smoothLevel] ?? 0.74;
   const panelNorm = Math.max(0, Math.min(1, (bp.panelDetail ?? 5) / 7));
   const tileMeters = 5.0 - panelNorm * 2.85; // 5.0m (clean) .. 2.15m (ultra dense panels)
 
@@ -430,10 +437,10 @@ function buildSculptedAerospaceHull(
         const wz = (cz - halfSpan) * DZ;
 
         const zNorm = 1 - (cz - 1) / SHIP_GRID;
-        if (zNorm > 0.74 && smoothLevel >= 1) {
+        if (zNorm > 0.74 && smoothLevel >= 2 && !isBoxyVolume) {
           const taper = (zNorm - 0.74) / 0.26;
-          wy *= 1 - taper * 0.14;
-          wx *= 1 - taper * 0.06;
+          wy *= 1 - taper * 0.12;
+          wx *= 1 - taper * 0.05;
         }
 
         cellVert[cIdx(x, y, z)] = vx.length;
@@ -1906,6 +1913,154 @@ export function buildCustomSpacecraft(
   }
 
   // =========================================================================
+  // 11B. STRUCTURAL ARMOR RIBS & SCALED PHYSICAL BLASTER CANNON PODS (2..8)
+  // =========================================================================
+  const metrics = computeShipMetrics(bp);
+  const blasterPairs = Math.max(1, Math.min(4, Math.floor(metrics.blasterCount / 2)));
+  const weaponHardpoints: THREE.Vector3[] = [];
+
+  // Compute occupied voxel bounds in unscaled bodyRoot meters so blasters & ribs seat flush
+  let minOccIx = SHIP_GRID, maxOccIx = -1;
+  let minOccIy = SHIP_GRID, maxOccIy = -1;
+  let minOccIz = SHIP_GRID, maxOccIz = -1;
+  for (let iy = 0; iy < SHIP_GRID; iy++) {
+    for (let iz = 0; iz < SHIP_GRID; iz++) {
+      for (let ix = 0; ix < SHIP_GRID; ix++) {
+        if (!occ[vIndex(ix, iy, iz)]) continue;
+        if (ix < minOccIx) minOccIx = ix;
+        if (ix > maxOccIx) maxOccIx = ix;
+        if (iy < minOccIy) minOccIy = iy;
+        if (iy > maxOccIy) maxOccIy = iy;
+        if (iz < minOccIz) minOccIz = iz;
+        if (iz > maxOccIz) maxOccIz = iz;
+      }
+    }
+  }
+  const halfSpanX = maxOccIx >= minOccIx ? Math.max(0.9, (maxOccIx - minOccIx + 1) * DX * 0.5) : 2.2;
+  const minHullY = maxOccIy >= minOccIy ? cellCenterY(maxOccIy) - DY * 0.5 : -1.2;
+  const maxHullY = maxOccIy >= minOccIy ? cellCenterY(minOccIy) + DY * 0.5 : 1.2;
+  const midHullY = (minHullY + maxHullY) * 0.5;
+  const halfSpanY = Math.max(0.6, (maxHullY - minHullY) * 0.5);
+  const frontHullZ = maxOccIz >= minOccIz ? cellCenterZ(minOccIz) - DZ * 0.5 : -4.2;
+  const rearHullZ = maxOccIz >= minOccIz ? cellCenterZ(maxOccIz) + DZ * 0.5 : 4.2;
+  const hullLenZ = Math.max(2.0, rearHullZ - frontHullZ);
+
+  const gridHalf = SHIP_GRID >> 1;
+
+  // Subtle armored corner/flank framing ribs for stronger silhouette read on blocky & sleek ships alike
+  if (bp.armorGreebles >= 4) {
+    const ribCount = metrics.fillRatio > 0.5 ? 3 : 2;
+    for (let r = 0; r < ribCount; r++) {
+      const zFrac = 0.24 + (r / Math.max(1, ribCount - 1)) * 0.52;
+      const iz = Math.max(minOccIz, Math.min(maxOccIz, Math.round(minOccIz + zFrac * Math.max(1, maxOccIz - minOccIz))));
+      const rz = cellCenterZ(iz);
+      for (const s of [-1, 1]) {
+        // Find outermost occupied x at mid-height on this slice
+        let edgeIx = -1;
+        for (let ix = s > 0 ? SHIP_GRID - 1 : 0; s > 0 ? ix >= gridHalf : ix < gridHalf; ix -= s) {
+          let hitY = false;
+          for (let iy = 0; iy < SHIP_GRID; iy++) {
+            if (occ[vIndex(ix, iy, iz)]) {
+              hitY = true;
+              break;
+            }
+          }
+          if (hitY) {
+            edgeIx = ix;
+            break;
+          }
+        }
+        if (edgeIx >= 0) {
+          const rx = cellCenterX(edgeIx) + s * DX * 0.44;
+          stamp(
+            buckets.midArmor,
+            bevelPlateGeo,
+            rx,
+            midHullY,
+            rz,
+            0,
+            0,
+            0,
+            0.22,
+            Math.max(0.55, halfSpanY * 1.12),
+            0.34,
+          );
+          if (bp.armorGreebles >= 9) {
+            stamp(
+              buckets.accent,
+              bevelPlateGeo,
+              rx + s * 0.09,
+              midHullY + halfSpanY * 0.28,
+              rz,
+              0,
+              0,
+              0,
+              0.08,
+              Math.max(0.24, halfSpanY * 0.36),
+              0.16,
+            );
+          }
+        }
+      }
+    }
+  }
+
+  // Sculpted plasma blaster cannon pod geometry & mounting helper
+  const blasterBarrelGeo = trackProto(new THREE.CylinderGeometry(0.11, 0.145, 1.85, 8));
+  blasterBarrelGeo.rotateX(Math.PI / 2);
+  const blasterShroudGeo = trackProto(createBeveledBox(0.46, 0.38, 1.35, 0.05, 1.4, 1));
+  const blasterMuzzleRingGeo = trackProto(new THREE.TorusGeometry(0.13, 0.032, 6, 12));
+
+  const mountBlasterPod = (x: number, y: number, z: number, caliber: number) => {
+    const c = Math.max(0.85, Math.min(1.55, caliber));
+    // Armored breech housing + heat-shield collar
+    stamp(buckets.ceramic, blasterShroudGeo, x, y, z + 0.35 * c, 0, 0, 0, c, c, c);
+    stamp(buckets.midArmor, bevelPlateGeo, x, y + 0.16 * c, z + 0.38 * c, 0, 0, 0, 0.32 * c, 0.12 * c, 1.05 * c);
+    // Heavy plasma rail barrel + muzzle accelerator ring + glowing plasma core
+    stamp(buckets.engineMetal, blasterBarrelGeo, x, y, z - 0.58 * c, 0, 0, 0, c, c, c);
+    stamp(buckets.accent, blasterMuzzleRingGeo, x, y, z - 1.12 * c, 0, 0, 0, c, c, c);
+    stamp(buckets.auxGlow, blasterMuzzleRingGeo, x, y, z - 1.42 * c, 0, 0, 0, c * 0.86, c * 0.86, c * 0.86);
+    // Export world-scaled local muzzle tip for CombatWorld
+    weaponHardpoints.push(new THREE.Vector3(x * bp.scale, y * bp.scale, (z - 1.56 * c) * bp.scale));
+  };
+
+  // Place 1..4 symmetric pairs (2, 4, 6, 8 cannons) cleanly anchored to the sculpted hull silhouette
+  const cal = Math.min(1.45, 0.92 + (metrics.blasterCaliber - 0.85) * 0.42);
+  const pairSpecs: Array<{ xFrac: number; yFrac: number; zFrac: number }> = [
+    // Pair 1: Primary outboard flank/wing mounts
+    { xFrac: 0.98, yFrac: -0.08, zFrac: 0.22 },
+    // Pair 2: Upper-prow heavy dorsal batteries
+    { xFrac: 0.62, yFrac: 0.72, zFrac: 0.16 },
+    // Pair 3: Lower-flank ventral batteries
+    { xFrac: 0.86, yFrac: -0.68, zFrac: 0.28 },
+    // Pair 4: Wide aft-shoulder broadside cannons
+    { xFrac: 1.02, yFrac: 0.36, zFrac: 0.42 },
+  ];
+
+  for (let p = 0; p < blasterPairs; p++) {
+    const spec = pairSpecs[p];
+    const targetZ = frontHullZ + hullLenZ * spec.zFrac;
+    const targetY = midHullY + halfSpanY * spec.yFrac;
+    const iz = Math.max(minOccIz, Math.min(maxOccIz, Math.round(targetZ / DZ + (SHIP_GRID - 1) * 0.5)));
+    const iy = Math.max(minOccIy, Math.min(maxOccIy, Math.round((SHIP_GRID - 1) * 0.5 - targetY / DY)));
+
+    // Scan outward on +X at (iy, iz) so the pod seats cleanly against the actual hull surface
+    let mountX = halfSpanX * spec.xFrac;
+    for (let ix = SHIP_GRID - 1; ix >= gridHalf; ix--) {
+      if (occ[vIndex(ix, iy, iz)]) {
+        mountX = cellCenterX(ix) + DX * 0.52;
+        break;
+      }
+    }
+    const clampedX = Math.max(0.85, Math.min(halfSpanX + 0.55, mountX));
+    const mountY = Math.max(minHullY - 0.18, Math.min(maxHullY + 0.22, targetY));
+    const mountZ = Math.max(frontHullZ + 0.35, targetZ);
+
+    mountBlasterPod(-clampedX, mountY, mountZ, cal);
+    mountBlasterPod(clampedX, mountY, mountZ, cal);
+  }
+
+  // =========================================================================
   // 12. MERGE STATIC MICRO-DETAIL BUCKETS INTO SINGLE BATCHED DRAW CALLS
   // =========================================================================
   const mergedGeos: THREE.BufferGeometry[] = [];
@@ -1940,6 +2095,7 @@ export function buildCustomSpacecraft(
 
   return {
     group: root,
+    weaponHardpoints,
     updateThrusters(
       throttle: number,
       cruiseFactor: number,

@@ -26,6 +26,10 @@ export default defineConfig(() => {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
           }
           if (fs.existsSync(distDir)) {
+            const leakedScreenshots = path.join(distDir, 'assets', 'aistudio');
+            if (fs.existsSync(leakedScreenshots)) {
+              fs.rmSync(leakedScreenshots, {recursive: true, force: true});
+            }
             const indexHtml = path.join(distDir, 'index.html');
             const notFoundHtml = path.join(distDir, '404.html');
             if (fs.existsSync(indexHtml)) {

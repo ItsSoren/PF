@@ -195,22 +195,23 @@ void main() {
     shatterMask = uBreakFlash * (hexLine * 1.65 + (1.0 - shards) * 0.65 + tightRim * 1.35);
   }
 
-  // Compose final energy skin: unmistakable conformal silhouette rim + fine hex coat + bright hit ripple
+  // Compose final energy skin: clean zero-glow hull outside combat; crisp conformal hex flash on impact/break
   float idleVis =
     alive *
     uBaseOpacity *
     lowFlicker *
     (fresnel * 0.82 + tightRim * 0.68 + idleHex * (0.34 + fresnel * 0.88));
-  float hitVis = imp * (0.42 + hexLine * 1.45 + hexCell * 0.25);
-  float alpha = clamp(idleVis + hitVis * 0.88 + regenBand * 0.48 + shatterMask * 0.92, 0.0, 0.94);
+  float hitVis = imp * (0.48 + hexLine * 1.65 + fresnel * 0.65 + hexCell * 0.22);
+  float regenVis = uBaseOpacity > 0.001 ? regenBand * 0.48 : 0.0;
+  float alpha = clamp(idleVis + hitVis * 0.92 + regenVis + shatterMask * 0.94, 0.0, 0.95);
 
   if (alpha <= 0.004) discard;
 
   vec3 hitTint = mix(baseColor, vec3(0.96, 0.99, 1.0), 0.58);
   vec3 breakTint = mix(uColorLow, vec3(1.0, 0.82, 0.55), 0.45);
   vec3 col = baseColor * (0.88 + fresnel * 1.05 + hexLine * 0.62);
-  col += hitTint * hitVis * 1.2;
-  col += uColorFull * regenBand * 0.95;
+  col += hitTint * hitVis * 1.25;
+  col += uColorFull * regenVis * 1.6;
   col = mix(col, breakTint * 1.7, clamp(uBreakFlash * 0.85, 0.0, 1.0));
 
   gl_FragColor = vec4(col, alpha);
@@ -428,6 +429,7 @@ export class HexShieldRig {
   private readonly material: THREE.ShaderMaterial;
   private readonly fallbackRadii: [number, number, number];
   private readonly offsetFactor: number;
+  private readonly baseOpacity: number;
   private ownedGeometry: THREE.BufferGeometry | null = null;
 
   private hitSlot = 0;
@@ -439,6 +441,7 @@ export class HexShieldRig {
   constructor(opts: HexShieldOptions) {
     this.fallbackRadii = opts.radii ? [...opts.radii] : [5.2, 2.6, 7.2];
     this.offsetFactor = opts.offsetFactor ?? 0.026;
+    this.baseOpacity = opts.baseOpacity ?? 0;
 
     const hull = buildConformalHullData(opts.sourceGroup, this.fallbackRadii);
     this.ownedGeometry = hull.isOwned ? hull.geometry : null;
@@ -460,7 +463,7 @@ export class HexShieldRig {
       uniforms: {
         uTime: { value: 0 },
         uShieldRatio: { value: 1 },
-        uBaseOpacity: { value: opts.baseOpacity ?? 0.36 },
+        uBaseOpacity: { value: this.baseOpacity },
         uBreakFlash: { value: 0 },
         uRegenPulse: { value: 0 },
         uHexScale: { value: opts.hexScale ?? 8.2 },
@@ -483,6 +486,7 @@ export class HexShieldRig {
     this.mesh = new THREE.Mesh(hull.geometry, this.material);
     this.mesh.renderOrder = 6;
     this.mesh.frustumCulled = false;
+    this.mesh.visible = this.baseOpacity > 0.001;
   }
 
   /**
@@ -559,7 +563,11 @@ export class HexShieldRig {
     u.uHitAge1.value = this.hitAges[1];
     u.uHitAge2.value = this.hitAges[2];
 
-    this.mesh.visible = clamped > 0.005 || this.breakFlash > 0.01;
+    const hasActiveImpact =
+      this.hitAges[0] < 1.15 || this.hitAges[1] < 1.15 || this.hitAges[2] < 1.15;
+    this.mesh.visible =
+      (clamped > 0.005 && (hasActiveImpact || this.baseOpacity > 0.001)) ||
+      this.breakFlash > 0.008;
   }
 
   public dispose(): void {

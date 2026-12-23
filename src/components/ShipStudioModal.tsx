@@ -1,5 +1,6 @@
 import {
   Check,
+  Crosshair,
   Dices,
   Eraser,
   Layers,
@@ -7,6 +8,7 @@ import {
   RotateCcw,
   Sliders,
   Sparkles,
+  Square,
   Trash2,
   X,
   ZoomIn,
@@ -19,7 +21,7 @@ import { buildCustomSpacecraft } from '../engine/customShipBuilder';
 import {
   cloneBlueprint,
   COCKPIT_LABELS,
-  countCarvedVoxels,
+  computeShipMetrics,
   type CustomShipBlueprint,
   DETAIL_MAX,
   detailToPercent,
@@ -42,6 +44,7 @@ import {
 import { buildSpacecraft, type SpacecraftAssembly } from '../engine/shipBuilder';
 import { createSpaceTextures } from '../engine/textures';
 import { DEFAULT_SHIP_CONFIG } from '../engine/types';
+import { useViewportMode } from '../hooks/useViewportMode';
 
 interface ShipStudioModalProps {
   open: boolean;
@@ -95,7 +98,7 @@ const QUICK_COLORS = [
   '#FDE047',
 ];
 
-const PRESET_ORDER: ShipPresetKey[] = ['eolex', 'catamaran', 'arrow', 'delta', 'corvette'];
+const PRESET_ORDER: ShipPresetKey[] = ['eolex', 'monolith', 'catamaran', 'arrow', 'delta', 'corvette'];
 
 interface SilhouetteCanvasProps {
   axis: ShipViewAxis;
@@ -106,6 +109,8 @@ interface SilhouetteCanvasProps {
   brushSize: 1 | 2 | 3;
   mirrorX: boolean;
   fillColor: string;
+  compact?: boolean;
+  landscapeFit?: boolean;
   onStrokeStart: () => void;
   onPaintLine: (axis: ShipViewAxis, r0: number, c0: number, r1: number, c1: number, value: boolean) => void;
 }
@@ -120,11 +125,14 @@ function SilhouetteCanvas({
   brushSize,
   mirrorX,
   fillColor,
+  compact = false,
+  landscapeFit = false,
   onStrokeStart,
   onPaintLine,
 }: SilhouetteCanvasProps) {
   const meta = AXIS_META[axis];
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [resizeTick, setResizeTick] = useState(0);
   const paintRef = useRef<{ active: boolean; val: boolean; lastR: number; lastC: number }>({
     active: false,
     val: true,
@@ -132,11 +140,33 @@ function SilhouetteCanvas({
     lastC: -1,
   });
 
+  // Redraw immediately whenever layout or rotation resizes the canvas element
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const onTouchPrevent = (e: TouchEvent) => {
+      e.preventDefault();
+    };
+    canvas.addEventListener('touchstart', onTouchPrevent, { passive: false });
+    canvas.addEventListener('touchmove', onTouchPrevent, { passive: false });
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => setResizeTick((t) => t + 1));
+      ro.observe(canvas);
+    }
+    return () => {
+      canvas.removeEventListener('touchstart', onTouchPrevent);
+      canvas.removeEventListener('touchmove', onTouchPrevent);
+      ro?.disconnect();
+    };
+  }, []);
+
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const cssSize = Math.max(160, canvas.clientWidth || 240);
+    const rect = canvas.getBoundingClientRect();
+    const cssSize = Math.max(120, Math.round(Math.min(rect.width || canvas.clientWidth || 240, rect.height || canvas.clientHeight || 240)));
     const pxSize = Math.round(cssSize * dpr);
     if (canvas.width !== pxSize || canvas.height !== pxSize) {
       canvas.width = pxSize;
@@ -198,7 +228,7 @@ function SilhouetteCanvas({
     }
 
     ctx.restore();
-  }, [grid, rowGuide, colGuide, fillColor, mirrorX, meta.symmetric]);
+  }, [grid, rowGuide, colGuide, fillColor, mirrorX, meta.symmetric, resizeTick]);
 
   const resolveCell = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -208,7 +238,13 @@ function SilhouetteCanvas({
   };
 
   const handleDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    e.currentTarget.setPointerCapture(e.pointerId);
+    e.preventDefault();
+    e.stopPropagation();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore if pointer capture is unavailable
+    }
     const { row, col } = resolveCell(e);
     onStrokeStart();
     const val = brushMode === 'draw';
@@ -218,6 +254,8 @@ function SilhouetteCanvas({
 
   const handleMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!paintRef.current.active) return;
+    e.preventDefault();
+    e.stopPropagation();
     const { row, col } = resolveCell(e);
     if (row === paintRef.current.lastR && col === paintRef.current.lastC) return;
     onPaintLine(axis, paintRef.current.lastR, paintRef.current.lastC, row, col, paintRef.current.val);
@@ -234,6 +272,30 @@ function SilhouetteCanvas({
     }
   };
 
+  if (landscapeFit) {
+    return (
+      <div className="flex h-full min-h-0 flex-col items-center justify-center">
+        <div className="mb-1 flex w-full shrink-0 items-center justify-between text-[9.5px] tracking-wide text-sky-200/75">
+          <span className="font-medium text-sky-50">{meta.title}</span>
+          <span className="font-telemetry text-[8.5px] text-sky-200/60">
+            {meta.topLabel} · {brushSize}×
+          </span>
+        </div>
+        <div className="relative flex min-h-0 flex-1 w-full items-center justify-center">
+          <canvas
+            ref={canvasRef}
+            onPointerDown={handleDown}
+            onPointerMove={handleMove}
+            onPointerUp={handleUp}
+            onPointerCancel={handleUp}
+            className="h-full max-h-full aspect-square w-auto max-w-full cursor-crosshair select-none touch-none rounded-[3px] border border-sky-300/30 bg-[#030710]"
+            aria-label={`Grille 24×24 ${meta.title}`}
+          />
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="flex flex-col">
       <div className="mb-1 flex items-center justify-between text-[10px] tracking-wide text-sky-200/75">
@@ -248,7 +310,7 @@ function SilhouetteCanvas({
         onPointerMove={handleMove}
         onPointerUp={handleUp}
         onPointerCancel={handleUp}
-        className="aspect-square w-full max-w-[270px] cursor-crosshair self-center select-none touch-none rounded-[3px] border border-sky-300/25 bg-[#030710]"
+        className={`aspect-square w-full ${compact ? 'max-w-[200px]' : 'max-w-[264px]'} cursor-crosshair self-center select-none touch-none rounded-[3px] border border-sky-300/25 bg-[#030710]`}
         aria-label={`Grille 24×24 ${meta.title}`}
       />
     </div>
@@ -405,6 +467,10 @@ export function ShipStudioModal({
     ly: 0,
   });
 
+  const viewport = useViewportMode();
+  const isMobileLandscape = viewport.mode === 'mobile-landscape';
+  const isMobilePortrait = viewport.mode === 'mobile-portrait';
+
   useEffect(() => {
     if (open) {
       setDraft(cloneBlueprint(initialBlueprint));
@@ -412,7 +478,7 @@ export function ShipStudioModal({
     }
   }, [open, initialBlueprint]);
 
-  const voxelCount = useMemo(() => countCarvedVoxels(draft), [draft]);
+  const metrics = useMemo(() => computeShipMetrics(draft), [draft]);
   const shipCode = useMemo(() => encodeShipCode(draft), [draft]);
 
   // Precompute active row/col projections for ghost cross-axis guides
@@ -474,6 +540,16 @@ export function ShipStudioModal({
       const next = cloneBlueprint(prev);
       next.mode = 'custom';
       next[activeAxis] = new Array<boolean>(SHIP_GRID * SHIP_GRID).fill(false);
+      return next;
+    });
+  }, [activeAxis, pushHistory]);
+
+  const handleFillAxis = useCallback(() => {
+    pushHistory();
+    setDraft((prev) => {
+      const next = cloneBlueprint(prev);
+      next.mode = 'custom';
+      next[activeAxis] = new Array<boolean>(SHIP_GRID * SHIP_GRID).fill(true);
       return next;
     });
   }, [activeAxis, pushHistory]);
@@ -651,7 +727,9 @@ export function ShipStudioModal({
               );
         holder.add(asm.group);
         activeAssemblyRef.current = asm;
-        orbitRef.current.dist = Math.max(10, Math.min(44, 15.5 * Math.pow(draft.scale, 0.78)));
+        const m = computeShipMetrics(draft);
+        const diag = Math.hypot(m.widthMeters, m.heightMeters, m.lengthMeters);
+        orbitRef.current.dist = Math.max(10, Math.min(58, Math.max(15.5, diag * 1.15)));
       } catch {
         // ignore transient preview build error
       }
@@ -722,13 +800,44 @@ export function ShipStudioModal({
   if (!open) return null;
 
   const drawPanel = (
-    <div className="space-y-3">
-      {/* Tool strip: Draw / Erase / Brush 1-2-3 / Mirror / Undo / Clear */}
+    <div className={isMobileLandscape ? 'space-y-2' : 'space-y-3'}>
+      {/* Prominent Global Scale & Dynamic Blaster Count Bar */}
+      <div className="holo-card rounded-[3px] px-3 py-2">
+        <div className="mb-1 flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+          <span className="font-medium text-sky-50">
+            Échelle 1:1:1 ·{' '}
+            <span className="font-telemetry text-sky-300">
+              {metrics.widthMeters.toFixed(1)}×{metrics.heightMeters.toFixed(1)}×{metrics.lengthMeters.toFixed(1)} m
+            </span>
+          </span>
+          <span className="inline-flex items-center gap-1 font-telemetry text-[11px] font-semibold text-amber-300">
+            <Crosshair className="h-3 w-3" aria-hidden="true" />
+            {metrics.blasterCount} blasters · {draft.scale.toFixed(2)}×
+          </span>
+        </div>
+        <input
+          type="range"
+          min={SHIP_SCALE_MIN}
+          max={SHIP_SCALE_MAX}
+          step={SHIP_SCALE_STEP}
+          value={draft.scale}
+          onChange={(e) => updateField('scale', Number(e.target.value))}
+          className="astraea-slider w-full"
+          aria-label="Échelle globale du vaisseau"
+        />
+        <div className="mt-1 flex justify-between text-[9.5px] text-sky-200/55">
+          <span>0,5× (2 canons)</span>
+          <span>Volume {Math.round(metrics.fillRatio * 100)}%</span>
+          <span>2,5× (jusqu’à 8 canons)</span>
+        </div>
+      </div>
+
+      {/* Tool strip: Draw / Erase / Brush 1-2-3 / Mirror / Fill 100% / Undo / Clear */}
       <div className="flex flex-wrap items-center gap-1.5">
         <button
           type="button"
           onClick={() => setBrushMode('draw')}
-          className={`flex min-h-[38px] items-center gap-1.5 rounded-[2px] border px-2.5 text-xs font-medium transition-colors ${
+          className={`flex min-h-[34px] items-center gap-1.5 rounded-[2px] border px-2.5 text-xs font-medium transition-colors ${
             brushMode === 'draw'
               ? 'border-sky-300/65 bg-sky-400/16 text-sky-50'
               : 'holo-card text-sky-200/75 hover:text-white'
@@ -740,7 +849,7 @@ export function ShipStudioModal({
         <button
           type="button"
           onClick={() => setBrushMode('erase')}
-          className={`flex min-h-[38px] items-center gap-1.5 rounded-[2px] border px-2.5 text-xs font-medium transition-colors ${
+          className={`flex min-h-[34px] items-center gap-1.5 rounded-[2px] border px-2.5 text-xs font-medium transition-colors ${
             brushMode === 'erase'
               ? 'border-rose-400/65 bg-rose-500/18 text-rose-100'
               : 'holo-card text-sky-200/75 hover:text-white'
@@ -757,7 +866,7 @@ export function ShipStudioModal({
               key={sz}
               type="button"
               onClick={() => setBrushSize(sz)}
-              className={`min-h-[32px] rounded-[1px] px-2 text-[11px] font-medium transition-colors ${
+              className={`min-h-[28px] rounded-[1px] px-2 text-[11px] font-medium transition-colors ${
                 brushSize === sz
                   ? 'bg-sky-400/20 text-sky-50'
                   : 'text-sky-200/55 hover:text-sky-100'
@@ -772,7 +881,7 @@ export function ShipStudioModal({
         <button
           type="button"
           onClick={() => setMirrorX((v) => !v)}
-          className={`min-h-[38px] rounded-[2px] border px-2.5 text-[11px] font-medium transition-colors ${
+          className={`min-h-[34px] rounded-[2px] border px-2 text-[11px] font-medium transition-colors ${
             mirrorX
               ? 'border-sky-300/55 bg-sky-400/14 text-sky-100'
               : 'holo-card text-sky-200/55 hover:text-sky-100'
@@ -782,9 +891,18 @@ export function ShipStudioModal({
         </button>
         <button
           type="button"
+          onClick={handleFillAxis}
+          className="holo-card flex min-h-[34px] items-center gap-1 rounded-[2px] px-2 text-[11px] font-medium text-sky-200/80 hover:border-sky-300/50 hover:text-white"
+          title="Remplir cette vue à 100 % (cube)"
+        >
+          <Square className="h-3 w-3" />
+          100%
+        </button>
+        <button
+          type="button"
           onClick={handleUndo}
           disabled={history.length === 0}
-          className="holo-card flex min-h-[38px] min-w-[38px] items-center justify-center rounded-[2px] text-sky-200/80 hover:text-white disabled:opacity-35"
+          className="holo-card flex min-h-[34px] min-w-[34px] items-center justify-center rounded-[2px] text-sky-200/80 hover:text-white disabled:opacity-35"
           aria-label="Annuler"
           title="Annuler"
         >
@@ -793,7 +911,7 @@ export function ShipStudioModal({
         <button
           type="button"
           onClick={handleClearAxis}
-          className="holo-card flex min-h-[38px] min-w-[38px] items-center justify-center rounded-[2px] text-sky-200/80 hover:border-rose-400/45 hover:text-rose-300"
+          className="holo-card flex min-h-[34px] min-w-[34px] items-center justify-center rounded-[2px] text-sky-200/80 hover:border-rose-400/45 hover:text-rose-300"
           aria-label="Effacer cette vue"
           title="Effacer la vue active"
         >
@@ -801,14 +919,14 @@ export function ShipStudioModal({
         </button>
       </div>
 
-      {/* Axis selector (focused single large 24×24 canvas on mobile; all 3 crisp canvases on xl desktop) */}
+      {/* Axis selector (focused single large 24×24 canvas on mobile/tablet; all 3 crisp canvases on xl desktop) */}
       <div className="grid grid-cols-3 border-b border-sky-300/14 xl:hidden">
         {(['top', 'side', 'front'] as ShipViewAxis[]).map((ax) => (
           <button
             key={ax}
             type="button"
             onClick={() => setActiveAxis(ax)}
-            className={`min-h-[36px] text-xs font-medium transition-colors ${
+            className={`min-h-[32px] text-xs font-medium transition-colors ${
               activeAxis === ax
                 ? 'bg-sky-400/10 text-sky-100 shadow-[inset_0_-2px_0_rgba(125,211,252,0.9)]'
                 : 'text-sky-200/55 hover:text-sky-100'
@@ -829,6 +947,7 @@ export function ShipStudioModal({
           brushSize={brushSize}
           mirrorX={mirrorX}
           fillColor={draft.primaryColor}
+          compact={isMobileLandscape}
           onStrokeStart={pushHistory}
           onPaintLine={handlePaintLine}
         />
@@ -1072,42 +1191,285 @@ export function ShipStudioModal({
     </div>
   );
 
+  // Dedicated 2-column landscape drawing bench: 24x24 grid fills 100% of vertical height on left,
+  // compact tools & scale slider sit side-by-side on right so NOTHING is hidden below the fold!
+  const landscapeDrawBench = (
+    <div className="flex h-full min-h-0 flex-row gap-2.5 p-2">
+      {/* Left sub-column: Axis tabs + Full-height 24x24 Drawing Grid (always 100% visible!) */}
+      <div className="flex h-full min-h-0 w-[54%] max-w-[290px] shrink-0 flex-col">
+        <div className="mb-1 grid shrink-0 grid-cols-3 rounded-[2px] border border-sky-300/18 bg-sky-950/40 p-0.5">
+          {(['top', 'side', 'front'] as ShipViewAxis[]).map((ax) => (
+            <button
+              key={ax}
+              type="button"
+              onClick={() => setActiveAxis(ax)}
+              className={`min-h-[26px] rounded-[1px] text-[10.5px] font-medium transition-colors ${
+                activeAxis === ax
+                  ? 'bg-sky-400/22 text-sky-50'
+                  : 'text-sky-200/60 hover:text-sky-100'
+              }`}
+            >
+              {ax === 'top' ? 'Dessus' : ax === 'side' ? 'Côté' : 'Face'}
+            </button>
+          ))}
+        </div>
+        <div className="min-h-0 flex-1">
+          <SilhouetteCanvas
+            axis={activeAxis}
+            grid={draft[activeAxis]}
+            rowGuide={guides[activeAxis].row}
+            colGuide={guides[activeAxis].col}
+            brushMode={brushMode}
+            brushSize={brushSize}
+            mirrorX={mirrorX}
+            fillColor={draft.primaryColor}
+            landscapeFit
+            onStrokeStart={pushHistory}
+            onPaintLine={handlePaintLine}
+          />
+        </div>
+      </div>
+
+      {/* Right sub-column: Compact drawing tools + Scale & Blaster count */}
+      <div className="astraea-scroll flex h-full min-h-0 flex-1 flex-col gap-2 overflow-y-auto pr-0.5">
+        {/* Draw / Erase */}
+        <div className="grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            onClick={() => setBrushMode('draw')}
+            className={`flex min-h-[32px] items-center justify-center gap-1 rounded-[2px] border px-2 text-[11px] font-medium transition-colors ${
+              brushMode === 'draw'
+                ? 'border-sky-300/70 bg-sky-400/18 text-sky-50'
+                : 'holo-card text-sky-200/75 hover:text-white'
+            }`}
+          >
+            <Paintbrush className="h-3.5 w-3.5 shrink-0" />
+            Dessin
+          </button>
+          <button
+            type="button"
+            onClick={() => setBrushMode('erase')}
+            className={`flex min-h-[32px] items-center justify-center gap-1 rounded-[2px] border px-2 text-[11px] font-medium transition-colors ${
+              brushMode === 'erase'
+                ? 'border-rose-400/70 bg-rose-500/20 text-rose-100'
+                : 'holo-card text-sky-200/75 hover:text-white'
+            }`}
+          >
+            <Eraser className="h-3.5 w-3.5 shrink-0" />
+            Gomme
+          </button>
+        </div>
+
+        {/* Brush size 1 / 2 / 3 px */}
+        <div className="grid grid-cols-3 gap-1 rounded-[2px] border border-sky-300/18 bg-sky-950/35 p-0.5">
+          {([1, 2, 3] as const).map((sz) => (
+            <button
+              key={sz}
+              type="button"
+              onClick={() => setBrushSize(sz)}
+              className={`min-h-[26px] rounded-[1px] text-[10.5px] font-medium transition-colors ${
+                brushSize === sz
+                  ? 'bg-sky-400/22 text-sky-50'
+                  : 'text-sky-200/60 hover:text-sky-100'
+              }`}
+            >
+              {sz}px
+            </button>
+          ))}
+        </div>
+
+        {/* Mirror / Fill 100% / Undo / Clear */}
+        <div className="grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            onClick={() => setMirrorX((v) => !v)}
+            className={`min-h-[30px] rounded-[2px] border px-2 text-[10.5px] font-medium transition-colors ${
+              mirrorX
+                ? 'border-sky-300/60 bg-sky-400/15 text-sky-100'
+                : 'holo-card text-sky-200/60 hover:text-sky-100'
+            }`}
+          >
+            Sym. {mirrorX ? 'ON' : 'OFF'}
+          </button>
+          <button
+            type="button"
+            onClick={handleFillAxis}
+            className="holo-card flex min-h-[30px] items-center justify-center gap-1 rounded-[2px] px-2 text-[10.5px] font-medium text-sky-200/85 hover:border-sky-300/50 hover:text-white"
+            title="Remplir cette vue à 100 % (cube)"
+          >
+            <Square className="h-3 w-3 shrink-0" />
+            100%
+          </button>
+          <button
+            type="button"
+            onClick={handleUndo}
+            disabled={history.length === 0}
+            className="holo-card flex min-h-[30px] items-center justify-center gap-1 rounded-[2px] px-2 text-[10.5px] text-sky-200/85 hover:text-white disabled:opacity-35"
+          >
+            <RotateCcw className="h-3 w-3 shrink-0" />
+            Annuler
+          </button>
+          <button
+            type="button"
+            onClick={handleClearAxis}
+            className="holo-card flex min-h-[30px] items-center justify-center gap-1 rounded-[2px] px-2 text-[10.5px] text-sky-200/85 hover:border-rose-400/50 hover:text-rose-300"
+          >
+            <Trash2 className="h-3 w-3 shrink-0" />
+            Vider
+          </button>
+        </div>
+
+        {/* Scale 1:1:1 & Dynamic Blaster Count */}
+        <div className="holo-card rounded-[3px] px-2.5 py-2">
+          <div className="mb-1 flex items-center justify-between text-[10px]">
+            <span className="font-medium text-sky-100">Échelle {draft.scale.toFixed(2)}×</span>
+            <span className="inline-flex items-center gap-1 font-telemetry font-semibold text-amber-300">
+              <Crosshair className="h-3 w-3" aria-hidden="true" />
+              {metrics.blasterCount} blasters
+            </span>
+          </div>
+          <input
+            type="range"
+            min={SHIP_SCALE_MIN}
+            max={SHIP_SCALE_MAX}
+            step={SHIP_SCALE_STEP}
+            value={draft.scale}
+            onChange={(e) => updateField('scale', Number(e.target.value))}
+            className="astraea-slider w-full"
+            aria-label="Échelle globale du vaisseau"
+          />
+          <div className="mt-1 flex justify-between font-telemetry text-[9px] text-sky-200/60">
+            <span>{metrics.widthMeters.toFixed(0)}×{metrics.heightMeters.toFixed(0)}×{metrics.lengthMeters.toFixed(0)}m</span>
+            <span>Vol. {Math.round(metrics.fillRatio * 100)}%</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+
   return (
     <div
-      className="fixed inset-0 z-50 flex flex-col bg-[#030710] text-sky-50"
+      className="pointer-events-auto absolute inset-0 z-50 flex flex-col bg-[#030710] text-sky-50 overflow-hidden"
       role="dialog"
       aria-modal="true"
       aria-label="Hangar de personnalisation 3D"
+      style={{
+        paddingLeft: 'var(--safe-left)',
+        paddingRight: 'var(--safe-right)',
+        paddingTop: isMobileLandscape ? 'var(--safe-top)' : undefined,
+      }}
     >
-      {/* Top Header */}
-      <div className="flex shrink-0 items-center justify-between bg-[#050C1A] px-3.5 py-2.5 sm:px-5">
-        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
-          <h2 className="font-display text-sm font-semibold tracking-[0.1em] text-sky-50 sm:text-base">
-            Hangar 3D · Sculpture 24×24
-          </h2>
-          <span className="hidden font-telemetry text-[11px] tabular-nums text-sky-300 sm:inline">
-            {draft.mode === 'default'
-              ? 'Modèle Éole-X'
-              : `#${draft.detailSeed} · ${voxelCount} vox · ${draft.scale.toFixed(2)}×`}
-          </span>
-        </div>
+      {/* Top Header (in mobile landscape, integrates Tabs + Apply directly in one slim 38px bar so workspace gets full height!) */}
+      {isMobileLandscape ? (
+        <div className="flex h-10 shrink-0 items-center justify-between gap-2 bg-[#050C1A] px-2.5">
+          <div className="flex min-w-0 items-center gap-2">
+            <h2 className="font-display text-xs font-semibold tracking-[0.1em] text-sky-50 whitespace-nowrap">
+              Hangar 3D
+            </h2>
+            <span className="hidden font-telemetry text-[10px] tabular-nums text-sky-300 sm:inline whitespace-nowrap">
+              {metrics.blasterCount} blasters · {draft.scale.toFixed(2)}×
+            </span>
+          </div>
 
-        <button
-          type="button"
-          onClick={onClose}
-          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[2px] border border-sky-300/20 text-sky-200/80 transition-colors hover:border-sky-300/50 hover:bg-sky-400/12 hover:text-white"
-          aria-label="Fermer le hangar"
+          {/* Inline Tabs right in header */}
+          <div className="flex items-center gap-1 rounded-[2px] border border-sky-300/18 bg-sky-950/40 p-0.5">
+            <button
+              type="button"
+              onClick={() => setStudioTab('draw')}
+              className={`flex h-7 items-center gap-1 rounded-[1px] px-2.5 text-[11px] font-medium transition-colors ${
+                studioTab === 'draw' ? 'bg-sky-400/22 text-sky-50' : 'text-sky-200/65 hover:text-sky-100'
+              }`}
+            >
+              <Layers className="h-3 w-3" />
+              Forme
+            </button>
+            <button
+              type="button"
+              onClick={() => setStudioTab('details')}
+              className={`flex h-7 items-center gap-1 rounded-[1px] px-2.5 text-[11px] font-medium transition-colors ${
+                studioTab === 'details' ? 'bg-sky-400/22 text-sky-50' : 'text-sky-200/65 hover:text-sky-100'
+              }`}
+            >
+              <Sliders className="h-3 w-3" />
+              Détails
+            </button>
+            <button
+              type="button"
+              onClick={() => setStudioTab('textures')}
+              className={`flex h-7 items-center gap-1 rounded-[1px] px-2.5 text-[11px] font-medium transition-colors ${
+                studioTab === 'textures' ? 'bg-sky-400/22 text-sky-50' : 'text-sky-200/65 hover:text-sky-100'
+              }`}
+            >
+              <Sparkles className="h-3 w-3" />
+              Textures
+            </button>
+          </div>
+
+          {/* Inline Apply & Close */}
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => onApply(draft, shipCode)}
+              className="flex h-7 items-center gap-1 rounded-[2px] border border-sky-300/75 bg-sky-400/22 px-2.5 text-[11px] font-semibold text-sky-50 hover:bg-sky-400/32"
+            >
+              <Check className="h-3.5 w-3.5 text-sky-200" />
+              Appliquer
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="flex h-7 w-7 items-center justify-center rounded-[2px] border border-sky-300/25 text-sky-200/85 hover:border-sky-300/55 hover:text-white"
+              aria-label="Fermer le hangar"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div
+          className="flex shrink-0 items-center justify-between bg-[#050C1A] px-3.5 py-2.5 sm:px-5"
+          style={{ paddingTop: 'max(0.625rem, var(--safe-top))' }}
         >
-          <X className="h-4 w-4" />
-        </button>
-      </div>
+          <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+            <h2 className="font-display text-xs font-semibold tracking-[0.1em] text-sky-50 sm:text-base">
+              Hangar 3D · Cube 24×24
+            </h2>
+            <span className="font-telemetry text-[10px] tabular-nums text-sky-300 sm:text-[11px]">
+              {draft.mode === 'default'
+                ? `Éole-X · ${metrics.blasterCount} blasters`
+                : `${metrics.widthMeters.toFixed(1)}×${metrics.heightMeters.toFixed(1)}×${metrics.lengthMeters.toFixed(1)}m · ${metrics.blasterCount} blasters`}
+            </span>
+          </div>
+
+          <button
+            type="button"
+            onClick={onClose}
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[2px] border border-sky-300/20 text-sky-200/80 transition-colors hover:border-sky-300/50 hover:bg-sky-400/12 hover:text-white"
+            aria-label="Fermer le hangar"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
 
       <div className="holo-hairline shrink-0" />
 
-      {/* Main Responsive Split Layout */}
-      <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
+      {/* Main Responsive Split Layout (True 2-col landscape bench / stacked portrait / desktop split) */}
+      <div
+        className={`flex min-h-0 flex-1 ${
+          isMobileLandscape ? 'flex-row' : 'flex-col lg:flex-row'
+        }`}
+      >
         {/* Left/Top: Live 3D Turntable Preview */}
-        <div className="relative h-[35vh] min-h-[200px] w-full shrink-0 border-b border-sky-300/14 bg-[#050912] lg:h-full lg:w-[44%] lg:border-b-0 lg:border-r">
+        <div
+          className={`relative shrink-0 bg-[#050912] ${
+            isMobileLandscape
+              ? 'h-full w-[36%] border-r border-sky-300/16'
+              : isMobilePortrait
+                ? 'h-[28%] min-h-[154px] w-full border-b border-sky-300/14'
+                : 'h-[34%] min-h-[200px] w-full border-b border-sky-300/14 lg:h-full lg:w-[44%] lg:border-b-0 lg:border-r'
+          }`}
+        >
           <div
             ref={previewMountRef}
             onPointerDown={handleOrbitDown}
@@ -1119,12 +1481,12 @@ export function ShipStudioModal({
 
           {previewLost && (
             <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-[#050912]/90 text-xs text-sky-200/75">
-              Aperçu 3D indisponible — l'édition reste active
+              Aperçu 3D indisponible — l&apos;édition reste active
             </div>
           )}
 
-          {/* Top-left preset quick-load bar */}
-          <div className="pointer-events-auto absolute left-3 right-14 top-3 flex flex-wrap gap-1.5">
+          {/* Top-left preset quick-load strip */}
+          <div className="pointer-events-auto absolute left-2 right-11 top-2 flex gap-1 overflow-x-auto no-scrollbar sm:flex-wrap sm:gap-1.5">
             {PRESET_ORDER.map((key) => {
               const active =
                 (key === 'eolex' && draft.mode === 'default') ||
@@ -1134,7 +1496,7 @@ export function ShipStudioModal({
                   key={key}
                   type="button"
                   onClick={() => handleLoadPreset(key)}
-                  className={`rounded-[2px] border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                  className={`shrink-0 whitespace-nowrap rounded-[2px] border px-2 py-1 text-[10px] font-medium transition-colors sm:px-2.5 sm:text-[11px] ${
                     active
                       ? 'border-sky-300/75 bg-sky-400/18 text-sky-50 shadow-[inset_0_0_12px_rgba(56,189,248,0.2)]'
                       : 'hud-holo text-sky-200/80 hover:border-sky-300/50 hover:text-white'
@@ -1147,99 +1509,124 @@ export function ShipStudioModal({
           </div>
 
           {/* Right zoom buttons */}
-          <div className="pointer-events-auto absolute right-3 top-3 flex flex-col gap-1.5">
+          <div className="pointer-events-auto absolute right-2 top-2 flex flex-col gap-1">
             <button
               type="button"
               onClick={() => handleZoom(-2.4)}
-              className="hud-holo flex h-9 w-9 items-center justify-center rounded-[2px] text-sky-100 transition-colors hover:border-sky-300/60 hover:text-sky-200"
+              className="hud-holo flex h-7 w-7 items-center justify-center rounded-[2px] text-sky-100 transition-colors hover:border-sky-300/60 hover:text-sky-200 sm:h-9 sm:w-9"
               aria-label="Zoom avant"
             >
-              <ZoomIn className="h-4 w-4" />
+              <ZoomIn className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
             </button>
             <button
               type="button"
               onClick={() => handleZoom(2.4)}
-              className="hud-holo flex h-9 w-9 items-center justify-center rounded-[2px] text-sky-100 transition-colors hover:border-sky-300/60 hover:text-sky-200"
+              className="hud-holo flex h-7 w-7 items-center justify-center rounded-[2px] text-sky-100 transition-colors hover:border-sky-300/60 hover:text-sky-200 sm:h-9 sm:w-9"
               aria-label="Zoom arrière"
             >
-              <ZoomOut className="h-4 w-4" />
+              <ZoomOut className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
             </button>
           </div>
 
-          <div className="holo-text pointer-events-none absolute bottom-2.5 left-3 font-telemetry text-[10px] text-sky-200/65">
-            Glissez pour tourner · {draft.mode === 'default' ? 'Éole-X' : `Code ${shipCode.length} ch.`}
+          <div className="holo-text pointer-events-none absolute bottom-1.5 left-2 right-2 flex items-center justify-between font-telemetry text-[9px] text-sky-200/75 sm:text-[10px]">
+            <span>
+              {draft.mode === 'default'
+                ? 'Éole-X'
+                : `${metrics.voxels} vox · ${draft.scale.toFixed(2)}×`}
+            </span>
+            <span className="text-amber-300/90">
+              {metrics.blasterCount} blasters
+            </span>
           </div>
         </div>
 
-        {/* Right/Bottom: 3-Tab Holographic Studio Console */}
+        {/* Right/Bottom: Studio Console */}
         <div className="flex min-h-0 flex-1 flex-col bg-[#040A16]">
-          {/* Minimalist Holographic Underline Tabs */}
-          <div className="grid shrink-0 grid-cols-3 border-b border-sky-300/14 px-2 sm:px-4">
-            <button
-              type="button"
-              onClick={() => setStudioTab('draw')}
-              className={`flex min-h-[42px] items-center justify-center gap-1.5 text-xs font-medium transition-colors ${
-                studioTab === 'draw'
-                  ? 'bg-sky-400/10 text-sky-100 shadow-[inset_0_-2px_0_rgba(125,211,252,0.92)]'
-                  : 'text-sky-200/55 hover:text-sky-100'
+          {/* Tabs bar (rendered here only on Portrait & Desktop; Landscape integrates them in the top bar) */}
+          {!isMobileLandscape && (
+            <div className="grid shrink-0 grid-cols-3 border-b border-sky-300/14 px-2 sm:px-4">
+              <button
+                type="button"
+                onClick={() => setStudioTab('draw')}
+                className={`flex min-h-[40px] items-center justify-center gap-1.5 text-[11px] font-medium transition-colors sm:text-xs ${
+                  studioTab === 'draw'
+                    ? 'bg-sky-400/10 text-sky-100 shadow-[inset_0_-2px_0_rgba(125,211,252,0.92)]'
+                    : 'text-sky-200/55 hover:text-sky-100'
+                }`}
+              >
+                <Layers className="h-3.5 w-3.5" />
+                Forme
+              </button>
+              <button
+                type="button"
+                onClick={() => setStudioTab('details')}
+                className={`flex min-h-[40px] items-center justify-center gap-1.5 text-[11px] font-medium transition-colors sm:text-xs ${
+                  studioTab === 'details'
+                    ? 'bg-sky-400/10 text-sky-100 shadow-[inset_0_-2px_0_rgba(125,211,252,0.92)]'
+                    : 'text-sky-200/55 hover:text-sky-100'
+                }`}
+              >
+                <Sliders className="h-3.5 w-3.5" />
+                Détails
+              </button>
+              <button
+                type="button"
+                onClick={() => setStudioTab('textures')}
+                className={`flex min-h-[40px] items-center justify-center gap-1.5 text-[11px] font-medium transition-colors sm:text-xs ${
+                  studioTab === 'textures'
+                    ? 'bg-sky-400/10 text-sky-100 shadow-[inset_0_-2px_0_rgba(125,211,252,0.92)]'
+                    : 'text-sky-200/55 hover:text-sky-100'
+                }`}
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                Textures
+              </button>
+            </div>
+          )}
+
+          {/* Tab Body: dedicated zero-scroll 2-column landscape bench for Forme, scrollable for other tabs */}
+          {isMobileLandscape && studioTab === 'draw' ? (
+            <div className="min-h-0 flex-1 overflow-hidden">
+              {landscapeDrawBench}
+            </div>
+          ) : (
+            <div
+              className={`astraea-scroll min-h-0 flex-1 overflow-y-auto ${
+                isMobileLandscape ? 'px-3 py-2' : 'px-3.5 py-3 sm:px-5'
               }`}
             >
-              <Layers className="h-3.5 w-3.5" />
-              Forme 24×24
-            </button>
-            <button
-              type="button"
-              onClick={() => setStudioTab('details')}
-              className={`flex min-h-[42px] items-center justify-center gap-1.5 text-xs font-medium transition-colors ${
-                studioTab === 'details'
-                  ? 'bg-sky-400/10 text-sky-100 shadow-[inset_0_-2px_0_rgba(125,211,252,0.92)]'
-                  : 'text-sky-200/55 hover:text-sky-100'
-              }`}
-            >
-              <Sliders className="h-3.5 w-3.5" />
-              Détails 3D
-            </button>
-            <button
-              type="button"
-              onClick={() => setStudioTab('textures')}
-              className={`flex min-h-[42px] items-center justify-center gap-1.5 text-xs font-medium transition-colors ${
-                studioTab === 'textures'
-                  ? 'bg-sky-400/10 text-sky-100 shadow-[inset_0_-2px_0_rgba(125,211,252,0.92)]'
-                  : 'text-sky-200/55 hover:text-sky-100'
-              }`}
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-              Textures
-            </button>
-          </div>
+              {studioTab === 'draw' && drawPanel}
+              {studioTab === 'details' && detailsPanel}
+              {studioTab === 'textures' && texturesPanel}
+            </div>
+          )}
 
-          {/* Scrollable tab body */}
-          <div className="astraea-scroll min-h-0 flex-1 overflow-y-auto px-3.5 py-3.5 sm:px-5">
-            {studioTab === 'draw' && drawPanel}
-            {studioTab === 'details' && detailsPanel}
-            {studioTab === 'textures' && texturesPanel}
-          </div>
-
-          <div className="holo-hairline shrink-0" />
-
-          {/* Sticky Thumb-Zone Footer */}
-          <div className="flex shrink-0 items-center justify-between gap-2.5 bg-[#040914] px-3.5 py-3 sm:px-5">
-            <button
-              type="button"
-              onClick={onClose}
-              className="min-h-[42px] rounded-[2px] border border-sky-300/20 bg-sky-400/[0.06] px-4 text-xs font-medium text-sky-100/80 transition-colors hover:border-sky-300/45 hover:text-white"
-            >
-              Annuler
-            </button>
-            <button
-              type="button"
-              onClick={() => onApply(draft, shipCode)}
-              className="flex min-h-[42px] flex-1 items-center justify-center gap-2 rounded-[2px] border border-sky-300/70 bg-sky-400/18 px-5 text-xs font-semibold text-sky-50 shadow-[inset_0_0_18px_rgba(56,189,248,0.2)] transition-colors hover:bg-sky-400/28 sm:flex-none sm:px-6"
-            >
-              <Check className="h-4 w-4 text-sky-300" />
-              Appliquer &amp; Sauvegarder
-            </button>
-          </div>
+          {/* Sticky Thumb-Zone Footer (Portrait & Desktop; Landscape integrates Apply in the slim top bar) */}
+          {!isMobileLandscape && (
+            <>
+              <div className="holo-hairline shrink-0" />
+              <div
+                className="flex shrink-0 items-center justify-between gap-2 bg-[#040914] px-3.5 py-2.5 sm:px-5 sm:py-3"
+                style={{ paddingBottom: 'max(0.625rem, var(--safe-bottom))' }}
+              >
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="min-h-[40px] rounded-[2px] border border-sky-300/20 bg-sky-400/[0.06] px-4 text-xs font-medium text-sky-100/80 transition-colors hover:border-sky-300/45 hover:text-white"
+                >
+                  Annuler
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onApply(draft, shipCode)}
+                  className="flex min-h-[40px] flex-1 items-center justify-center gap-2 rounded-[2px] border border-sky-300/70 bg-sky-400/18 px-5 text-xs font-semibold text-sky-50 shadow-[inset_0_0_18px_rgba(56,189,248,0.2)] transition-colors hover:bg-sky-400/28 sm:flex-none sm:px-6"
+                >
+                  <Check className="h-4 w-4 text-sky-300" />
+                  Appliquer &amp; Sauvegarder
+                </button>
+              </div>
+            </>
+          )}
         </div>
       </div>
     </div>

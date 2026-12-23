@@ -24,10 +24,12 @@ export const MAX_SLOTS = 10;
 const SLOT_STALE_SEC = 180; // wide wall-clock tolerance for drifted phone/PC clocks
 const LOCAL_STALE_MS = 22_000; // expire peers based on local silence duration
 const COORD_BIAS = 5000; // supports [-5000 .. +4999] galaxy/sector/system integer coords in 4 digits each
-const POS_BIAS_KM = 500_000_000; // ±500M km around host star at 1 km resolution
-const SEND_INTERVAL_MS = 240; // ~4.1 Hz when moving
-const HEARTBEAT_MS = 4500; // keeps slot alive while hovering
-const BASE_PROJECT_ID = 935722940000; // numeric ID namespace for ASTRAEA
+const POS_BIAS_KM = 500_000_000; // legacy ±500M km at 1 km resolution
+const POS_BIAS_10M = 50_000_000_000; // v2 ±500M km at 10 m resolution (11 digits per axis)
+const TS_MOD = 1_000_000; // 6-digit circular timestamp (~11.5 days wrap)
+const SEND_INTERVAL_MS = 160; // ~6.25 Hz when moving for fluid wing-to-wing flight
+const HEARTBEAT_MS = 4200; // keeps slot alive while hovering
+const BASE_PROJECT_ID = 935722940000; // numeric ID namespace for PULSAR FRONTIERS
 const TURBOWARP_WSS = 'wss://clouddata.turbowarp.org';
 
 // Compact 2-digit character alphabet (00 = pad, 01..39 = chars)
@@ -133,9 +135,13 @@ function decodeCallsign(digits: string): string {
 }
 
 function encodePacket(p: LocalPilotBroadcast, nowSec: number, sysHash: number): string {
-  const xKm = p.snap.shipLocalFromStar.x / 1000 + POS_BIAS_KM;
-  const yKm = p.snap.shipLocalFromStar.y / 1000 + POS_BIAS_KM;
-  const zKm = p.snap.shipLocalFromStar.z / 1000 + POS_BIAS_KM;
+  // v2 high-precision packet (10 m resolution across ±500M km):
+  // '8'(1) + tsMod(6) + sysHash(8) + xyz10m(33) + fwd(9) + mode(1) + color(1) + callsign(24) + gst(36) = 119
+  // + shipCode(130 for v5, or 1 for '0') + combatSuffix(7) = 256 digits EXACT (TurboWarp max = 256).
+  const tsMod = ((nowSec % TS_MOD) + TS_MOD) % TS_MOD;
+  const x10m = p.snap.shipLocalFromStar.x / 10 + POS_BIAS_10M;
+  const y10m = p.snap.shipLocalFromStar.y / 10 + POS_BIAS_10M;
+  const z10m = p.snap.shipLocalFromStar.z / 10 + POS_BIAS_10M;
   const fx = (p.snap.shipForward.x + 1) * 499;
   const fy = (p.snap.shipForward.y + 1) * 499;
   const fz = (p.snap.shipForward.z + 1) * 499;
@@ -151,8 +157,6 @@ function encodePacket(p: LocalPilotBroadcast, nowSec: number, sysHash: number): 
       ? p.shipCode
       : '0';
 
-  // Compact 7-digit PvP suffix ('9' sentinel + pvp(1) + fireSeq(2) + hitSlot(1) + hitDmg(2))
-  // Total max length: 116 + 130 (v5 ship) + 7 = 253 <= 256 TurboWarp Cloud limit.
   const pvpDigit = p.pvpEnabled ? '1' : '0';
   const fireSeqDigits = padNum(((p.fireSeq ?? 0) | 0) % 100, 2);
   const hitSlotDigit = String(Math.max(0, Math.min(9, (p.hitSlot ?? 0) | 0)));
@@ -160,11 +164,12 @@ function encodePacket(p: LocalPilotBroadcast, nowSec: number, sysHash: number): 
   const combatSuffix = '9' + pvpDigit + fireSeqDigits + hitSlotDigit + hitDmgDigits;
 
   return (
-    padNum(nowSec, 10) +
+    '8' +
+    padNum(tsMod, 6) +
     padNum(sysHash, 8) +
-    padNum(xKm, 9) +
-    padNum(yKm, 9) +
-    padNum(zKm, 9) +
+    padNum(x10m, 11) +
+    padNum(y10m, 11) +
+    padNum(z10m, 11) +
     padNum(fx, 3) +
     padNum(fy, 3) +
     padNum(fz, 3) +
@@ -185,6 +190,51 @@ function encodePacket(p: LocalPilotBroadcast, nowSec: number, sysHash: number): 
   );
 }
 
+function decodeShipAndCombat(value: string, shipStart: number): {
+  shipCode: string;
+  pvpEnabled: boolean;
+  fireSeq: number;
+  hitSlot: number;
+  hitDmg: number;
+} {
+  let shipCode = '0';
+  let tailStart = shipStart + 1; // right after '0'
+  if (value.length >= shipStart + 130) {
+    const v5 = value.slice(shipStart, shipStart + 130);
+    if (/^5\d{129}$/.test(v5)) {
+      shipCode = v5;
+      tailStart = shipStart + 130;
+    }
+  }
+  if (shipCode === '0' && value.length >= shipStart + 112) {
+    const v3 = value.slice(shipStart, shipStart + 112);
+    if (/^3\d{111}$/.test(v3)) {
+      shipCode = v3;
+      tailStart = shipStart + 112;
+    }
+  }
+  if (shipCode === '0' && value.length >= shipStart + 108) {
+    const v1 = value.slice(shipStart, shipStart + 108);
+    if (/^1\d{107}$/.test(v1)) {
+      shipCode = v1;
+      tailStart = shipStart + 108;
+    }
+  }
+
+  let pvpEnabled = false;
+  let fireSeq = 0;
+  let hitSlot = 0;
+  let hitDmg = 0;
+  if (value.length >= tailStart + 7 && value[tailStart] === '9') {
+    pvpEnabled = value[tailStart + 1] === '1';
+    fireSeq = Number(value.slice(tailStart + 2, tailStart + 4)) || 0;
+    hitSlot = Number(value.slice(tailStart + 4, tailStart + 5)) || 0;
+    hitDmg = Number(value.slice(tailStart + 5, tailStart + 7)) || 0;
+  }
+
+  return { shipCode, pvpEnabled, fireSeq, hitSlot, hitDmg };
+}
+
 function decodePacket(
   slot: number,
   value: string,
@@ -192,8 +242,67 @@ function decodePacket(
   checkWallClock = true,
 ): RemotePilot | null {
   if (typeof value !== 'string' || !/^\d{56,256}$/.test(value)) return null;
-  const lastSeenSec = Number(value.slice(0, 10));
   const nowSec = Math.floor(Date.now() / 1000);
+
+  // v2 10m-precision packet ('8' sentinel, >= 119 header digits)
+  if (value[0] === '8' && value.length >= 119) {
+    const tsMod = Number(value.slice(1, 7));
+    const nowMod = ((nowSec % TS_MOD) + TS_MOD) % TS_MOD;
+    const rawDiff = ((nowMod - tsMod) % TS_MOD + TS_MOD) % TS_MOD;
+    const circDiff = Math.min(rawDiff, TS_MOD - rawDiff);
+    if (!Number.isFinite(tsMod) || (checkWallClock && circDiff > SLOT_STALE_SEC)) {
+      return null;
+    }
+
+    const systemHash = Number(value.slice(7, 15));
+    const xMeters = (Number(value.slice(15, 26)) - POS_BIAS_10M) * 10;
+    const yMeters = (Number(value.slice(26, 37)) - POS_BIAS_10M) * 10;
+    const zMeters = (Number(value.slice(37, 48)) - POS_BIAS_10M) * 10;
+    const fwdX = Number(value.slice(48, 51)) / 499 - 1;
+    const fwdY = Number(value.slice(51, 54)) / 499 - 1;
+    const fwdZ = Number(value.slice(54, 57)) / 499 - 1;
+    const modeCode = Number(value.slice(57, 58));
+    const colorIndex = Math.max(0, Math.min(9, Number(value.slice(58, 59))));
+    const callsign = decodeCallsign(value.slice(59, 83));
+
+    const base = 83;
+    const readC = (off: number) => Number(value.slice(base + off, base + off + 4)) - COORD_BIAS;
+    const galaxy = { x: readC(0), y: readC(4), z: readC(8) };
+    const sector = { x: readC(12), y: readC(16), z: readC(20) };
+    const system = { x: readC(24), y: readC(28), z: readC(32) };
+
+    const { shipCode, pvpEnabled, fireSeq, hitSlot, hitDmg } = decodeShipAndCombat(value, 119);
+
+    return {
+      slot,
+      callsign,
+      systemHash,
+      sameSystem: systemHash === mySysHash,
+      xMeters,
+      yMeters,
+      zMeters,
+      fwdX,
+      fwdY,
+      fwdZ,
+      modeCode,
+      colorIndex,
+      colorHex: PILOT_COLORS[colorIndex] ?? '#38BDF8',
+      lastSeenSec: nowSec - circDiff,
+      lastLocalSeenMs: performance.now(),
+      hasCoords: true,
+      galaxy,
+      sector,
+      system,
+      shipCode,
+      pvpEnabled,
+      fireSeq,
+      hitSlot,
+      hitDmg,
+    };
+  }
+
+  // Legacy v1 packet (10-digit epoch timestamp, 1 km resolution)
+  const lastSeenSec = Number(value.slice(0, 10));
   if (!Number.isFinite(lastSeenSec) || (checkWallClock && Math.abs(nowSec - lastSeenSec) > SLOT_STALE_SEC)) {
     return null;
   }
@@ -222,40 +331,7 @@ function decodePacket(
     hasCoords = true;
   }
 
-  let shipCode = '0';
-  let tailStart = 117; // right after '0'
-  if (value.length >= 246) {
-    const v5 = value.slice(116, 246);
-    if (/^5\d{129}$/.test(v5)) {
-      shipCode = v5;
-      tailStart = 246;
-    }
-  }
-  if (shipCode === '0' && value.length >= 228) {
-    const v3 = value.slice(116, 228);
-    if (/^3\d{111}$/.test(v3)) {
-      shipCode = v3;
-      tailStart = 228;
-    }
-  }
-  if (shipCode === '0' && value.length >= 224) {
-    const v1 = value.slice(116, 224);
-    if (/^1\d{107}$/.test(v1)) {
-      shipCode = v1;
-      tailStart = 224;
-    }
-  }
-
-  let pvpEnabled = false;
-  let fireSeq = 0;
-  let hitSlot = 0;
-  let hitDmg = 0;
-  if (value.length >= tailStart + 7 && value[tailStart] === '9') {
-    pvpEnabled = value[tailStart + 1] === '1';
-    fireSeq = Number(value.slice(tailStart + 2, tailStart + 4)) || 0;
-    hitSlot = Number(value.slice(tailStart + 4, tailStart + 5)) || 0;
-    hitDmg = Number(value.slice(tailStart + 5, tailStart + 7)) || 0;
-  }
+  const { shipCode, pvpEnabled, fireSeq, hitSlot, hitDmg } = decodeShipAndCombat(value, 116);
 
   return {
     slot,
@@ -473,17 +549,10 @@ export class TurboWarpCloudClient {
   }
 
   private claimFreeSlot(): void {
-    const nowSec = Math.floor(Date.now() / 1000);
     for (let k = 0; k < MAX_SLOTS; k++) {
       const idx = (this.seedOffset + k) % MAX_SLOTS;
       const raw = this.latestRawSlots.get(idx);
-      if (!raw || raw === '0' || !decodePacket(idx, raw, this.mySysHash)) {
-        this.mySlot = idx;
-        this.onStateChange(this.status, this.mySlot, this.getRemotePilots());
-        return;
-      }
-      const ts = Number(raw.slice(0, 10));
-      if (!Number.isFinite(ts) || Math.abs(nowSec - ts) > SLOT_STALE_SEC) {
+      if (!raw || raw === '0' || !decodePacket(idx, raw, this.mySysHash, true)) {
         this.mySlot = idx;
         this.onStateChange(this.status, this.mySlot, this.getRemotePilots());
         return;
@@ -494,7 +563,7 @@ export class TurboWarpCloudClient {
     this.onStateChange(this.status, this.mySlot, this.getRemotePilots());
   }
 
-  /** Called from a lightweight interval (~250ms); prunes stale peers and publishes delta/heartbeat. */
+  /** Called from a lightweight interval (~160-250ms); prunes stale peers and publishes delta/heartbeat. */
   public tickBroadcast(payload: LocalPilotBroadcast | null): void {
     const nowMs = performance.now();
     const nowSec = Math.floor(Date.now() / 1000);
@@ -546,9 +615,9 @@ export class TurboWarpCloudClient {
     if (nowMs - this.lastSendMs < SEND_INTERVAL_MS) return;
 
     const packet = encodePacket(payload, nowSec, this.mySysHash);
-    // Compare state excluding timestamp so hovering pilots only send every HEARTBEAT_MS
-    const stateKey = packet.slice(10);
-    const prevKey = this.lastPacket.slice(10);
+    // Compare state excluding timestamp ('8' + 6-digit tsMod = 7 chars) so hovering pilots only send every HEARTBEAT_MS
+    const stateKey = packet.slice(7);
+    const prevKey = this.lastPacket.slice(7);
     const moved = stateKey !== prevKey;
     const needHeartbeat = nowMs - this.lastSendMs >= HEARTBEAT_MS;
 

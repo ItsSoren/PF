@@ -128,7 +128,7 @@ export const WorkshopModal: React.FC<WorkshopModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#02050B]/78 p-2.5 sm:p-5 select-none"
+      className="pointer-events-auto absolute inset-0 z-50 flex items-center justify-center bg-[#02050B]/80 p-0 sm:p-4 select-none"
       role="dialog"
       aria-modal="true"
       aria-label="Atelier, soute et flotte"
@@ -136,16 +136,16 @@ export const WorkshopModal: React.FC<WorkshopModalProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="modal-shell flex w-full max-w-4xl max-h-[90dvh] flex-col overflow-hidden rounded-[4px] text-sky-50">
+      <div className="modal-shell flex h-full w-full flex-col overflow-hidden rounded-none text-sky-50 sm:h-auto sm:max-h-[90%] sm:max-w-4xl sm:rounded-[4px]">
         {/* Header */}
-        <div className="flex items-center justify-between gap-4 bg-sky-950/20 px-5 py-3.5">
-          <div className="flex items-center gap-3 min-w-0">
+        <div className="flex shrink-0 items-center justify-between gap-3 bg-sky-950/20 px-3.5 py-2 sm:px-5 sm:py-3.5">
+          <div className="flex items-center gap-2.5 min-w-0">
             <Wrench className="h-4 w-4 text-sky-300 shrink-0" aria-hidden="true" />
             <div className="min-w-0">
-              <h2 className="font-display text-base font-semibold tracking-[0.08em] text-sky-50 truncate">
+              <h2 className="font-display text-sm font-semibold tracking-[0.08em] text-sky-50 truncate sm:text-base">
                 Atelier, soute et flotte
               </h2>
-              <p className="text-xs text-sky-200/60 truncate">
+              <p className="hidden text-xs text-sky-200/60 truncate sm:block">
                 Améliorations de combat, réparations et gestion de vos vaisseaux
               </p>
             </div>
@@ -154,26 +154,26 @@ export const WorkshopModal: React.FC<WorkshopModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[2px] border border-sky-300/20 text-sky-200/80 hover:border-sky-300/50 hover:bg-sky-400/12 hover:text-white transition-colors"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[2px] border border-sky-300/20 text-sky-200/80 hover:border-sky-300/50 hover:bg-sky-400/12 hover:text-white transition-colors sm:h-10 sm:w-10"
             aria-label="Fermer l'atelier"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
 
-        <div className="holo-hairline" />
+        <div className="holo-hairline shrink-0" />
 
         {/* Unified Resource Ledger */}
-        <div className="grid grid-cols-5 divide-x divide-sky-300/12 bg-sky-950/15">
+        <div className="grid shrink-0 grid-cols-5 divide-x divide-sky-300/12 bg-sky-950/15">
           {RESOURCE_ORDER.map((rk) => {
             const meta = RESOURCE_META[rk];
             return (
-              <div key={rk} className="px-2 py-2.5 text-center">
-                <div className="text-[10.5px] font-medium truncate" style={{ color: meta.color }}>
+              <div key={rk} className="px-1.5 py-1.5 text-center sm:px-2 sm:py-2.5">
+                <div className="text-[10px] font-medium truncate sm:text-[10.5px]" style={{ color: meta.color }}>
                   <span className="hidden sm:inline">{meta.label}</span>
                   <span className="sm:hidden">{meta.short}</span>
                 </div>
-                <div className="mt-0.5 font-telemetry text-sm font-semibold text-sky-50">
+                <div className="mt-0.5 font-telemetry text-xs font-semibold text-sky-50 sm:text-sm">
                   {cargo[rk].toLocaleString('fr-FR')}
                 </div>
               </div>
@@ -181,14 +181,14 @@ export const WorkshopModal: React.FC<WorkshopModalProps> = ({
           })}
         </div>
 
-        <div className="holo-hairline" />
+        <div className="holo-hairline shrink-0" />
 
         {/* Minimalist Holographic Underline Navigation Rail */}
-        <div className="grid grid-cols-3 border-b border-sky-300/14 px-2 sm:px-4">
+        <div className="grid shrink-0 grid-cols-3 border-b border-sky-300/14 px-1.5 sm:px-4">
           <button
             type="button"
             onClick={() => setTab('upgrades')}
-            className={`flex min-h-[42px] items-center justify-center gap-2 px-2 text-xs font-medium transition-colors whitespace-nowrap ${
+            className={`flex min-h-[36px] items-center justify-center gap-1.5 px-1.5 text-[11px] font-medium transition-colors whitespace-nowrap sm:min-h-[42px] sm:gap-2 sm:px-2 sm:text-xs ${
               tab === 'upgrades'
                 ? 'bg-sky-400/10 text-sky-100 shadow-[inset_0_-2px_0_rgba(125,211,252,0.92)]'
                 : 'text-sky-200/55 hover:text-sky-100'
@@ -200,7 +200,7 @@ export const WorkshopModal: React.FC<WorkshopModalProps> = ({
           <button
             type="button"
             onClick={() => setTab('cargo')}
-            className={`flex min-h-[42px] items-center justify-center gap-2 px-2 text-xs font-medium transition-colors whitespace-nowrap ${
+            className={`flex min-h-[36px] items-center justify-center gap-1.5 px-1.5 text-[11px] font-medium transition-colors whitespace-nowrap sm:min-h-[42px] sm:gap-2 sm:px-2 sm:text-xs ${
               tab === 'cargo'
                 ? 'bg-emerald-400/10 text-emerald-100 shadow-[inset_0_-2px_0_rgba(52,211,153,0.92)]'
                 : 'text-sky-200/55 hover:text-sky-100'
@@ -212,7 +212,7 @@ export const WorkshopModal: React.FC<WorkshopModalProps> = ({
           <button
             type="button"
             onClick={() => setTab('fleet')}
-            className={`flex min-h-[42px] items-center justify-center gap-2 px-2 text-xs font-medium transition-colors whitespace-nowrap ${
+            className={`flex min-h-[36px] items-center justify-center gap-1.5 px-1.5 text-[11px] font-medium transition-colors whitespace-nowrap sm:min-h-[42px] sm:gap-2 sm:px-2 sm:text-xs ${
               tab === 'fleet'
                 ? 'bg-amber-400/10 text-amber-100 shadow-[inset_0_-2px_0_rgba(251,191,36,0.92)]'
                 : 'text-sky-200/55 hover:text-sky-100'
@@ -226,7 +226,10 @@ export const WorkshopModal: React.FC<WorkshopModalProps> = ({
         </div>
 
         {/* Scrollable Content */}
-        <div className="astraea-scroll flex-1 overflow-y-auto p-4 sm:p-5 space-y-5">
+        <div
+          className="astraea-scroll min-h-0 flex-1 overflow-y-auto p-3 sm:p-5 space-y-4 sm:space-y-5"
+          style={{ paddingBottom: 'max(1rem, env(safe-area-inset-bottom))' }}
+        >
           {tab === 'upgrades' && (
             <>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">

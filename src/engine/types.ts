@@ -217,6 +217,9 @@ export interface FlightTelemetry {
   destinations: DestinationItem[];
   allyMarkers?: AllyScreenMarker[];
   combat?: CombatTelemetry;
+  thrustRampRatio?: number; // 0..1 continuous acceleration toward 0.1 al/s
+  thrustRampSec?: number;   // 0..120 seconds held
+  blasterCount?: number;    // 2..8 active plasma cannons
 }
 
 export interface AllyScreenMarker {
@@ -232,6 +235,39 @@ export interface AllyScreenMarker {
   angleDeg: number;
   isSelected?: boolean;
   pvpEnabled?: boolean;
+}
+
+export interface ReticleFrameData {
+  width: number;
+  height: number;
+  mode: FlightMode;
+  progradeOnScreen: boolean;
+  progradeX: number;
+  progradeY: number;
+  targetId: string | null;
+  targetName: string;
+  targetDistance: string;
+  targetOnScreen: boolean;
+  targetX: number;
+  targetY: number;
+  targetEdgeX: number;
+  targetEdgeY: number;
+  targetAngleDeg: number;
+  gimbalActive: boolean;
+  gimbalX: number;
+  gimbalY: number;
+  leadPipOnScreen: boolean;
+  leadPipX: number;
+  leadPipY: number;
+  lockProgress: number;
+  lockedOn: boolean;
+  autoPursuitActive: boolean;
+  overheated: boolean;
+  weaponHeat: number;
+  hitMarkerAlpha: number;
+  thrustRampRatio: number;
+  combatMarkers: TacticalScreenMarker[];
+  allyMarkers: AllyScreenMarker[];
 }
 
 export interface RcsInput {

@@ -13,6 +13,7 @@ import {
   formatDistance,
   formatLocalOffset,
   formatSpeed,
+  LY_METERS,
   ORIGIN_RECENTER_THRESHOLD,
   type FloatVec3,
   type HierarchicalCoords,
@@ -60,6 +61,7 @@ import {
   type HyperspacePhase,
   type MapSnapshot,
   type RcsInput,
+  type ReticleFrameData,
   type TargetKind,
   type TouchFlightInput,
 } from './types';
@@ -293,6 +295,7 @@ function detectSoftwareGl(): boolean {
 export class SpaceEngine {
   private mount: HTMLElement;
   private onTelemetry: (data: FlightTelemetry) => void;
+  private onReticleFrame?: (frame: ReticleFrameData) => void;
   private onContextLost?: (lost: boolean) => void;
 
   private renderer: RendererLike | null = null;
@@ -317,24 +320,55 @@ export class SpaceEngine {
   private systemManager!: StarSystemManager;
   private hyperspaceFx!: HyperspaceEffect;
   private allyGroup: THREE.Group | null = null;
-  private allyDartGeo: THREE.BufferGeometry | null = null;
   private allyVisuals = new Map<
     number,
     {
       group: THREE.Group;
-      dartMesh: THREE.Mesh;
-      dartMat: THREE.MeshBasicMaterial;
       spriteMat: THREE.SpriteMaterial;
       sprite: THREE.Sprite;
       smoothPos: THREE.Vector3;
       initialized: boolean;
       colorHex: string;
       shipCode: string;
-      customAssembly: SpacecraftAssembly | null;
+      assembly: SpacecraftAssembly | null;
     }
   >();
   private shipBlueprint: CustomShipBlueprint = createDefaultBlueprint();
   private shipMetrics: CustomShipMetrics = computeShipMetrics(this.shipBlueprint);
+  private continuousThrustSec = 0;
+  private weaponShake = 0;
+  private reticleFrameScratch: ReticleFrameData = {
+    width: 1280,
+    height: 720,
+    mode: 'maneuver',
+    progradeOnScreen: false,
+    progradeX: 50,
+    progradeY: 50,
+    targetId: null,
+    targetName: '',
+    targetDistance: '',
+    targetOnScreen: false,
+    targetX: 50,
+    targetY: 50,
+    targetEdgeX: 50,
+    targetEdgeY: 50,
+    targetAngleDeg: 0,
+    gimbalActive: false,
+    gimbalX: 50,
+    gimbalY: 50,
+    leadPipOnScreen: false,
+    leadPipX: 50,
+    leadPipY: 50,
+    lockProgress: 0,
+    lockedOn: false,
+    autoPursuitActive: false,
+    overheated: false,
+    weaponHeat: 0,
+    hitMarkerAlpha: 0,
+    thrustRampRatio: 0,
+    combatMarkers: [],
+    allyMarkers: [],
+  };
   private maxAnisotropy = 4;
   private remotePilots: RemotePilot[] = [];
   private allyTargetScratch = new THREE.Vector3();
@@ -462,10 +496,10 @@ export class SpaceEngine {
 
   // Camera spring chase & Star Citizen cockpit view state (ship-relative offsets eliminate boost velocity lag!)
   private cameraMode: CameraMode = 'chase';
-  private camPos = new THREE.Vector3(0, 4.35, 17.4);
-  private camLook = new THREE.Vector3(0, 0.3, -16);
-  private camRelPos = new THREE.Vector3(0, 4.35, 17.4);
-  private camRelLook = new THREE.Vector3(0, 0.3, -16);
+  private camPos = new THREE.Vector3(0, 6.2, 25.5);
+  private camLook = new THREE.Vector3(0, 1.4, -18);
+  private camRelPos = new THREE.Vector3(0, 6.2, 25.5);
+  private camRelLook = new THREE.Vector3(0, 1.4, -18);
   private camFov = 54;
   private tabHidden = typeof document !== 'undefined' ? document.hidden : false;
 
@@ -485,6 +519,16 @@ export class SpaceEngine {
   private mapFrameSkip = false;
   private contextLostHandler: ((e: Event) => void) | null = null;
   private contextRestoredHandler: (() => void) | null = null;
+  private firstFrameHandler: (() => void) | null = null;
+  private firstFrameEmitted = false;
+  private orientationResizeTimer: number | null = null;
+
+  public setFirstFrameHandler(cb: (() => void) | null): void {
+    this.firstFrameHandler = cb;
+    if (cb && this.firstFrameEmitted) {
+      cb();
+    }
+  }
 
   constructor(
     mount: HTMLElement,
@@ -693,13 +737,9 @@ export class SpaceEngine {
     );
     this.scene.add(this.ship.group);
 
-    // Pooled 3D multiplayer ally beacons group
+    // Pooled 3D multiplayer ally ships group (real 3D spacecraft, never blue cones)
     this.allyGroup = new THREE.Group();
     this.allyGroup.name = 'RemoteAlliesGroup';
-    const dGeo = new THREE.ConeGeometry(3.8, 12.5, 4);
-    dGeo.rotateX(-Math.PI / 2);
-    dGeo.scale(1.15, 0.48, 1.0);
-    this.allyDartGeo = dGeo;
     this.scene.add(this.allyGroup);
 
     // Multi-planet star system manager + cinematic hyperspace effect
@@ -772,13 +812,13 @@ export class SpaceEngine {
     this.combatWorld.setPvpEnabled(this.pvpEnabled);
     this.scene.add(this.combatWorld.group);
 
-    // Conformal ship-shaped 3D hexagonal energy shield hugging the player spacecraft hull
+    // Conformal ship-shaped 3D hexagonal energy shield (impact-only so the sculpted hull stays crystal clear!)
     this.playerShieldRig = new HexShieldRig({
       sourceGroup: this.ship.group,
       colorFull: 0x38bdf8,
       colorMid: 0xf59e0b,
       colorLow: 0xef4444,
-      baseOpacity: 0.36,
+      baseOpacity: 0,
       hexScale: 8.2,
       offsetFactor: 0.025,
     });
@@ -913,8 +953,8 @@ export class SpaceEngine {
     this.ship.group.position.copy(this.shipLocalPos);
     this.ship.group.quaternion.copy(this.shipQuat);
 
-    this.camRelPos.set(0, 4.35, 17.4).applyQuaternion(this.shipQuat);
-    this.camRelLook.set(0, 0.3, -16).applyQuaternion(this.shipQuat);
+    this.camRelPos.set(0, this.shipMetrics.camUp, this.shipMetrics.camBack).applyQuaternion(this.shipQuat);
+    this.camRelLook.set(0, this.shipMetrics.camLookUp, -20).applyQuaternion(this.shipQuat);
     this.camPos.copy(this.shipLocalPos).add(this.camRelPos);
     this.camLook.copy(this.shipLocalPos).add(this.camRelLook);
     this.camera.position.copy(this.camPos);
@@ -963,8 +1003,8 @@ export class SpaceEngine {
     this.ship.group.position.copy(this.shipLocalPos);
     this.ship.group.quaternion.copy(this.shipQuat);
 
-    this.camRelPos.set(0, 4.35, 17.4).applyQuaternion(this.shipQuat);
-    this.camRelLook.set(0, 0.3, -16).applyQuaternion(this.shipQuat);
+    this.camRelPos.set(0, this.shipMetrics.camUp, this.shipMetrics.camBack).applyQuaternion(this.shipQuat);
+    this.camRelLook.set(0, this.shipMetrics.camLookUp, -20).applyQuaternion(this.shipQuat);
     this.camPos.copy(this.shipLocalPos).add(this.camRelPos);
     this.camLook.copy(this.shipLocalPos).add(this.camRelLook);
     this.camera.position.copy(this.camPos);
@@ -987,6 +1027,9 @@ export class SpaceEngine {
 
   private bindEvents(): void {
     window.addEventListener('resize', this.handleResize);
+    window.addEventListener('orientationchange', this.handleOrientationResize);
+    window.addEventListener('pulsar:viewport-sync', this.handleResize);
+    window.visualViewport?.addEventListener('resize', this.handleResize);
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
     window.addEventListener('blur', this.handleBlur);
@@ -1005,6 +1048,13 @@ export class SpaceEngine {
 
   private unbindEvents(): void {
     window.removeEventListener('resize', this.handleResize);
+    window.removeEventListener('orientationchange', this.handleOrientationResize);
+    window.removeEventListener('pulsar:viewport-sync', this.handleResize);
+    window.visualViewport?.removeEventListener('resize', this.handleResize);
+    if (this.orientationResizeTimer !== null) {
+      window.clearTimeout(this.orientationResizeTimer);
+      this.orientationResizeTimer = null;
+    }
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
     window.removeEventListener('blur', this.handleBlur);
@@ -1049,10 +1099,27 @@ export class SpaceEngine {
     this.mapFrameSkip = false;
   }
 
+  private handleOrientationResize = (): void => {
+    this.handleResize();
+    if (this.orientationResizeTimer !== null) {
+      window.clearTimeout(this.orientationResizeTimer);
+    }
+    this.orientationResizeTimer = window.setTimeout(() => {
+      this.orientationResizeTimer = null;
+      this.handleResize();
+    }, 180);
+  };
+
   private handleResize = (): void => {
     if (!this.renderer || !this.camera) return;
-    const width = this.mount.clientWidth || window.innerWidth;
-    const height = this.mount.clientHeight || window.innerHeight;
+    const width = Math.max(
+      1,
+      Math.round(this.mount.clientWidth || window.visualViewport?.width || window.innerWidth),
+    );
+    const height = Math.max(
+      1,
+      Math.round(this.mount.clientHeight || window.visualViewport?.height || window.innerHeight),
+    );
     const dpr = window.devicePixelRatio || 1;
     const pixelRatio = this.isSoftwareGl ? 1 : this.isMobile ? Math.min(dpr, 1.5) : Math.min(dpr, 2);
     this.basePixelRatio = pixelRatio;
@@ -1202,12 +1269,88 @@ export class SpaceEngine {
    */
   private pickCelestialAtScreen(clientX: number, clientY: number, isTouch: boolean): void {
     if (!this.camera || !this.systemManager) return;
+    this.camera.updateMatrixWorld();
     const rect = this.mount.getBoundingClientRect();
     const tapX = clientX - rect.left;
     const tapY = clientY - rect.top;
     const w = rect.width || window.innerWidth;
     const h = rect.height || window.innerHeight;
+    const now = performance.now();
 
+    // 1. Check tactical ships/wrecks/asteroids FIRST so tapping an enemy never jumps to a background star
+    const pickedTactical = this.combatWorld?.pickTargetAtScreen(
+      this.camera,
+      tapX,
+      tapY,
+      w,
+      h,
+      isTouch,
+    );
+    if (pickedTactical) {
+      const isDoubleTapSame =
+        pickedTactical.id === this.lastTapTargetId && now - this.lastTapTime < 380;
+      if (pickedTactical.id !== this.selectedTargetId) {
+        this.autoAlignActive = false;
+      }
+      this.selectedTargetId = pickedTactical.id;
+      this.combatWorld?.setManualTarget(pickedTactical.id);
+      this.lastTapTime = now;
+      this.lastTapTargetId = pickedTactical.id;
+      if (isDoubleTapSame) {
+        if (pickedTactical.kind === 'enemy') {
+          this.autoPursuitActive = true;
+          this.combatWorld?.setAutoPursuitActive(true);
+        } else {
+          this.autoAlignActive = true;
+        }
+      }
+      this.markActive();
+      this.publishTelemetry(true);
+      return;
+    }
+
+    // 2. Check same-system multiplayer allies
+    const allyMaxPx = isTouch ? 48 : 32;
+    let bestAllySlot = -1;
+    let bestAllyDist = allyMaxPx;
+    for (let i = 0; i < this.remotePilots.length; i++) {
+      const peer = this.remotePilots[i];
+      if (!peer.sameSystem) continue;
+      const vis = this.allyVisuals.get(peer.slot);
+      if (vis && vis.initialized) {
+        this.allyTargetScratch.copy(vis.smoothPos);
+      } else {
+        this.getAllyRenderPos(peer, this.allyTargetScratch);
+      }
+      _projVec.copy(this.allyTargetScratch).project(this.camera);
+      if (_projVec.z < -1 || _projVec.z > 1) continue;
+      const px = (_projVec.x * 0.5 + 0.5) * w;
+      const py = (-_projVec.y * 0.5 + 0.5) * h;
+      const d = Math.hypot(px - tapX, py - tapY);
+      if (d < bestAllyDist) {
+        bestAllyDist = d;
+        bestAllySlot = peer.slot;
+      }
+    }
+    if (bestAllySlot >= 0) {
+      const allyId = `ally:${bestAllySlot}`;
+      const isDoubleTapSame = allyId === this.lastTapTargetId && now - this.lastTapTime < 380;
+      if (allyId !== this.selectedTargetId) {
+        this.autoAlignActive = false;
+      }
+      this.selectedTargetId = allyId;
+      this.combatWorld?.setManualTarget(this.pvpEnabled ? allyId : null);
+      this.lastTapTime = now;
+      this.lastTapTargetId = allyId;
+      if (isDoubleTapSame) {
+        this.autoAlignActive = true;
+      }
+      this.markActive();
+      this.publishTelemetry(true);
+      return;
+    }
+
+    // 3. Fall back to celestial body picking (planets, moons, host star, neighbor stars)
     const bestTarget = this.systemManager.pickTargetAtScreen(
       this.camera,
       tapX,
@@ -1218,7 +1361,6 @@ export class SpaceEngine {
       this.floatingOrigin,
     );
 
-    const now = performance.now();
     const pickedId = bestTarget ? bestTarget.id : null;
     const isDoubleTapSame =
       pickedId !== null &&
@@ -1229,6 +1371,7 @@ export class SpaceEngine {
       this.autoAlignActive = false;
     }
     this.selectedTargetId = pickedId;
+    this.combatWorld?.setManualTarget(null);
     this.lastTapTime = now;
     this.lastTapTargetId = pickedId;
 
@@ -2080,8 +2223,8 @@ export class SpaceEngine {
         this.angVel.set(0, 0, 0);
         this.ship.group.position.copy(this.shipLocalPos);
         this.ship.group.quaternion.copy(this.shipQuat);
-        this.camRelPos.set(0, 4.35, 17.4).applyQuaternion(this.shipQuat);
-        this.camRelLook.set(0, 0.3, -16).applyQuaternion(this.shipQuat);
+        this.camRelPos.set(0, this.shipMetrics.camUp, this.shipMetrics.camBack).applyQuaternion(this.shipQuat);
+        this.camRelLook.set(0, this.shipMetrics.camLookUp, -20).applyQuaternion(this.shipQuat);
         this.camPos.copy(this.shipLocalPos).add(this.camRelPos);
         this.camLook.copy(this.shipLocalPos).add(this.camRelLook);
         this.camera.position.copy(this.camPos);
@@ -2205,6 +2348,8 @@ export class SpaceEngine {
     }
 
     this.updateCamera(dt);
+    // CRITICAL: Refresh camera world/inverse matrices IMMEDIATELY so stepCombat AND emitReticleFrame project with exact same-frame matrices!
+    this.camera.updateMatrixWorld();
 
     // Infinite sky, Milky Way, atmospheric dome & gas-giant immersion shell strictly follow camera position
     this.env.skyGroup.position.copy(this.camera.position);
@@ -2220,6 +2365,9 @@ export class SpaceEngine {
     this.updateSystemState();
     this.stepRemoteAllyVisuals(dt);
     this.stepCombat(dt);
+
+    // Push 60 FPS reticle/gimbal/lead-pip/brackets directly to canvas overlay (zero React lag, zero 1-frame camera lag)
+    this.emitReticleFrame();
 
     this.keyLight.target.position.copy(this.shipLocalPos);
     this.keyLight.position.copy(this.shipLocalPos).addScaledVector(this.currentSunDir, 180);
@@ -2246,8 +2394,17 @@ export class SpaceEngine {
       this.renderer.render(this.scene, this.camera);
     }
 
+    if (!this.firstFrameEmitted) {
+      this.firstFrameEmitted = true;
+      if (this.firstFrameHandler) {
+        const cb = this.firstFrameHandler;
+        this.firstFrameHandler = null;
+        requestAnimationFrame(() => cb());
+      }
+    }
+
     const isIdle = now - this.lastInputTime > 2400;
-    const telemetryInterval = this.isMobile ? (isIdle ? 350 : 180) : isIdle ? 250 : 110;
+    const telemetryInterval = this.isMobile ? (isIdle ? 320 : 140) : isIdle ? 220 : 95;
     if (now - this.lastTelemetryTime > telemetryInterval) {
       this.publishTelemetry(false);
       this.lastTelemetryTime = now;
@@ -2294,6 +2451,8 @@ export class SpaceEngine {
       shipVel: this.shipVel,
       shipQuat: this.shipQuat,
       shipScale: this.shipMetrics.scale,
+      weaponHardpoints: this.ship.weaponHardpoints,
+      blasterCaliber: this.shipMetrics.blasterCaliber,
       camera: this.camera,
       fireLaser,
       fireMissile,
@@ -2302,6 +2461,10 @@ export class SpaceEngine {
       planetCtx: this.buildPlanetAtmoCtx(),
       pvpTargets: this.pvpTargetsScratch,
     });
+    const combatShake = this.combatWorld.consumeCameraShake();
+    if (combatShake > 0) {
+      this.weaponShake = Math.min(0.42, Math.max(this.weaponShake, combatShake));
+    }
 
     if (this.playerShieldRig) {
       const shieldVisible =
@@ -2682,45 +2845,73 @@ export class SpaceEngine {
     }
 
     const surfDist = minAnySurfDist;
-    if (cruiseActive && !this.inGasGiant && surfDist > 12_000) {
-      this.boostDuration = Math.min(64, this.boostDuration + dt);
+    const holdingForwardThrust = (fwd > 0.52 || cruiseActive) && !brake && !this.inGasGiant;
+    if (holdingForwardThrust && surfDist > 3000) {
+      // Smooth continuous acceleration: 0 -> 120 s (2 minutes) reaches exact 0.10 al/s (9.46073e14 m/s)
+      this.continuousThrustSec = Math.min(120, this.continuousThrustSec + dt);
+    } else if (brake || fwd < -0.1) {
+      this.continuousThrustSec = Math.max(0, this.continuousThrustSec - dt * 52);
+    } else if (surfDist <= 14_000) {
+      // Automatic gravity-well damping near planets and stars
+      this.continuousThrustSec = Math.max(0, this.continuousThrustSec - dt * 36);
     } else {
-      this.boostDuration = Math.max(0, this.boostDuration - dt * (brake ? 14 : 6.0));
+      this.continuousThrustSec = Math.max(0, this.continuousThrustSec - dt * 20);
+    }
+    this.boostDuration = this.continuousThrustSec;
+
+    // Continuous exponential curve from local flight to 0.10 al/s over 120 seconds:
+    // - 0..4 s: 240 -> 2,400 m/s
+    // - 4..120 s: 2,400 * exp(26.7001 * u) -> exact 0.100 al/s (9.46073e14 m/s) at t = 120 s
+    const MAX_OVERDRIVE_SPEED = LY_METERS * 0.1; // 9.46073047e14 m/s (0.10 al/s)
+    let continuousEnvelope: number;
+    if (this.continuousThrustSec <= 4) {
+      const k = this.continuousThrustSec / 4;
+      continuousEnvelope = THREE.MathUtils.lerp(240, 2400, k * k);
+    } else {
+      const u = (this.continuousThrustSec - 4) / 116;
+      continuousEnvelope = Math.min(MAX_OVERDRIVE_SPEED, 2400 * Math.exp(26.7001 * u));
     }
 
-    // Smooth maneuver envelope: 240 m/s near surface, scaling gently up to 3.6 km/s in deep orbit (+ engine upgrade mult)
-    const maxManeuverSpeed =
-      THREE.MathUtils.clamp(240 + surfDist * 0.0028, 240, 3600) * this.throttleLimit * this.shipStats.thrustMult;
-
-    // Gravity-well cruise + true exponential Boost reaching 1000c (~3.0e11 m/s) in 60 seconds:
-    // - Inside gas-giant clouds or < 6 km: calm sub-orbital speed (180..850 m/s)
-    // - 6 km -> 180 km: 850 m/s -> 38 km/s
-    // - Open interplanetary/interstellar space > 180 km: 38 km/s * exp(0.2647 * t) => 1000c at 60s
-    let adaptiveCruise: number;
+    // Gravity-well envelope near planets & stars: smooth slowdown when approaching any celestial body
+    let gravityWellCap: number;
     if (this.inGasGiant) {
-      adaptiveCruise = 360;
+      gravityWellCap = 380;
     } else if (surfDist < 6000) {
-      adaptiveCruise = THREE.MathUtils.lerp(180, 850, surfDist / 6000);
+      gravityWellCap = THREE.MathUtils.lerp(240, 1250, surfDist / 6000);
     } else if (surfDist < 180_000) {
       const t = (surfDist - 6000) / 174_000;
-      adaptiveCruise = THREE.MathUtils.lerp(850, 38_000, t * t);
+      gravityWellCap = THREE.MathUtils.lerp(1250, 95_000, t * t);
     } else {
-      const expFactor = Math.exp(0.273 * this.boostDuration);
-      adaptiveCruise = Math.min(3.01e11, 38_000 * expFactor);
+      gravityWellCap = MAX_OVERDRIVE_SPEED;
     }
+
+    const baseManeuverSpeed =
+      THREE.MathUtils.clamp(260 + surfDist * 0.0032, 260, 4200) * this.throttleLimit * this.shipStats.thrustMult;
+    const overdriveCap = Math.min(
+      Math.max(baseManeuverSpeed, continuousEnvelope) * this.throttleLimit,
+      gravityWellCap,
+    );
+
     const safeApproachCap = minSolidApproach < Infinity ? Math.max(260, minSolidApproach * 0.48) : Infinity;
-    const maxCruiseSpeed = Math.min(adaptiveCruise * this.throttleLimit, safeApproachCap, autoCruiseCap);
+    const maxCruiseSpeed = Math.min(
+      Math.max(overdriveCap, Math.min(gravityWellCap, 38_000) * this.throttleLimit),
+      safeApproachCap,
+      autoCruiseCap,
+    );
+    const overdriveVisual = THREE.MathUtils.clamp((this.continuousThrustSec - 3.5) / 14, 0, 1);
+    const activeBlend = Math.max(this.currentCruiseBlend, overdriveVisual, autoCruiseBlendBoost ? 1 : 0);
     const maxSpeed = Math.min(
       autoCruiseCap,
-      THREE.MathUtils.lerp(maxManeuverSpeed, maxCruiseSpeed, Math.max(this.currentCruiseBlend, autoCruiseBlendBoost ? 1 : 0)),
+      safeApproachCap,
+      THREE.MathUtils.lerp(overdriveCap, maxCruiseSpeed, activeBlend),
     );
 
     const maneuverAccel =
-      THREE.MathUtils.clamp(145 + surfDist * 0.002, 145, 1050) * this.throttleLimit * this.shipStats.thrustMult;
-    const cruiseAccel = Math.max(1200, maxCruiseSpeed * 2.6);
-    const thrustAccel = THREE.MathUtils.lerp(maneuverAccel, cruiseAccel, this.currentCruiseBlend);
+      THREE.MathUtils.clamp(160 + surfDist * 0.0022, 160, 1200) * this.throttleLimit * this.shipStats.thrustMult;
+    const dynamicAccel = Math.max(maneuverAccel, maxSpeed * 2.55);
+    const thrustAccel = THREE.MathUtils.lerp(maneuverAccel, dynamicAccel, Math.max(activeBlend, this.continuousThrustSec > 2 ? 0.85 : 0));
     const strafeAccel =
-      THREE.MathUtils.clamp(95 + surfDist * 0.001, 95, 620) * this.throttleLimit * this.shipStats.thrustMult;
+      THREE.MathUtils.clamp(105 + surfDist * 0.001, 105, 680) * this.throttleLimit * this.shipStats.thrustMult;
 
     const effectiveFwd = (cruiseActive || autoCruiseFwd > 0) && fwd === 0 ? 1 : fwd;
 
@@ -2730,9 +2921,9 @@ export class SpaceEngine {
     _vecWish.addScaledVector(_vecUp, up * strafeAccel);
 
     if (brake) {
-      this.shipVel.x = THREE.MathUtils.damp(this.shipVel.x, 0, 4.8, dt);
-      this.shipVel.y = THREE.MathUtils.damp(this.shipVel.y, 0, 4.8, dt);
-      this.shipVel.z = THREE.MathUtils.damp(this.shipVel.z, 0, 4.8, dt);
+      this.shipVel.x = THREE.MathUtils.damp(this.shipVel.x, 0, 5.4, dt);
+      this.shipVel.y = THREE.MathUtils.damp(this.shipVel.y, 0, 5.4, dt);
+      this.shipVel.z = THREE.MathUtils.damp(this.shipVel.z, 0, 5.4, dt);
     } else {
       this.shipVel.addScaledVector(_vecWish, dt);
 
@@ -2869,6 +3060,14 @@ export class SpaceEngine {
       addMetersInPlace(this.floatingOrigin, ox, oy, oz);
       this.shipLocalPos.set(0, 0, 0);
       this.combatWorld?.shiftOrigin(ox, oy, oz);
+      for (const vis of this.allyVisuals.values()) {
+        if (vis.initialized) {
+          vis.smoothPos.x -= ox;
+          vis.smoothPos.y -= oy;
+          vis.smoothPos.z -= oz;
+          vis.group.position.copy(vis.smoothPos);
+        }
+      }
       this.camPos.copy(this.camRelPos);
       this.camLook.copy(this.camRelLook);
       this.originShifts += 1;
@@ -2931,15 +3130,16 @@ export class SpaceEngine {
           ? 0.055
           : this.currentCruiseBlend * 0.018;
     const cRatio = speed / 299_792_458;
-    const relativisticFov = cRatio > 0.15 ? Math.min(14, Math.log10(1 + cRatio) * 4.8) : 0;
-    const superluminalRumble = cRatio > 0.8 ? Math.min(0.032, Math.log10(1 + cRatio) * 0.011) : 0;
+    const relativisticFov = cRatio > 0.15 ? Math.min(20, Math.log10(1 + cRatio) * 4.4) : 0;
+    const superluminalRumble = cRatio > 0.8 ? Math.min(0.042, Math.log10(1 + cRatio) * 0.01) : 0;
     const combatHitShake =
       this.lastCombatTelemetry && this.lastCombatTelemetry.damageFlash > 0.05
-        ? this.lastCombatTelemetry.damageFlash * 0.18
+        ? this.lastCombatTelemetry.damageFlash * 0.22
         : 0;
-    const shakeAmp = atmoRumble + warpRumble + superluminalRumble + combatHitShake;
-    const shakeX = shakeAmp > 0.001 ? Math.sin(this.elapsed * 47.0) * shakeAmp : 0;
-    const shakeY = shakeAmp > 0.001 ? Math.cos(this.elapsed * 59.3) * shakeAmp * 0.85 : 0;
+    this.weaponShake = THREE.MathUtils.damp(this.weaponShake, 0, 13.5, dt);
+    const shakeAmp = atmoRumble + warpRumble + superluminalRumble + combatHitShake + this.weaponShake;
+    const shakeX = shakeAmp > 0.001 ? Math.sin(this.elapsed * 53.0) * shakeAmp : 0;
+    const shakeY = shakeAmp > 0.001 ? Math.cos(this.elapsed * 67.3) * shakeAmp * 0.85 : 0;
 
     let targetFov = 54 + speedNorm * 6 + this.currentCruiseBlend * 14 + relativisticFov;
     if (this.hyperspacePhase === 'charge') targetFov = 48;
@@ -2968,18 +3168,23 @@ export class SpaceEngine {
       this.camera.lookAt(this.camLook);
     } else {
       const m = this.shipMetrics;
-      let backDist = m.camBack + speedNorm * 3.0 * m.scale + this.currentCruiseBlend * 3.6 * m.scale;
-      let upDist = m.camUp - this.currentCruiseBlend * 0.45 * m.scale;
+      // Automatically pull camera back further on narrow portrait screens so the ship frames cleanly in lower-center
+      const aspect = this.camera.aspect || 1.6;
+      const portraitPull = aspect < 1.0 ? Math.min(1.58, 1.0 + (1.0 - aspect) * 0.92) : 1.0;
+      const baseBack = m.camBack * portraitPull;
+      const baseUp = m.camUp * (1.0 + (portraitPull - 1.0) * 0.42);
+      let backDist = baseBack + speedNorm * 3.4 * m.scale + this.currentCruiseBlend * 4.2 * m.scale;
+      let upDist = baseUp - this.currentCruiseBlend * 0.4 * m.scale;
 
       if (this.hyperspacePhase === 'charge') {
-        backDist = m.camBack * 0.91;
-        upDist = m.camUp * 0.87;
+        backDist = baseBack * 0.92;
+        upDist = baseUp * 0.88;
       } else if (this.hyperspacePhase === 'tunnel') {
-        backDist = m.camBack * 1.32;
-        upDist = m.camUp * 0.74;
+        backDist = baseBack * 1.28;
+        upDist = baseUp * 0.76;
       } else if (this.hyperspacePhase === 'exit') {
-        backDist = m.camBack * 1.05;
-        upDist = m.camUp * 0.9;
+        backDist = baseBack * 1.04;
+        upDist = baseUp * 0.9;
       }
 
       _camOffset.set(shakeX, upDist + shakeY, backDist).applyQuaternion(this.shipQuat);
@@ -2988,7 +3193,9 @@ export class SpaceEngine {
 
       _vecForward.set(0, 0, -1).applyQuaternion(this.shipQuat);
       _vecUp.set(0, 1, 0).applyQuaternion(this.shipQuat);
-      _camLookTarget.copy(_vecForward).multiplyScalar(18).addScaledVector(_vecUp, 0.7);
+      // Aim slightly above the prow so the spacecraft sits lower in frame and leaves the forward combat vista wide open
+      const lookUp = (m.camLookUp + 1.65 * m.scale) * (aspect < 1.0 ? 1.15 : 1.0);
+      _camLookTarget.copy(_vecForward).multiplyScalar(22).addScaledVector(_vecUp, lookUp);
 
       const posLambda = this.hyperspacePhase !== 'idle' ? 12 : this.isSoftwareGl ? 12 : 8.5;
       const lookLambda = this.hyperspacePhase !== 'idle' ? 14 : this.isSoftwareGl ? 15 : 11.0;
@@ -3246,7 +3453,119 @@ export class SpaceEngine {
       destinations,
       allyMarkers: this.computeAllyScreenMarkers(),
       combat: this.lastCombatTelemetry,
+      thrustRampRatio: Math.min(1, this.continuousThrustSec / 120),
+      thrustRampSec: this.continuousThrustSec,
+      blasterCount: this.shipMetrics.blasterCount,
     });
+  }
+
+  public setReticleFrameHandler(cb?: (frame: ReticleFrameData) => void): void {
+    this.onReticleFrame = cb;
+  }
+
+  /** High-frequency 60 FPS reticle/gimbal/lead-pip/bracket projection pushed straight to Canvas 2D. */
+  private emitReticleFrame(): void {
+    if (!this.onReticleFrame || !this.camera || !this.systemManager) return;
+    const frame = this.reticleFrameScratch;
+    frame.width = this.mount.clientWidth || window.innerWidth;
+    frame.height = this.mount.clientHeight || window.innerHeight;
+
+    const speed = this.shipVel.length();
+    frame.mode =
+      this.hyperspacePhase !== 'idle'
+        ? 'hyperspace'
+        : this.brakeActive
+          ? 'brake'
+          : this.currentCruiseBlend > 0.35 || this.autoCruiseToTargetActive || this.continuousThrustSec > 6
+            ? 'cruise'
+            : 'maneuver';
+
+    if (speed > 2.5 && this.hyperspacePhase === 'idle') {
+      _camLookTarget.copy(this.shipLocalPos).addScaledVector(this.shipVel, 120 / speed);
+      const p = this.projectToScreen(_camLookTarget);
+      frame.progradeOnScreen = p.onScreen;
+      frame.progradeX = p.x;
+      frame.progradeY = p.y;
+    } else {
+      frame.progradeOnScreen = false;
+    }
+
+    const allyTarget = this.resolveSelectedAlly();
+    const celTarget =
+      !allyTarget && this.selectedTargetId
+        ? this.systemManager.findTargetById(
+            this.floatingOrigin,
+            this.camera.position,
+            this.selectedTargetId,
+            true,
+          )
+        : null;
+    const tacticalTarget =
+      !allyTarget && !celTarget && this.selectedTargetId
+        ? this.combatWorld?.findTargetPosition(this.selectedTargetId, this.tacticalTargetPosScratch) ?? null
+        : null;
+
+    if (allyTarget && allyTarget.sameSystem) {
+      const dist = this.getAllyRenderPos(allyTarget, this.allyTargetScratch);
+      const vis = this.allyVisuals.get(allyTarget.slot);
+      const proj = this.projectTargetWithEdge(vis && vis.initialized ? vis.smoothPos : this.allyTargetScratch);
+      frame.targetId = `ally:${allyTarget.slot}`;
+      frame.targetName = allyTarget.callsign;
+      frame.targetDistance = formatDistance(dist);
+      frame.targetOnScreen = proj.onScreen;
+      frame.targetX = proj.x;
+      frame.targetY = proj.y;
+      frame.targetEdgeX = proj.edgeX;
+      frame.targetEdgeY = proj.edgeY;
+      frame.targetAngleDeg = proj.angleDeg;
+    } else if (celTarget) {
+      const proj = this.projectTargetWithEdge(celTarget.renderPos);
+      frame.targetId = celTarget.id;
+      frame.targetName = celTarget.name;
+      frame.targetDistance = formatDistance(celTarget.realDist);
+      frame.targetOnScreen = proj.onScreen;
+      frame.targetX = proj.x;
+      frame.targetY = proj.y;
+      frame.targetEdgeX = proj.edgeX;
+      frame.targetEdgeY = proj.edgeY;
+      frame.targetAngleDeg = proj.angleDeg;
+    } else if (tacticalTarget) {
+      const dist = this.tacticalTargetPosScratch.distanceTo(this.shipLocalPos);
+      const proj = this.projectTargetWithEdge(this.tacticalTargetPosScratch);
+      frame.targetId = this.selectedTargetId;
+      frame.targetName = tacticalTarget.name;
+      frame.targetDistance = formatDistance(dist);
+      frame.targetOnScreen = proj.onScreen;
+      frame.targetX = proj.x;
+      frame.targetY = proj.y;
+      frame.targetEdgeX = proj.edgeX;
+      frame.targetEdgeY = proj.edgeY;
+      frame.targetAngleDeg = proj.angleDeg;
+    } else {
+      frame.targetId = null;
+      frame.targetName = '';
+      frame.targetDistance = '';
+      frame.targetOnScreen = false;
+    }
+
+    const c = this.lastCombatTelemetry;
+    frame.gimbalActive = Boolean(c?.gimbalActive);
+    frame.gimbalX = c?.gimbalX ?? 50;
+    frame.gimbalY = c?.gimbalY ?? 50;
+    frame.leadPipOnScreen = Boolean(c?.leadPipOnScreen);
+    frame.leadPipX = c?.leadPipX ?? 50;
+    frame.leadPipY = c?.leadPipY ?? 50;
+    frame.lockProgress = c?.lockProgress ?? 0;
+    frame.lockedOn = Boolean(c?.lockedOn);
+    frame.autoPursuitActive = Boolean(c?.autoPursuitActive);
+    frame.overheated = Boolean(c?.overheated);
+    frame.weaponHeat = c?.weaponHeat ?? 0;
+    frame.hitMarkerAlpha = c?.hitMarkerAlpha ?? 0;
+    frame.thrustRampRatio = Math.min(1, this.continuousThrustSec / 120);
+    frame.combatMarkers = c?.markers ?? [];
+    frame.allyMarkers = this.computeAllyScreenMarkers();
+
+    this.onReticleFrame(frame);
   }
 
   public updateRemotePilots(peers: RemotePilot[]): void {
@@ -3320,34 +3639,43 @@ export class SpaceEngine {
     if (right.lengthSq() < 1e-4) right.set(1, 0, 0);
     right.normalize();
 
-    // Place player 45 m off starboard wingtip, matching ally's heading
-    const offset = 45;
+    // Place player 36 m off starboard bow-quarter facing the ally cleanly to admire each other's builds
+    const sideOffset = 32;
+    const fwdOffset = 18;
     this.floatingOrigin = createCoords(
       starCoords.galaxy,
       starCoords.sector,
       starCoords.system,
       {
-        x: starCoords.local.x + ally.xMeters + right.x * offset - fwd.x * 16,
-        y: starCoords.local.y + ally.yMeters + right.y * offset - fwd.y * 16,
-        z: starCoords.local.z + ally.zMeters + right.z * offset - fwd.z * 16,
+        x: starCoords.local.x + ally.xMeters + right.x * sideOffset + fwd.x * fwdOffset,
+        y: starCoords.local.y + ally.yMeters + right.y * sideOffset + fwd.y * fwdOffset,
+        z: starCoords.local.z + ally.zMeters + right.z * sideOffset + fwd.z * fwdOffset,
       },
     );
     this.shipLocalPos.set(0, 0, 0);
-    this.shipVel.copy(fwd).multiplyScalar(18);
+    this.shipVel.set(0, 0, 0);
     this.angVel.set(0, 0, 0);
     this.boostDuration = 0;
+    this.continuousThrustSec = 0;
     this.cruiseToggle = false;
     this.brakeActive = false;
     this.autoAlignActive = false;
 
-    const up = _arrivalRightScratch.crossVectors(right, fwd).normalize();
-    this.allyLookMatScratch.makeBasis(right, up, fwd.clone().negate());
+    // Face toward the friend's ship
+    const toFriend = _alignDirScratch
+      .set(-right.x * sideOffset - fwd.x * fwdOffset, -right.y * sideOffset - fwd.y * fwdOffset, -right.z * sideOffset - fwd.z * fwdOffset)
+      .normalize();
+    const fRight = _alignRightScratch.crossVectors(toFriend, this.allyUpScratch);
+    if (fRight.lengthSq() < 1e-4) fRight.set(1, 0, 0);
+    fRight.normalize();
+    const up = _arrivalRightScratch.crossVectors(fRight, toFriend).normalize();
+    this.allyLookMatScratch.makeBasis(fRight, up, _alignNegFwdScratch.copy(toFriend).negate());
     this.shipQuat.setFromRotationMatrix(this.allyLookMatScratch);
     this.ship.group.position.copy(this.shipLocalPos);
     this.ship.group.quaternion.copy(this.shipQuat);
 
-    this.camRelPos.set(0, 4.35, 17.4).applyQuaternion(this.shipQuat);
-    this.camRelLook.set(0, 0.3, -16).applyQuaternion(this.shipQuat);
+    this.camRelPos.set(0, this.shipMetrics.camUp, this.shipMetrics.camBack).applyQuaternion(this.shipQuat);
+    this.camRelLook.set(0, 0.4, -18).applyQuaternion(this.shipQuat);
     this.camPos.copy(this.shipLocalPos).add(this.camRelPos);
     this.camLook.copy(this.shipLocalPos).add(this.camRelLook);
     this.camera.position.copy(this.camPos);
@@ -3391,10 +3719,10 @@ export class SpaceEngine {
   }
 
   private stepRemoteAllyVisuals(dt: number): void {
-    if (!this.allyGroup || !this.allyDartGeo || !this.systemManager) return;
+    if (!this.allyGroup || !this.systemManager) return;
     const activeSlots = new Set<number>();
     const peers = this.remotePilots;
-    const lerpAlpha = Math.min(1, dt * 6.5);
+    const lerpAlpha = 1 - Math.exp(-9.5 * dt);
 
     for (let i = 0; i < peers.length; i++) {
       const peer = peers[i];
@@ -3404,18 +3732,11 @@ export class SpaceEngine {
       let vis = this.allyVisuals.get(peer.slot);
       if (!vis) {
         const g = new THREE.Group();
-        const dartMat = new THREE.MeshBasicMaterial({
-          color: peer.colorHex,
-          toneMapped: false,
-        });
-        const dart = new THREE.Mesh(this.allyDartGeo, dartMat);
-        g.add(dart);
-
         const spriteMat = new THREE.SpriteMaterial({
           map: this.textures.starPoint,
           color: peer.colorHex,
           transparent: true,
-          opacity: 0.92,
+          opacity: 0.85,
           blending: THREE.AdditiveBlending,
           depthWrite: false,
           depthTest: false,
@@ -3428,20 +3749,18 @@ export class SpaceEngine {
         this.allyGroup.add(g);
         vis = {
           group: g,
-          dartMesh: dart,
-          dartMat,
           spriteMat,
           sprite,
           smoothPos: new THREE.Vector3(),
           initialized: false,
           colorHex: peer.colorHex,
-          shipCode: '0',
-          customAssembly: null,
+          shipCode: '', // force immediate real 3D spacecraft construction on first frame
+          assembly: null,
         };
         this.allyVisuals.set(peer.slot, vis);
       }
 
-      // Sync custom 3D ally ship silhouette when peer broadcasts a custom shipCode
+      // ALWAYS render remote players as real 3D spacecraft (custom sculpted ship OR real Éole-X) — never blue cones!
       const desiredCode =
         typeof peer.shipCode === 'string' &&
         (/^5\d{129}$/.test(peer.shipCode) ||
@@ -3451,16 +3770,16 @@ export class SpaceEngine {
           /^1\d{107}$/.test(peer.shipCode))
           ? peer.shipCode
           : '0';
-      if (vis.shipCode !== desiredCode) {
-        if (vis.customAssembly) {
-          vis.group.remove(vis.customAssembly.group);
-          vis.customAssembly.dispose();
-          vis.customAssembly = null;
+      if (vis.shipCode !== desiredCode || !vis.assembly) {
+        if (vis.assembly) {
+          vis.group.remove(vis.assembly.group);
+          vis.assembly.dispose();
+          vis.assembly = null;
         }
         vis.shipCode = desiredCode;
         if (desiredCode !== '0') {
           const decoded = decodeShipCode(desiredCode);
-          const customShip = buildCustomSpacecraft(
+          vis.assembly = buildCustomSpacecraft(
             decoded,
             this.seedInt + peer.slot * 97,
             this.textures.thrusterPlume,
@@ -3469,14 +3788,25 @@ export class SpaceEngine {
             true,
             true, // lightweight mode: zero extra PBR canvas textures per ally
           );
-          vis.group.add(customShip.group);
-          vis.customAssembly = customShip;
+        } else {
+          vis.assembly = buildSpacecraft(
+            {
+              ...DEFAULT_SHIP_CONFIG,
+              accentColor: peer.colorHex,
+              cruiseThrusterColor: peer.colorHex,
+            },
+            this.seedInt + peer.slot * 97,
+            this.textures.thrusterPlume,
+            this.maxAnisotropy,
+            this.textures.nozzleGlow,
+            true,
+          );
         }
+        vis.group.add(vis.assembly.group);
       }
 
       if (vis.colorHex !== peer.colorHex) {
         vis.colorHex = peer.colorHex;
-        vis.dartMat.color.set(peer.colorHex);
         vis.spriteMat.color.set(peer.colorHex);
       }
 
@@ -3491,12 +3821,12 @@ export class SpaceEngine {
       vis.group.position.copy(vis.smoothPos);
       vis.group.visible = true;
 
-      // Show carved 3D ship within 12 km; crisp glowing dart beyond
-      const showCustomMesh = Boolean(vis.customAssembly) && realDist < 12_000;
-      if (vis.customAssembly) {
-        vis.customAssembly.group.visible = showCustomMesh;
-        if (showCustomMesh) {
-          vis.customAssembly.updateThrusters(
+      // Render true 3D spacecraft out to 65 km so friends' builds are always unmistakable
+      const showMesh = realDist < 65_000;
+      if (vis.assembly) {
+        vis.assembly.group.visible = showMesh;
+        if (showMesh) {
+          vis.assembly.updateThrusters(
             peer.modeCode === 1 ? 0.95 : peer.modeCode === 2 ? 0.15 : 0.45,
             peer.modeCode === 1 ? 0.8 : 0,
             peer.modeCode === 2 ? 0.8 : 0,
@@ -3505,9 +3835,8 @@ export class SpaceEngine {
           );
         }
       }
-      vis.dartMesh.visible = !showCustomMesh;
 
-      // Orient ship / dart along ally forward vector
+      // Orient 3D spacecraft along ally forward vector
       this.allyFwdScratch.set(peer.fwdX, peer.fwdY, peer.fwdZ);
       if (this.allyFwdScratch.lengthSq() > 1e-4) {
         this.allyFwdScratch.normalize();
@@ -3518,11 +3847,16 @@ export class SpaceEngine {
         );
       }
 
-      // Beacon sprite remains crisp and findable from tens of meters out to millions of km
-      const renderDist = vis.smoothPos.distanceTo(this.camera.position);
-      const glowScale = Math.max(4.5, renderDist * 0.028);
-      vis.sprite.scale.setScalar(glowScale);
-      vis.spriteMat.opacity = realDist < 400 ? 0.42 : 0.92;
+      // Hide glowing sprite completely at close range (< 380 m) so the friend's sculpted hull is 100% clear
+      if (realDist < 380) {
+        vis.sprite.visible = false;
+      } else {
+        vis.sprite.visible = true;
+        const renderDist = vis.smoothPos.distanceTo(this.camera.position);
+        const glowScale = Math.max(3.5, renderDist * 0.018);
+        vis.sprite.scale.setScalar(glowScale);
+        vis.spriteMat.opacity = realDist < 1500 ? 0.55 : 0.88;
+      }
     }
 
     for (const [slot, vis] of this.allyVisuals.entries()) {
@@ -3609,12 +3943,10 @@ export class SpaceEngine {
     this.systemManager?.dispose();
     this.ship?.dispose();
     this.allyVisuals.forEach((v) => {
-      v.customAssembly?.dispose();
-      v.dartMat.dispose();
+      v.assembly?.dispose();
       v.spriteMat.dispose();
     });
     this.allyVisuals.clear();
-    this.allyDartGeo?.dispose();
     this.gasDiveMesh?.geometry.dispose();
     this.gasDiveMat?.dispose();
     this.atmoSkyMesh?.geometry.dispose();

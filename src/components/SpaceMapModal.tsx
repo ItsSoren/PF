@@ -1105,38 +1105,38 @@ export function SpaceMapModal({
 
   return (
     <div
-      className="pointer-events-auto fixed inset-0 z-40 flex items-center justify-center bg-[#02050B]/80 p-2.5 sm:p-6"
+      className="pointer-events-auto absolute inset-0 z-40 flex items-center justify-center bg-[#02050B]/82 p-0 sm:p-6"
       role="dialog"
       aria-modal="true"
       aria-label="Carte galactique interactive"
       onClick={onClose}
     >
       <div
-        className="modal-shell relative flex h-[min(90dvh,720px)] w-[min(96vw,960px)] flex-col overflow-hidden rounded-[4px] text-sky-50"
+        className="modal-shell relative flex h-full w-full flex-col overflow-hidden rounded-none text-sky-50 sm:h-[min(90%,720px)] sm:w-[min(96%,960px)] sm:rounded-[4px]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex flex-wrap items-center justify-between gap-2.5 bg-sky-950/20 px-4 py-3 sm:px-5">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 bg-sky-950/20 px-3 py-2 sm:px-5 sm:py-3">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <Compass className="h-4 w-4 shrink-0 text-sky-300" aria-hidden="true" />
-              <h2 className="truncate font-display text-[14px] font-semibold tracking-[0.08em] text-sky-50 sm:text-[15px]">
+              <h2 className="truncate font-display text-[13px] font-semibold tracking-[0.08em] text-sky-50 sm:text-[15px]">
                 Carte spatiale · {snapshot.systemName}
               </h2>
             </div>
-            <div className="mt-0.5 font-telemetry text-[10.5px] text-sky-200/55">
+            <div className="hidden font-telemetry text-[10.5px] text-sky-200/55 sm:block">
               Classe {snapshot.starSpectralClass} · {snapshot.starTempK.toLocaleString('fr-FR')} K · Échelle {formatScaleBar(viewSpan)}
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5 overflow-x-auto no-scrollbar">
+          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
             <div className="flex items-center gap-1 border-b border-sky-300/16">
               {SCALE_PRESETS.map((item) => (
                 <button
                   key={item.id}
                   type="button"
                   onClick={() => applyPreset(item.id)}
-                  className={`min-h-[32px] whitespace-nowrap px-2.5 text-[11px] font-medium transition-colors ${
+                  className={`min-h-[30px] whitespace-nowrap px-2 text-[10.5px] font-medium transition-colors sm:min-h-[32px] sm:px-2.5 sm:text-[11px] ${
                     preset === item.id
                       ? 'text-sky-100 shadow-[inset_0_-1.5px_0_rgba(125,211,252,0.92)]'
                       : 'text-sky-200/55 hover:text-sky-100'
@@ -1150,14 +1150,14 @@ export function SpaceMapModal({
               type="button"
               onClick={onClose}
               aria-label="Fermer la carte"
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[2px] border border-sky-300/20 text-sky-200/80 transition-colors hover:border-sky-300/50 hover:bg-sky-400/12 hover:text-white"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[2px] border border-sky-300/20 text-sky-200/80 transition-colors hover:border-sky-300/50 hover:bg-sky-400/12 hover:text-white sm:h-9 sm:w-9"
             >
               <X className="h-4 w-4" aria-hidden="true" />
             </button>
           </div>
         </div>
 
-        <div className="holo-hairline" />
+        <div className="holo-hairline shrink-0" />
 
         {/* Interactive 3D Map Viewport */}
         <div className="relative flex-1 overflow-hidden">
@@ -1264,30 +1264,33 @@ export function SpaceMapModal({
         <div className="holo-hairline" />
 
         {/* Bottom Selection Action Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-2.5 bg-sky-950/20 px-4 py-3 sm:px-5">
+        <div
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2 bg-sky-950/20 px-3 py-2 sm:px-5 sm:py-3"
+          style={{ paddingBottom: 'max(0.5rem, env(safe-area-inset-bottom))' }}
+        >
           {selectedSummary ? (
             <>
               <div className="min-w-0">
                 <div className="flex flex-wrap items-baseline gap-x-2">
-                  <span className="truncate font-display text-[13.5px] font-semibold tracking-wide text-sky-50">
+                  <span className="truncate font-display text-[13px] font-semibold tracking-wide text-sky-50 sm:text-[13.5px]">
                     {selectedSummary.name}
                   </span>
-                  <span className="font-telemetry text-[10.5px] text-sky-200/60">
+                  <span className="font-telemetry text-[10px] text-sky-200/60 sm:text-[10.5px]">
                     {selectedSummary.kindLabel} · {selectedSummary.dist}
                   </span>
                 </div>
-                <div className="mt-0.5 font-telemetry text-[10px] text-sky-300/85">
+                <div className="mt-0.5 hidden font-telemetry text-[10px] text-sky-300/85 sm:block">
                   {selectedSummary.meta}
                 </div>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5 sm:gap-2">
                 <button
                   type="button"
                   onClick={() => {
                     onSelectTarget(selectedSummary.id);
                     onClose();
                   }}
-                  className="min-h-[40px] whitespace-nowrap rounded-[2px] border border-sky-300/22 bg-sky-400/[0.07] px-3.5 text-xs font-medium text-sky-100 transition-colors hover:border-sky-300/50 hover:bg-sky-400/16"
+                  className="min-h-[36px] whitespace-nowrap rounded-[2px] border border-sky-300/22 bg-sky-400/[0.07] px-3 text-xs font-medium text-sky-100 transition-colors hover:border-sky-300/50 hover:bg-sky-400/16 sm:min-h-[40px] sm:px-3.5"
                 >
                   Cibler
                 </button>
@@ -1297,10 +1300,10 @@ export function SpaceMapModal({
                     onJumpToTarget(selectedSummary.id);
                     onClose();
                   }}
-                  className="flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-[2px] border border-sky-300/70 bg-sky-400/18 px-4 text-xs font-semibold text-sky-50 shadow-[inset_0_0_16px_rgba(56,189,248,0.2)] transition-colors hover:bg-sky-400/28"
+                  className="flex min-h-[36px] items-center gap-1.5 whitespace-nowrap rounded-[2px] border border-sky-300/70 bg-sky-400/18 px-3.5 text-xs font-semibold text-sky-50 shadow-[inset_0_0_16px_rgba(56,189,248,0.2)] transition-colors hover:bg-sky-400/28 sm:min-h-[40px] sm:px-4"
                 >
                   <Navigation className="h-3.5 w-3.5 shrink-0 text-sky-300" aria-hidden="true" />
-                  <span>Saut hyperespace</span>
+                  <span>Saut</span>
                 </button>
               </div>
             </>

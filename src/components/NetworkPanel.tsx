@@ -168,23 +168,23 @@ export function NetworkPanel({
 
   return (
     <div
-      className="pointer-events-auto fixed inset-0 z-40 flex items-center justify-center bg-[#02050B]/78 p-3 sm:p-5"
+      className="pointer-events-auto absolute inset-0 z-40 flex items-center justify-center bg-[#02050B]/80 p-0 sm:p-5"
       role="dialog"
       aria-modal="true"
       aria-label="Pilote et réseau"
       onClick={onClose}
     >
       <div
-        className="modal-shell flex max-h-[88dvh] w-[min(95vw,544px)] flex-col overflow-hidden rounded-[4px] text-sky-50"
+        className="modal-shell flex h-full w-full flex-col overflow-hidden rounded-none text-sky-50 sm:h-auto sm:max-h-[88%] sm:w-[min(95%,544px)] sm:rounded-[4px]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex shrink-0 items-center justify-between gap-3 bg-sky-950/20 px-4 py-3.5 sm:px-5">
+        <div className="flex shrink-0 items-center justify-between gap-3 bg-sky-950/20 px-3.5 py-2.5 sm:px-5 sm:py-3.5">
           <div className="min-w-0">
-            <h2 className="font-display text-[15px] font-semibold tracking-[0.08em] text-sky-50">
+            <h2 className="font-display text-sm font-semibold tracking-[0.08em] text-sky-50 sm:text-[15px]">
               Pilote &amp; Réseau
             </h2>
-            <p className="mt-0.5 font-telemetry text-[10px] text-sky-200/55">
+            <p className="hidden font-telemetry text-[10px] text-sky-200/55 sm:block">
               TurboWarp Cloud (temps réel) · Firebase Spark (sauvegarde)
             </p>
           </div>
@@ -192,13 +192,13 @@ export function NetworkPanel({
             type="button"
             onClick={onClose}
             aria-label="Fermer le panneau réseau"
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[2px] border border-sky-300/20 text-sky-200/80 transition-colors hover:border-sky-300/50 hover:bg-sky-400/12 hover:text-white"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[2px] border border-sky-300/20 text-sky-200/80 transition-colors hover:border-sky-300/50 hover:bg-sky-400/12 hover:text-white sm:h-9 sm:w-9"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
 
-        <div className="holo-hairline" />
+        <div className="holo-hairline shrink-0" />
 
         {/* Minimalist Holographic Underline Navigation Tabs */}
         <div className="grid shrink-0 grid-cols-3 border-b border-sky-300/14 px-2 sm:px-4">
@@ -213,7 +213,7 @@ export function NetworkPanel({
                 key={id}
                 type="button"
                 onClick={() => setTab(id)}
-                className={`flex min-h-[40px] items-center justify-center gap-1.5 px-2 text-xs font-medium transition-colors ${
+                className={`flex min-h-[36px] items-center justify-center gap-1.5 px-2 text-xs font-medium transition-colors sm:min-h-[40px] ${
                   active
                     ? 'bg-sky-400/10 text-sky-100 shadow-[inset_0_-2px_0_rgba(125,211,252,0.92)]'
                     : 'text-sky-200/55 hover:text-sky-100'
@@ -227,7 +227,10 @@ export function NetworkPanel({
         </div>
 
         {/* Scrollable Body */}
-        <div className="astraea-scroll min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-5">
+        <div
+          className="astraea-scroll min-h-0 flex-1 overflow-y-auto px-3.5 py-3 sm:px-5 sm:py-4"
+          style={{ paddingBottom: 'max(1rem, env(safe-area-inset-bottom))' }}
+        >
           {/* Feedback notice */}
           {syncMessage && (
             <div className="mb-3.5 rounded-[2px] border border-sky-300/35 bg-sky-400/10 px-3 py-2 text-xs text-sky-100">

@@ -22,6 +22,7 @@
 
 export const SHIP_GRID = 24;
 export const SHIP_HALF = SHIP_GRID / 2; // 12 mirrored columns on Top & Front
+export const SHIP_CUBE_METERS = 12.6; // Strict 1:1:1 isotropic cube base (DX = DY = DZ = 0.525 m)
 export const LEGACY_GRID = 12;
 export const LEGACY_HALF = 6;
 export const SHIP_SCALE_MIN = 0.5;
@@ -71,7 +72,7 @@ export const LIVERY_LABELS = [
 ] as const;
 
 export type ShipViewAxis = 'top' | 'side' | 'front';
-export type ShipPresetKey = 'eolex' | 'catamaran' | 'arrow' | 'delta' | 'corvette';
+export type ShipPresetKey = 'eolex' | 'catamaran' | 'arrow' | 'delta' | 'corvette' | 'monolith';
 
 export interface CustomShipBlueprint {
   /** 'default' uses the hand-crafted Éole-X model; 'custom' sculpts the 24×24 3-axis ship. */
@@ -752,6 +753,31 @@ export const SHIP_PRESETS: Record<ShipPresetKey, CustomShipBlueprint> = {
     panelDetail: 7,
     hullSmooth: 1,
   },
+  monolith: {
+    mode: 'custom',
+    presetName: 'Monolithe Cubique',
+    top: new Array<boolean>(SHIP_GRID * SHIP_GRID).fill(true),
+    side: new Array<boolean>(SHIP_GRID * SHIP_GRID).fill(true),
+    front: new Array<boolean>(SHIP_GRID * SHIP_GRID).fill(true),
+    detailSeed: 31415,
+    primaryColor: '#475569',
+    armorColor: '#1E293B',
+    accentColor: '#38BDF8',
+    liveryPattern: 3,
+    thrusterTintIndex: 1,
+    scale: 1.4,
+    thrusterDensity: 13,
+    finStyle: 4,
+    antennaStyle: 12,
+    ventStyle: 14,
+    armorGreebles: 15,
+    hullLights: 14,
+    cockpitStyle: 6,
+    finish: 2,
+    textureWear: 5,
+    panelDetail: 7,
+    hullSmooth: 0,
+  },
 };
 
 export function createDefaultBlueprint(): CustomShipBlueprint {
@@ -1199,27 +1225,95 @@ export interface CustomShipMetrics {
   camLookUp: number;
   cockpitY: number;
   boundingRadius: number;
+  voxels: number;
+  fillRatio: number;
+  blasterCount: number; // 2, 4, 6, or 8 cannons driven by sculpted volume + global scale
+  blasterCaliber: number; // visual & plasma punch multiplier (0.85..2.1)
+  widthMeters: number;
+  heightMeters: number;
+  lengthMeters: number;
 }
 
 export function computeShipMetrics(bp: CustomShipBlueprint): CustomShipMetrics {
   if (bp.mode !== 'custom') {
     return {
       scale: 1,
-      camBack: 17.4,
-      camUp: 4.35,
-      camLookUp: 0.7,
+      camBack: 25.5,
+      camUp: 6.2,
+      camLookUp: 1.4,
       cockpitY: 1.18,
       boundingRadius: 7.5,
+      voxels: 1850,
+      fillRatio: 0.134,
+      blasterCount: 2,
+      blasterCaliber: 1.0,
+      widthMeters: 9.4,
+      heightMeters: 4.3,
+      lengthMeters: 14.0,
     };
   }
+
   const s = Math.max(SHIP_SCALE_MIN, Math.min(SHIP_SCALE_MAX, bp.scale));
+  let voxels = 0;
+  let minX = SHIP_GRID, maxX = -1;
+  let minY = SHIP_GRID, maxY = -1;
+  let minZ = SHIP_GRID, maxZ = -1;
+
+  for (let iy = 0; iy < SHIP_GRID; iy++) {
+    for (let iz = 0; iz < SHIP_GRID; iz++) {
+      if (!bp.side[iy * SHIP_GRID + iz]) continue;
+      for (let ix = 0; ix < SHIP_GRID; ix++) {
+        if (bp.top[iz * SHIP_GRID + ix] && bp.front[iy * SHIP_GRID + ix]) {
+          voxels += 1;
+          if (ix < minX) minX = ix;
+          if (ix > maxX) maxX = ix;
+          if (iy < minY) minY = iy;
+          if (iy > maxY) maxY = iy;
+          if (iz < minZ) minZ = iz;
+          if (iz > maxZ) maxZ = iz;
+        }
+      }
+    }
+  }
+
+  const totalCells = SHIP_GRID * SHIP_GRID * SHIP_GRID;
+  const fillRatio = voxels > 0 ? voxels / totalCells : 0.04;
+  const cellM = (SHIP_CUBE_METERS / SHIP_GRID) * s;
+  const widthMeters = maxX >= minX ? (maxX - minX + 1) * cellM : 4.2 * s;
+  const heightMeters = maxY >= minY ? (maxY - minY + 1) * cellM : 2.1 * s;
+  const lengthMeters = maxZ >= minZ ? (maxZ - minZ + 1) * cellM : 6.3 * s;
+
+  // Dynamic blaster count (2, 4, 6, 8) scaling smoothly with sculpted voxel volume AND global scale slider
+  const volFactor = Math.pow(Math.max(0.02, fillRatio), 0.40);
+  const sizeScore = volFactor * s;
+  const blasterCount =
+    sizeScore >= 1.32 ? 8 : sizeScore >= 0.88 ? 6 : sizeScore >= 0.50 ? 4 : 2;
+  const blasterCaliber = Math.max(0.85, Math.min(2.15, 0.72 + sizeScore * 0.64));
+
+  const halfDiag = 0.5 * Math.hypot(widthMeters, heightMeters, lengthMeters);
+  const boundingRadius = Math.max(5.5 * s, halfDiag * 1.06);
+  const camBack = Math.max(
+    24.5 * Math.pow(s, 0.88),
+    widthMeters * 1.32 + lengthMeters * 1.48 + heightMeters * 0.72 + 9.2,
+  );
+  const camUp = Math.max(6.0 * Math.pow(s, 0.84), heightMeters * 0.84 + 3.4);
+  const camLookUp = Math.max(1.35 * Math.pow(s, 0.78), heightMeters * 0.22);
+  const cockpitY = heightMeters * 0.52 + 0.45;
+
   return {
     scale: s,
-    camBack: 17.4 * Math.pow(s, 0.88),
-    camUp: 4.35 * Math.pow(s, 0.82),
-    camLookUp: 0.7 * Math.pow(s, 0.75),
-    cockpitY: 1.18 * s + 0.35,
-    boundingRadius: 7.8 * s,
+    camBack,
+    camUp,
+    camLookUp,
+    cockpitY,
+    boundingRadius,
+    voxels,
+    fillRatio,
+    blasterCount,
+    blasterCaliber,
+    widthMeters,
+    heightMeters,
+    lengthMeters,
   };
 }
 

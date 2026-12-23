@@ -11,7 +11,12 @@ import { MobileFlightControls } from './components/MobileFlightControls';
 import { NetworkPanel } from './components/NetworkPanel';
 import { ShipStudioModal } from './components/ShipStudioModal';
 import { SpaceMapModal } from './components/SpaceMapModal';
+import {
+  TacticalReticleOverlay,
+  type TacticalReticleHandle,
+} from './components/TacticalReticleOverlay';
 import { WorkshopModal } from './components/WorkshopModal';
+import { useViewportMode } from './hooks/useViewportMode';
 import {
   addResources,
   applyDeathCargoPenalty,
@@ -107,7 +112,7 @@ class CloudErrorBoundary extends Component<{ children: ReactNode }, { hasError: 
     return { hasError: true };
   }
   componentDidCatch(err: Error, info: ErrorInfo) {
-    console.error('ASTRAEA UI Error:', err, info);
+    console.error('PULSAR FRONTIERS UI Error:', err, info);
   }
   render() {
     if (this.state.hasError) {
@@ -199,7 +204,9 @@ const MODE_TO_CODE: Record<FlightTelemetry['mode'], number> = {
 };
 
 function AstraeaApp() {
+  const viewport = useViewportMode();
   const mountRef = useRef<HTMLDivElement | null>(null);
+  const reticleRef = useRef<TacticalReticleHandle | null>(null);
   const engineRef = useRef<SpaceEngine | null>(null);
   const relayRef = useRef<TurboWarpCloudClient | null>(null);
   const telemetryRef = useRef<FlightTelemetry>(INITIAL_TELEMETRY);
@@ -219,6 +226,7 @@ function AstraeaApp() {
   );
   const [touchControlsVisible, setTouchControlsVisible] = useState<boolean>(() => detectTouchPrimary());
   const [contextLost, setContextLost] = useState(false);
+  const [sceneReady, setSceneReady] = useState(false);
 
   const activeFleetShip = getActiveFleetShip(progression.fleet);
   const shipBlueprint = activeFleetShip.blueprint;
@@ -278,16 +286,93 @@ function AstraeaApp() {
     saveLocalProgression(progression);
   }, [progression]);
 
+  // Lock Safari iOS / mobile browser rubber-banding, page scroll, and accidental pinch-zoom
+  // while piloting or drawing on canvas. Only explicitly marked scroll regions (.astraea-scroll / .no-scrollbar)
+  // and interactive form inputs are allowed to handle native touch gestures.
+  useEffect(() => {
+    const onTouchMove = (e: TouchEvent) => {
+      if (e.touches.length > 1) {
+        e.preventDefault();
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      if (!target) {
+        e.preventDefault();
+        return;
+      }
+      // Never allow canvas touches (3D viewport or 24x24 Hangar drawing grid) to scroll the page
+      if (target.tagName === 'CANVAS') {
+        e.preventDefault();
+        return;
+      }
+      if (
+        target.tagName === 'INPUT' ||
+        target.tagName === 'TEXTAREA' ||
+        target.tagName === 'SELECT'
+      ) {
+        return;
+      }
+      const scrollable = target.closest('.astraea-scroll, .no-scrollbar') as HTMLElement | null;
+      if (scrollable) {
+        const canScrollY = scrollable.scrollHeight > scrollable.clientHeight + 1;
+        const canScrollX = scrollable.scrollWidth > scrollable.clientWidth + 1;
+        if (canScrollY || canScrollX) return;
+      }
+      e.preventDefault();
+    };
+    const onGesture = (e: Event) => {
+      e.preventDefault();
+    };
+    document.addEventListener('touchmove', onTouchMove, { passive: false });
+    document.addEventListener('gesturestart', onGesture, { passive: false });
+    document.addEventListener('gesturechange', onGesture, { passive: false });
+    return () => {
+      document.removeEventListener('touchmove', onTouchMove);
+      document.removeEventListener('gesturestart', onGesture);
+      document.removeEventListener('gesturechange', onGesture);
+    };
+  }, []);
+
+  // Dismiss initial HTML boot splash smoothly only after the 3D WebGL scene has rendered its first frame
+  useEffect(() => {
+    if (!sceneReady) return;
+    const splash = document.getElementById('boot-splash');
+    if (!splash) return;
+    splash.classList.add('boot-fade');
+    const removeTimer = window.setTimeout(() => {
+      splash.remove();
+    }, 420);
+    return () => window.clearTimeout(removeTimer);
+  }, [sceneReady]);
+
   // Initialize 3D engine
   useEffect(() => {
     const container = mountRef.current;
     if (!container) return;
+
+    const statusEl = document.getElementById('boot-splash-status');
+    if (statusEl) {
+      statusEl.textContent = 'Génération du système stellaire…';
+    }
+
+    let settled = false;
+    const markReady = () => {
+      if (settled) return;
+      settled = true;
+      setSceneReady(true);
+    };
+    // Safety fallback so slow software WebGL never stalls on splash
+    const fallbackTimer = window.setTimeout(markReady, 4500);
 
     const engine = new SpaceEngine(
       container,
       (data) => setTelemetry(data),
       (lost) => setContextLost(lost),
     );
+    engine.setFirstFrameHandler(markReady);
+    engine.setReticleFrameHandler((frame) => {
+      reticleRef.current?.draw(frame);
+    });
     engineRef.current = engine;
     engine.setCombatCallbacks({
       onLootCollected: (gain) => {
@@ -326,6 +411,10 @@ function AstraeaApp() {
     engine.setPvpEnabled(pvpEnabledRef.current);
 
     void engine.init().then(() => {
+      const sEl = document.getElementById('boot-splash-status');
+      if (sEl) {
+        sEl.textContent = 'Synchronisation de la télémétrie…';
+      }
       const activeBp = getActiveFleetShip(progressionRef.current.fleet).blueprint;
       if (activeBp.mode === 'custom') {
         engine.setShipBlueprint(activeBp);
@@ -352,6 +441,7 @@ function AstraeaApp() {
     window.addEventListener('keydown', onKey);
 
     return () => {
+      window.clearTimeout(fallbackTimer);
       window.removeEventListener('keydown', onKey);
       engine.dispose();
       engineRef.current = null;
@@ -412,7 +502,7 @@ function AstraeaApp() {
             }
           : null,
       );
-    }, 260);
+    }, 160);
 
     return () => {
       window.clearInterval(tick);
@@ -886,15 +976,26 @@ function AstraeaApp() {
   const onlineCount = relayStatus === 'connected' ? remotePilots.length + (relaySlot >= 0 ? 1 : 0) : 0;
 
   return (
-    <main className="relative h-dvh w-screen overflow-hidden bg-[#04060A] touch-none">
+    <main className="relative h-full w-full overflow-hidden bg-[#03060C] touch-none">
       {/* Isolated WebGPU / WebGL2 mount container */}
       <div
         ref={mountRef}
         className="absolute inset-0 h-full w-full touch-none cursor-grab active:cursor-grabbing"
       />
 
+      {/* Keep HUD & overlays hidden until the first 3D frame has actually rendered (zero HUD-on-black flash) */}
+      <div
+        className={`pointer-events-none absolute inset-0 transition-opacity duration-300 ${
+          sceneReady ? 'opacity-100' : 'opacity-0'
+        }`}
+      >
+      {/* 60 FPS Canvas 2D Holographic Reticle, Gimbal, Lead-Pip & Tactical Brackets */}
+      {sceneReady && !zenMode && !mapOpen && !networkOpen && !hangarOpen && !workshopOpen && (
+        <TacticalReticleOverlay ref={reticleRef} />
+      )}
+
       {contextLost && (
-        <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#04060A]/90">
+        <div className="pointer-events-auto absolute inset-0 z-30 flex items-center justify-center bg-[#03060C]/90">
           <div className="text-center px-6">
             <p className="text-sm text-[#F1F5F9]">Contexte graphique interrompu</p>
             <p className="mt-1 text-xs text-slate-400">Reprise automatique dès que le GPU est disponible.</p>
@@ -912,6 +1013,7 @@ function AstraeaApp() {
           !workshopOpen &&
           telemetry.hyperspacePhase === 'idle'
         }
+        viewportMode={viewport.mode}
         cruiseActive={telemetry.cruiseToggle}
         activeInput={telemetry.activeInput}
         missileAmmo={telemetry.combat?.missileAmmo}
@@ -927,6 +1029,7 @@ function AstraeaApp() {
 
       <FlightHud
         telemetry={telemetry}
+        viewportMode={viewport.mode}
         zenMode={zenMode || mapOpen || networkOpen || hangarOpen || workshopOpen}
         touchControlsVisible={touchControlsVisible}
         onlineCount={onlineCount}
@@ -959,6 +1062,7 @@ function AstraeaApp() {
       <MiniRadar
         visible={!zenMode && !mapOpen && !networkOpen && !hangarOpen && !workshopOpen && telemetry.hyperspacePhase === 'idle'}
         touchLayout={touchControlsVisible}
+        viewportMode={viewport.mode}
         getSnapshot={handleGetMapSnapshot}
         onOpenMap={handleOpenMap}
         remotePilots={remotePilots}
@@ -1037,6 +1141,7 @@ function AstraeaApp() {
         onRecordDiscovery={() => void handleRecordDiscovery()}
         onRefreshDiscoveries={(force) => void handleRefreshDiscoveries(force)}
       />
+      </div>
     </main>
   );
 }
