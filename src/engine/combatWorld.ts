@@ -35,6 +35,8 @@ export interface CombatRenderAssets {
   nozzleGlowTexture: THREE.Texture;
   maxAnisotropy: number;
   isMobile: boolean;
+  rockAlbedo?: THREE.Texture;
+  rockBump?: THREE.Texture;
 }
 
 export interface PvpTargetProxy {
@@ -111,6 +113,7 @@ interface EnemyUnit {
   phaseTimer: number;
   overshootDir: THREE.Vector3;
   hitFlash: number;
+  navSprite?: THREE.Sprite;
 }
 
 interface MineableAsteroid {
@@ -132,11 +135,12 @@ interface DerelictWreck {
   id: string;
   name: string;
   group: THREE.Group;
-  beaconLight: THREE.Mesh;
+  assembly?: SpacecraftAssembly;
+  beaconLight: THREE.Sprite;
   pos: THREE.Vector3;
   rotSpeed: number;
   radius: number;
-  progress: number; // 0..1 extraction progress
+  progress: number; // 0..1 salvage progress
   looted: boolean;
   yields: Partial<ResourceCargo>;
 }
@@ -198,23 +202,89 @@ interface LootPod {
   isSalvageBeacon: boolean;
 }
 
-interface ExplosionFx {
+interface ExplosionParticle {
   active: boolean;
   pos: THREE.Vector3;
+  vel: THREE.Vector3;
   age: number;
   duration: number;
-  maxScale: number;
-  hasShockwave: boolean;
-  tiltQuat: THREE.Quaternion;
+  startSize: number;
+  endSize: number;
   color: THREE.Color;
+  endColor: THREE.Color;
+  alpha: number;
+  drag: number;
 }
 
 const MAX_BOLTS = 240;
 const MAX_MISSILES = 28;
 const MAX_MUZZLES = 48;
-const MAX_TRAILS = 180;
 const MAX_LOOT_PODS = 72;
-const MAX_EXPLOSIONS = 36;
+const MAX_FIRE_PARTICLES = 640;
+const MAX_SMOKE_PARTICLES = 260;
+
+const PARTICLE_VERT = /* glsl */ `
+#include <common>
+#include <logdepthbuf_pars_vertex>
+attribute float aSize;
+attribute float aAlpha;
+attribute vec3 aColor;
+uniform float uPixelRatio;
+uniform float uFocalPx;
+varying float vAlpha;
+varying vec3 vColor;
+void main() {
+  vAlpha = aAlpha;
+  vColor = aColor;
+  vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+  float dist = max(1.0, -mvPosition.z);
+  gl_PointSize = clamp((aSize * uFocalPx * uPixelRatio) / dist, 0.0, 220.0);
+  gl_Position = projectionMatrix * mvPosition;
+  #include <logdepthbuf_vertex>
+}
+`;
+
+const PARTICLE_FRAG = /* glsl */ `
+#include <common>
+#include <logdepthbuf_pars_fragment>
+uniform sampler2D uMap;
+varying float vAlpha;
+varying vec3 vColor;
+void main() {
+  #include <logdepthbuf_fragment>
+  if (vAlpha <= 0.005) discard;
+  vec4 tex = texture2D(uMap, gl_PointCoord);
+  float a = tex.a * vAlpha;
+  if (a <= 0.004) discard;
+  gl_FragColor = vec4(vColor * tex.rgb, a);
+}
+`;
+
+function createRadialGlowTexture(size: number, innerColor: string, midColor: string, softFalloff: boolean): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const half = size * 0.5;
+  const grad = ctx.createRadialGradient(half, half, 0, half, half, half);
+  if (softFalloff) {
+    grad.addColorStop(0.0, innerColor);
+    grad.addColorStop(0.22, midColor);
+    grad.addColorStop(0.55, 'rgba(255, 160, 80, 0.24)');
+    grad.addColorStop(0.82, 'rgba(180, 60, 20, 0.05)');
+    grad.addColorStop(1.0, 'rgba(0, 0, 0, 0.0)');
+  } else {
+    grad.addColorStop(0.0, innerColor);
+    grad.addColorStop(0.32, midColor);
+    grad.addColorStop(0.68, 'rgba(60, 52, 48, 0.20)');
+    grad.addColorStop(1.0, 'rgba(0, 0, 0, 0.0)');
+  }
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.needsUpdate = true;
+  return tex;
+}
 
 // Reusable module-scope math scratch (zero GC in tick)
 const _v1 = new THREE.Vector3();
@@ -278,32 +348,48 @@ export class CombatWorld {
   private bolts: LaserBolt[] = [];
   private missiles: GuidedMissile[] = [];
   private muzzles: MuzzleFlash[] = [];
-  private trails: TrailPuff[] = [];
   private lootPods: LootPod[] = [];
-  private explosions: ExplosionFx[] = [];
+  private fireParticles: ExplosionParticle[] = [];
+  private smokeParticles: ExplosionParticle[] = [];
 
   private boltInst!: THREE.InstancedMesh;
   private boltHaloInst!: THREE.InstancedMesh;
   private muzzleInst!: THREE.InstancedMesh;
   private missileInst!: THREE.InstancedMesh;
   private missileGlowInst!: THREE.InstancedMesh;
-  private trailInst!: THREE.InstancedMesh;
   private lootInst!: THREE.InstancedMesh;
-  private explosionInst!: THREE.InstancedMesh;
-  private shockwaveInst!: THREE.InstancedMesh;
+  private firePoints!: THREE.Points;
+  private fireGeo!: THREE.BufferGeometry;
+  private fireMat!: THREE.ShaderMaterial;
+  private firePosArr = new Float32Array(MAX_FIRE_PARTICLES * 3);
+  private fireSizeArr = new Float32Array(MAX_FIRE_PARTICLES);
+  private fireAlphaArr = new Float32Array(MAX_FIRE_PARTICLES);
+  private fireColorArr = new Float32Array(MAX_FIRE_PARTICLES * 3);
+  private fireCursor = 0;
+
+  private smokePoints!: THREE.Points;
+  private smokeGeo!: THREE.BufferGeometry;
+  private smokeMat!: THREE.ShaderMaterial;
+  private smokePosArr = new Float32Array(MAX_SMOKE_PARTICLES * 3);
+  private smokeSizeArr = new Float32Array(MAX_SMOKE_PARTICLES);
+  private smokeAlphaArr = new Float32Array(MAX_SMOKE_PARTICLES);
+  private smokeColorArr = new Float32Array(MAX_SMOKE_PARTICLES * 3);
+  private smokeCursor = 0;
+
+  private fireSpriteTex!: THREE.CanvasTexture;
+  private smokeSpriteTex!: THREE.CanvasTexture;
+  private beaconGlowTex!: THREE.CanvasTexture;
+  private wreckBeaconMat!: THREE.SpriteMaterial;
+  private navSpriteMats = new Map<number, THREE.SpriteMaterial>();
+
   private cameraShakeImpulse = 0;
   private hardpointCursor = 0;
-  private trailCursor = 0;
   private muzzleCursor = 0;
-
-  private beamGroup!: THREE.Group;
-  private beamOuter!: THREE.Mesh;
-  private beamInner!: THREE.Mesh;
-  private beamImpact!: THREE.Mesh;
 
   // Shared reusable geometries/materials for low draw-call footprint
   private sharedGeos: THREE.BufferGeometry[] = [];
   private sharedMats: THREE.Material[] = [];
+  private sharedTextures: THREE.Texture[] = [];
 
   // Player combat state
   private shield = 120;
@@ -380,8 +466,9 @@ export class CombatWorld {
   }
 
   private initPools(): void {
-    // Dual-layer Plasma Blaster Bolts (incandescent white-tinted core + wide glowing plasma sheath)
-    const boltGeo = this.trackGeo(new THREE.BoxGeometry(0.56, 0.56, 22.0));
+    // Dual-layer tapered Plasma Blaster Bolts (incandescent core + soft outer sheath)
+    const boltGeo = this.trackGeo(new THREE.CylinderGeometry(0.28, 0.28, 22.0, 6));
+    boltGeo.rotateX(Math.PI / 2);
     const boltMat = this.trackMat(
       new THREE.MeshBasicMaterial({
         color: 0xffffff,
@@ -397,12 +484,13 @@ export class CombatWorld {
     this.boltInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.group.add(this.boltInst);
 
-    const boltHaloGeo = this.trackGeo(new THREE.BoxGeometry(1.72, 1.72, 29.5));
+    const boltHaloGeo = this.trackGeo(new THREE.CylinderGeometry(0.86, 0.86, 29.0, 6));
+    boltHaloGeo.rotateX(Math.PI / 2);
     const boltHaloMat = this.trackMat(
       new THREE.MeshBasicMaterial({
         color: 0xffffff,
         transparent: true,
-        opacity: 0.42,
+        opacity: 0.36,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
         toneMapped: false,
@@ -428,8 +516,8 @@ export class CombatWorld {
       });
     }
 
-    // Muzzle flash bursts at firing cannons
-    const muzzleGeo = this.trackGeo(new THREE.OctahedronGeometry(1.35, 1));
+    // Muzzle flash bursts at firing cannons (soft radial sphere flash, never angular octahedra)
+    const muzzleGeo = this.trackGeo(new THREE.SphereGeometry(1.15, 8, 8));
     const muzzleMat = this.trackMat(
       new THREE.MeshBasicMaterial({
         color: 0xffffff,
@@ -503,33 +591,116 @@ export class CombatWorld {
       });
     }
 
-    // Missile ion & smoke contrail puff pool
-    const trailGeo = this.trackGeo(new THREE.IcosahedronGeometry(1.0, 1));
-    const trailMat = this.trackMat(
-      new THREE.MeshBasicMaterial({
-        color: 0xffffff,
+    // Procedural soft feathered textures for explosions, embers, smoke & beacon sprites
+    this.fireSpriteTex = createRadialGlowTexture(
+      128,
+      'rgba(255, 255, 240, 1.0)',
+      'rgba(255, 200, 100, 0.78)',
+      true,
+    );
+    this.smokeSpriteTex = createRadialGlowTexture(
+      128,
+      'rgba(110, 96, 86, 0.65)',
+      'rgba(66, 56, 50, 0.42)',
+      false,
+    );
+    this.beaconGlowTex = createRadialGlowTexture(
+      64,
+      'rgba(255, 245, 200, 1.0)',
+      'rgba(251, 191, 36, 0.72)',
+      true,
+    );
+    this.sharedTextures.push(this.fireSpriteTex, this.smokeSpriteTex, this.beaconGlowTex);
+
+    this.wreckBeaconMat = this.trackMat(
+      new THREE.SpriteMaterial({
+        map: this.beaconGlowTex,
+        color: 0xfbbf24,
         transparent: true,
-        opacity: 0.56,
+        opacity: 0.92,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
         toneMapped: false,
       }),
     );
-    this.trailInst = new THREE.InstancedMesh(trailGeo, trailMat, MAX_TRAILS);
-    this.trailInst.frustumCulled = false;
-    this.trailInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.group.add(this.trailInst);
-    for (let i = 0; i < MAX_TRAILS; i++) {
-      this.trails.push({
+
+    // True particle burst pools: additive fire/sparks + translucent billowing smoke (zero rings/discs/squares!)
+    for (let i = 0; i < MAX_FIRE_PARTICLES; i++) {
+      this.fireParticles.push({
         active: false,
         pos: new THREE.Vector3(),
         vel: new THREE.Vector3(),
         age: 0,
-        duration: 0.65,
-        baseScale: 1.2,
-        color: new THREE.Color(0xfbbf24),
+        duration: 0.8,
+        startSize: 4,
+        endSize: 12,
+        color: new THREE.Color(0xfff7ed),
+        endColor: new THREE.Color(0xea580c),
+        alpha: 1,
+        drag: 1.8,
       });
     }
+    this.fireGeo = this.trackGeo(new THREE.BufferGeometry());
+    this.fireGeo.setAttribute('position', new THREE.BufferAttribute(this.firePosArr, 3));
+    this.fireGeo.setAttribute('aSize', new THREE.BufferAttribute(this.fireSizeArr, 1));
+    this.fireGeo.setAttribute('aAlpha', new THREE.BufferAttribute(this.fireAlphaArr, 1));
+    this.fireGeo.setAttribute('aColor', new THREE.BufferAttribute(this.fireColorArr, 3));
+    this.fireMat = this.trackMat(
+      new THREE.ShaderMaterial({
+        vertexShader: PARTICLE_VERT,
+        fragmentShader: PARTICLE_FRAG,
+        uniforms: {
+          uMap: { value: this.fireSpriteTex },
+          uPixelRatio: { value: Math.min(window.devicePixelRatio || 1, 2) },
+          uFocalPx: { value: 640 },
+        },
+        transparent: true,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false,
+      }),
+    );
+    this.firePoints = new THREE.Points(this.fireGeo, this.fireMat);
+    this.firePoints.frustumCulled = false;
+    this.group.add(this.firePoints);
+
+    for (let i = 0; i < MAX_SMOKE_PARTICLES; i++) {
+      this.smokeParticles.push({
+        active: false,
+        pos: new THREE.Vector3(),
+        vel: new THREE.Vector3(),
+        age: 0,
+        duration: 1.4,
+        startSize: 6,
+        endSize: 22,
+        color: new THREE.Color(0x574c45),
+        endColor: new THREE.Color(0x1f1c1a),
+        alpha: 0.55,
+        drag: 1.35,
+      });
+    }
+    this.smokeGeo = this.trackGeo(new THREE.BufferGeometry());
+    this.smokeGeo.setAttribute('position', new THREE.BufferAttribute(this.smokePosArr, 3));
+    this.smokeGeo.setAttribute('aSize', new THREE.BufferAttribute(this.smokeSizeArr, 1));
+    this.smokeGeo.setAttribute('aAlpha', new THREE.BufferAttribute(this.smokeAlphaArr, 1));
+    this.smokeGeo.setAttribute('aColor', new THREE.BufferAttribute(this.smokeColorArr, 3));
+    this.smokeMat = this.trackMat(
+      new THREE.ShaderMaterial({
+        vertexShader: PARTICLE_VERT,
+        fragmentShader: PARTICLE_FRAG,
+        uniforms: {
+          uMap: { value: this.smokeSpriteTex },
+          uPixelRatio: { value: Math.min(window.devicePixelRatio || 1, 2) },
+          uFocalPx: { value: 640 },
+        },
+        transparent: true,
+        blending: THREE.NormalBlending,
+        depthWrite: false,
+      }),
+    );
+    this.smokePoints = new THREE.Points(this.smokeGeo, this.smokeMat);
+    this.smokePoints.frustumCulled = false;
+    this.group.add(this.smokePoints);
 
     // Floating loot pods pool (octahedral crystals/crates)
     const lootGeo = this.trackGeo(new THREE.OctahedronGeometry(2.4, 0));
@@ -559,100 +730,6 @@ export class CombatWorld {
         isSalvageBeacon: false,
       });
     }
-
-    // Multi-stage Fireball + Expanding 3D Torus Shockwave Ring pools
-    const expGeo = this.trackGeo(new THREE.IcosahedronGeometry(1, 2));
-    const expMat = this.trackMat(
-      new THREE.MeshBasicMaterial({
-        color: 0xffffff,
-        transparent: true,
-        opacity: 0.88,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        toneMapped: false,
-      }),
-    );
-    this.explosionInst = new THREE.InstancedMesh(expGeo, expMat, MAX_EXPLOSIONS);
-    this.explosionInst.frustumCulled = false;
-    this.explosionInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.group.add(this.explosionInst);
-
-    const shockGeo = this.trackGeo(new THREE.TorusGeometry(1.0, 0.085, 8, 28));
-    const shockMat = this.trackMat(
-      new THREE.MeshBasicMaterial({
-        color: 0xffffff,
-        transparent: true,
-        opacity: 0.82,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        toneMapped: false,
-      }),
-    );
-    this.shockwaveInst = new THREE.InstancedMesh(shockGeo, shockMat, MAX_EXPLOSIONS);
-    this.shockwaveInst.frustumCulled = false;
-    this.shockwaveInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.group.add(this.shockwaveInst);
-
-    for (let i = 0; i < MAX_EXPLOSIONS; i++) {
-      this.explosions.push({
-        active: false,
-        pos: new THREE.Vector3(),
-        age: 0,
-        duration: 0.78,
-        maxScale: 26,
-        hasShockwave: true,
-        tiltQuat: new THREE.Quaternion(),
-        color: new THREE.Color(0xf59e0b),
-      });
-    }
-
-    // Mining & Tractor continuous volumetric beam
-    this.beamGroup = new THREE.Group();
-    const cylOuter = this.trackGeo(new THREE.CylinderGeometry(0.62, 1.35, 1, 10, 1, true));
-    cylOuter.rotateX(Math.PI / 2);
-    cylOuter.translate(0, 0, 0.5);
-    const matOuter = this.trackMat(
-      new THREE.MeshBasicMaterial({
-        color: 0x34d399,
-        transparent: true,
-        opacity: 0.28,
-        blending: THREE.AdditiveBlending,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      }),
-    );
-    this.beamOuter = new THREE.Mesh(cylOuter, matOuter);
-
-    const cylInner = this.trackGeo(new THREE.CylinderGeometry(0.2, 0.34, 1, 8, 1, true));
-    cylInner.rotateX(Math.PI / 2);
-    cylInner.translate(0, 0, 0.5);
-    const matInner = this.trackMat(
-      new THREE.MeshBasicMaterial({
-        color: 0xbae6fd,
-        transparent: true,
-        opacity: 0.88,
-        blending: THREE.AdditiveBlending,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      }),
-    );
-    this.beamInner = new THREE.Mesh(cylInner, matInner);
-
-    const impactGeo = this.trackGeo(new THREE.IcosahedronGeometry(2.6, 1));
-    const impactMat = this.trackMat(
-      new THREE.MeshBasicMaterial({
-        color: 0x34d399,
-        transparent: true,
-        opacity: 0.85,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      }),
-    );
-    this.beamImpact = new THREE.Mesh(impactGeo, impactMat);
-
-    this.beamGroup.add(this.beamOuter, this.beamInner, this.beamImpact);
-    this.beamGroup.visible = false;
-    this.group.add(this.beamGroup);
 
     this.syncPoolInstances();
   }
@@ -884,11 +961,18 @@ export class CombatWorld {
         this.muzzles[i].pos.z -= dz;
       }
     }
-    for (let i = 0; i < this.trails.length; i++) {
-      if (this.trails[i].active) {
-        this.trails[i].pos.x -= dx;
-        this.trails[i].pos.y -= dy;
-        this.trails[i].pos.z -= dz;
+    for (let i = 0; i < this.fireParticles.length; i++) {
+      if (this.fireParticles[i].active) {
+        this.fireParticles[i].pos.x -= dx;
+        this.fireParticles[i].pos.y -= dy;
+        this.fireParticles[i].pos.z -= dz;
+      }
+    }
+    for (let i = 0; i < this.smokeParticles.length; i++) {
+      if (this.smokeParticles[i].active) {
+        this.smokeParticles[i].pos.x -= dx;
+        this.smokeParticles[i].pos.y -= dy;
+        this.smokeParticles[i].pos.z -= dz;
       }
     }
     for (let i = 0; i < this.lootPods.length; i++) {
@@ -896,13 +980,6 @@ export class CombatWorld {
         this.lootPods[i].pos.x -= dx;
         this.lootPods[i].pos.y -= dy;
         this.lootPods[i].pos.z -= dz;
-      }
-    }
-    for (let i = 0; i < this.explosions.length; i++) {
-      if (this.explosions[i].active) {
-        this.explosions[i].pos.x -= dx;
-        this.explosions[i].pos.y -= dy;
-        this.explosions[i].pos.z -= dz;
       }
     }
   }
@@ -1122,20 +1199,42 @@ export class CombatWorld {
     const isAerial = arch === 'aerial_fighter' || arch === 'aerial_drone';
     const s = blueprint.scale;
 
-    // Conformal 3D hexagonal energy shield hugging the procedural enemy ship silhouette
+    // Conformal 3D hexagonal energy shield hugging the procedural enemy ship silhouette (brighter for visibility)
     const shieldRig = new HexShieldRig({
       sourceGroup: assembly.group,
       colorFull: faction.shieldColorHex,
       colorMid: 0xf59e0b,
       colorLow: 0xef4444,
-      baseOpacity: 0.30,
+      baseOpacity: 0.42,
       hexScale: isCorvette ? 9.5 : 7.4,
-      offsetFactor: 0.028,
+      offsetFactor: 0.032,
     });
+
+    // Subtle faction-colored navigation beacon sprite makes enemies clearly readable at combat range
+    let navMat = this.navSpriteMats.get(faction.shieldColorHex);
+    if (!navMat) {
+      navMat = this.trackMat(
+        new THREE.SpriteMaterial({
+          map: this.beaconGlowTex,
+          color: faction.shieldColorHex,
+          transparent: true,
+          opacity: 0.82,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+          toneMapped: false,
+        }),
+      );
+      this.navSpriteMats.set(faction.shieldColorHex, navMat);
+    }
+    const navSprite = new THREE.Sprite(navMat);
+    navSprite.position.set(0, 2.2 * s, 0);
+    const navScale = isCorvette ? 16 : isAerial ? 9.5 : 11.5;
+    navSprite.scale.set(navScale, navScale, 1);
 
     const root = new THREE.Group();
     root.add(assembly.group);
     root.add(shieldRig.mesh);
+    root.add(navSprite);
     root.position.copy(pos);
     this.group.add(root);
 
@@ -1179,6 +1278,7 @@ export class CombatWorld {
       phaseTimer: rng.range(3.5, 5.5),
       overshootDir: new THREE.Vector3(0, 0, -1),
       hitFlash: 0,
+      navSprite,
     };
     this.enemies.push(unit);
     return unit;
@@ -1186,55 +1286,172 @@ export class CombatWorld {
 
   private spawnAsteroid(pos: THREE.Vector3, kind: AsteroidKind, rng: DetRng): void {
     const radius = rng.range(11, 26);
-    const geo = new THREE.IcosahedronGeometry(radius, 2);
+    const segW = this.renderAssets.isMobile ? 26 : 36;
+    const segH = this.renderAssets.isMobile ? 18 : 26;
+    // SphereGeometry gives seamless equirectangular UVs for rockAlbedo/rockBump with zero polyhedral stretching
+    const geo = new THREE.SphereGeometry(radius, segW, segH);
     const posAttr = geo.attributes.position;
-    const v = new THREE.Vector3();
+    const uvAttr = geo.attributes.uv;
     const seed = rng.int(1, 99999);
+
+    // Deterministic 3D lattice value noise for organic lumpy silhouette + fracture ridges
+    const hash3 = (ix: number, iy: number, iz: number): number => {
+      let n = Math.imul(ix, 374761393) + Math.imul(iy, 668265263) + Math.imul(iz, 2147483647) + Math.imul(seed, 1274126177);
+      n = (n ^ (n >>> 13)) | 0;
+      n = Math.imul(n, 1274126177);
+      return ((n ^ (n >>> 16)) >>> 0) / 4294967295;
+    };
+    const vnoise3 = (x: number, y: number, z: number): number => {
+      const ix = Math.floor(x);
+      const iy = Math.floor(y);
+      const iz = Math.floor(z);
+      const fx = x - ix;
+      const fy = y - iy;
+      const fz = z - iz;
+      const ux = fx * fx * (3 - 2 * fx);
+      const uy = fy * fy * (3 - 2 * fy);
+      const uz = fz * fz * (3 - 2 * fz);
+      const n000 = hash3(ix, iy, iz);
+      const n100 = hash3(ix + 1, iy, iz);
+      const n010 = hash3(ix, iy + 1, iz);
+      const n110 = hash3(ix + 1, iy + 1, iz);
+      const n001 = hash3(ix, iy, iz + 1);
+      const n101 = hash3(ix + 1, iy, iz + 1);
+      const n011 = hash3(ix, iy + 1, iz + 1);
+      const n111 = hash3(ix + 1, iy + 1, iz + 1);
+      const nx00 = n000 + (n100 - n000) * ux;
+      const nx10 = n010 + (n110 - n010) * ux;
+      const nx01 = n001 + (n101 - n001) * ux;
+      const nx11 = n011 + (n111 - n011) * ux;
+      const nxy0 = nx00 + (nx10 - nx00) * uy;
+      const nxy1 = nx01 + (nx11 - nx01) * uy;
+      return nxy0 + (nxy1 - nxy0) * uz;
+    };
+
+    // Anisotropic stretch so asteroids look irregular and naturally tumbling
+    const sx = rng.range(0.84, 1.24);
+    const sy = rng.range(0.68, 1.06);
+    const sz = rng.range(0.82, 1.22);
+
+    // 2–3 cleavage facet planes for crisp broken stony silhouettes
+    const planeCount = rng.int(2, 3);
+    const planes: Array<{ nx: number; ny: number; nz: number; dist: number }> = [];
+    for (let p = 0; p < planeCount; p++) {
+      const n = new THREE.Vector3(rng.range(-1, 1), rng.range(-1, 1), rng.range(-1, 1)).normalize();
+      planes.push({ nx: n.x, ny: n.y, nz: n.z, dist: rng.range(0.72, 0.90) });
+    }
+
+    // 6–9 carved concave impact craters with raised chipped rims
+    const craterCount = rng.int(6, 9);
+    const craters: Array<{ nx: number; ny: number; nz: number; angRad: number; depth: number }> = [];
+    for (let c = 0; c < craterCount; c++) {
+      const n = new THREE.Vector3(rng.range(-1, 1), rng.range(-1, 1), rng.range(-1, 1)).normalize();
+      craters.push({
+        nx: n.x,
+        ny: n.y,
+        nz: n.z,
+        angRad: rng.range(0.24, 0.56),
+        depth: rng.range(0.08, 0.17),
+      });
+    }
+
+    const v = new THREE.Vector3();
+    const dir = new THREE.Vector3();
+    const colors = new Float32Array(posAttr.count * 3);
+    const uvScaleX = rng.range(1.6, 2.4);
+    const uvScaleY = rng.range(1.2, 1.8);
+
     for (let i = 0; i < posAttr.count; i++) {
       v.fromBufferAttribute(posAttr, i);
-      const n1 = Math.sin(v.x * 0.14 + seed) * Math.cos(v.y * 0.16 - seed * 0.3) * Math.sin(v.z * 0.15 + seed * 0.7);
-      const n2 = Math.cos(v.x * 0.31 - v.z * 0.27 + seed);
-      const disp = 1 + n1 * 0.26 + n2 * 0.09;
-      v.multiplyScalar(disp);
+      dir.copy(v).normalize();
+
+      // Multi-octave 3D noise + sharp ridged fracture veins
+      const n1 = vnoise3(dir.x * 2.3 + 4.1, dir.y * 2.3 - 1.7, dir.z * 2.3 + 2.9);
+      const n2 = vnoise3(dir.x * 5.2 - 3.3, dir.y * 5.2 + 2.2, dir.z * 5.2 - 4.4);
+      const n3 = vnoise3(dir.x * 11.1 + 1.5, dir.y * 11.1 - 5.1, dir.z * 11.1 + 0.8);
+      const ridge1 = 1.0 - Math.abs(n2 * 2.0 - 1.0);
+      const ridge2 = 1.0 - Math.abs(n3 * 2.0 - 1.0);
+
+      let disp =
+        1.0 +
+        (n1 - 0.5) * 0.34 +
+        (ridge1 * ridge1 - 0.42) * 0.15 +
+        (ridge2 * ridge2 - 0.45) * 0.065;
+
+      // Soft cleavage flattening for realistic fractured asteroid facets
+      let facetShade = 0;
+      for (let p = 0; p < planes.length; p++) {
+        const pl = planes[p];
+        const dot = dir.x * pl.nx + dir.y * pl.ny + dir.z * pl.nz;
+        const cap = disp * dot;
+        if (cap > pl.dist) {
+          const excess = cap - pl.dist;
+          disp -= excess * 0.72;
+          facetShade += excess * 0.35;
+        }
+      }
+
+      // Carved concave impact craters + raised chipped ejecta rims
+      let aoDip = 0;
+      let rimLift = 0;
+      for (let c = 0; c < craters.length; c++) {
+        const cr = craters[c];
+        const dot = THREE.MathUtils.clamp(dir.x * cr.nx + dir.y * cr.ny + dir.z * cr.nz, -1, 1);
+        const ang = Math.acos(dot);
+        const t = ang / cr.angRad;
+        if (t < 1.38) {
+          if (t < 0.84) {
+            const inner = t / 0.84;
+            const bowl = (1.0 - inner * inner * inner) * cr.depth;
+            disp -= bowl;
+            aoDip += bowl * 1.45;
+          } else {
+            const rimT = 1.0 - Math.abs(t - 1.0) / 0.38;
+            if (rimT > 0) {
+              const lift = rimT * rimT * cr.depth * 0.42;
+              disp += lift;
+              rimLift += lift * 1.35;
+            }
+          }
+        }
+      }
+
+      disp = Math.max(0.56, disp);
+      v.set(dir.x * radius * disp * sx, dir.y * radius * disp * sy, dir.z * radius * disp * sz);
       posAttr.setXYZ(i, v.x, v.y, v.z);
+
+      // Gentle vertex ambient occlusion (softened shadows inside craters + bright mineral ridge crests)
+      const occ = THREE.MathUtils.clamp(
+        0.84 + (ridge1 - 0.5) * 0.16 + (n3 - 0.5) * 0.10 + rimLift + facetShade * 0.18 - aoDip * 0.88,
+        0.52,
+        1.12,
+      );
+      colors[i * 3] = occ;
+      colors[i * 3 + 1] = occ * (0.985 + (n1 - 0.5) * 0.04);
+      colors[i * 3 + 2] = occ * (0.97 + (n2 - 0.5) * 0.05);
+
+      // Tile texture crisply according to asteroid size so rock grain stays fine up close
+      uvAttr.setXY(i, uvAttr.getX(i) * uvScaleX, uvAttr.getY(i) * uvScaleY);
     }
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     geo.computeVertexNormals();
 
-    const rockColor = kind === 'titane' ? 0x646e7c : kind === 'silicium' ? 0x4b6a82 : 0x5c463c;
-    const veinColor = kind === 'titane' ? 0x94a3b8 : kind === 'silicium' ? 0x38bdf8 : 0xf59e0b;
+    const rockColor = kind === 'titane' ? 0x9aa4b2 : kind === 'silicium' ? 0x7e9bb2 : 0x927566;
 
     const rockMat = new THREE.MeshStandardMaterial({
       color: rockColor,
-      roughness: 0.88,
-      metalness: kind === 'titane' ? 0.32 : 0.18,
-      flatShading: true,
-    });
-    const veinMat = new THREE.MeshStandardMaterial({
-      color: veinColor,
-      emissive: veinColor,
-      emissiveIntensity: kind === 'titane' ? 0.25 : 0.72,
-      roughness: 0.25,
-      metalness: 0.75,
+      map: this.renderAssets.rockAlbedo ?? null,
+      bumpMap: this.renderAssets.rockBump ?? null,
+      bumpScale: Math.max(0.95, radius * 0.105),
+      roughness: 0.90,
+      metalness: kind === 'titane' ? 0.28 : 0.12,
+      envMapIntensity: 0.44,
+      vertexColors: true,
+      flatShading: false,
     });
 
     const grp = new THREE.Group();
     grp.add(new THREE.Mesh(geo, rockMat));
-
-    // Add 3–5 protruding glowing ore crystal veins
-    const crystals = rng.int(3, 5);
-    for (let c = 0; c < crystals; c++) {
-      const cGeo = new THREE.OctahedronGeometry(radius * rng.range(0.18, 0.28), 0);
-      const cMesh = new THREE.Mesh(cGeo, veinMat);
-      const theta = rng.range(0, Math.PI * 2);
-      const phi = rng.range(-1.1, 1.1);
-      cMesh.position.set(
-        Math.cos(theta) * Math.cos(phi) * radius * 0.86,
-        Math.sin(phi) * radius * 0.86,
-        Math.sin(theta) * Math.cos(phi) * radius * 0.86,
-      );
-      cMesh.rotation.set(rng.range(0, 3), rng.range(0, 3), rng.range(0, 3));
-      grp.add(cMesh);
-    }
     grp.position.copy(pos);
     this.group.add(grp);
 
@@ -1265,69 +1482,91 @@ export class CombatWorld {
   }
 
   private spawnWreck(pos: THREE.Vector3, idx: number, rng: DetRng): void {
+    const wreckSeed = hashInt(this.systemSeed ^ Math.imul(idx + 31, 1597334677) ^ rng.int(1, 999999));
+    const arch: EnemyArch = idx % 2 === 0 ? 'corvette' : 'corsair';
+    const { blueprint } = generateEnemyShipSpec(arch, wreckSeed);
+    // Larger battered ship carcass scale with weathered soot-darkened steel livery
+    blueprint.scale *= arch === 'corvette' ? 1.48 : 1.72;
+    blueprint.primaryColor = '#4B5360';
+    blueprint.armorColor = '#6B7280';
+    blueprint.accentColor = '#D97706';
+    blueprint.textureWear = 10;
+    blueprint.hullLights = 0;
+
+    const assembly = buildCustomSpacecraft(
+      blueprint,
+      wreckSeed,
+      this.renderAssets.plumeTexture,
+      this.renderAssets.maxAnisotropy,
+      this.renderAssets.nozzleGlowTexture,
+      true,
+      true,
+    );
+
+    // Dead cold hulk: zero thrusters, hide additive engine plumes/flares & scorch hull materials
+    assembly.updateThrusters(0, 0, 0, { forward: 0, right: 0, up: 0, pitch: 0, yaw: 0, roll: 0 }, 0);
+    assembly.group.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      const mat = mesh.material as THREE.Material & {
+        blending?: THREE.Blending;
+        color?: THREE.Color;
+        roughness?: number;
+        emissive?: THREE.Color;
+        emissiveIntensity?: number;
+      };
+      if (mat && mat.blending === THREE.AdditiveBlending) {
+        mesh.visible = false;
+        return;
+      }
+      if (mat && typeof mat.roughness === 'number') {
+        if (mat.color) mat.color.multiplyScalar(0.72);
+        mat.roughness = Math.min(0.95, Math.max(0.72, mat.roughness + 0.2));
+        if (mat.emissive && typeof mat.emissiveIntensity === 'number' && mat.emissiveIntensity > 0) {
+          mat.emissiveIntensity *= 0.15;
+        }
+      }
+    });
+
+    // Subtle battle damage: crack/tilt the outer assembly slightly so it reads as a derelict wreck
+    assembly.group.rotation.set(rng.range(-0.28, 0.28), rng.range(-0.22, 0.22), rng.range(-0.42, 0.42));
+
     const grp = new THREE.Group();
-    const hullMat = new THREE.MeshStandardMaterial({
-      color: 0x3b4454,
-      roughness: 0.72,
-      metalness: 0.62,
-    });
-    const burntMat = new THREE.MeshStandardMaterial({
-      color: 0x1e2430,
-      roughness: 0.88,
-      metalness: 0.35,
-    });
-    const crateMat = new THREE.MeshStandardMaterial({
-      color: 0xf59e0b,
-      emissive: 0x92400e,
-      emissiveIntensity: 0.35,
-      roughness: 0.42,
-      metalness: 0.5,
-    });
-    const beaconMat = new THREE.MeshBasicMaterial({
-      color: 0xfbbf24,
-    });
+    grp.add(assembly.group);
 
-    // Split broken hull sections + exposed rib girder + solar frame + cargo crate + beacon
-    const frontHalf = new THREE.Mesh(new THREE.BoxGeometry(9.5, 5.2, 16), hullMat);
-    frontHalf.position.set(-1.2, 0.5, -7);
-    frontHalf.rotation.set(0.12, 0.18, 0.24);
-    const rearHalf = new THREE.Mesh(new THREE.BoxGeometry(10.5, 5.8, 13), burntMat);
-    rearHalf.position.set(2.4, -1.2, 9.5);
-    rearHalf.rotation.set(-0.18, -0.24, -0.15);
-    const girder = new THREE.Mesh(new THREE.BoxGeometry(2.2, 1.4, 24), burntMat);
-    girder.position.set(0.4, -0.3, 1.0);
-    const panel = new THREE.Mesh(new THREE.BoxGeometry(18, 0.35, 5.4), hullMat);
-    panel.position.set(-7.5, 2.2, 1.5);
-    panel.rotation.z = 0.42;
-    const crateA = new THREE.Mesh(new THREE.BoxGeometry(3.2, 2.8, 4.2), crateMat);
-    crateA.position.set(5.4, 1.5, -1.5);
-    const crateB = crateA.clone();
-    crateB.position.set(-3.8, -2.5, 4.5);
-    const beaconLight = new THREE.Mesh(new THREE.SphereGeometry(1.5, 10, 10), beaconMat);
-    beaconLight.position.set(0, 4.6, -2.5);
+    // Compute accurate physical collision radius from actual carcass geometry bounds
+    const bbox = new THREE.Box3().setFromObject(assembly.group);
+    const size = bbox.getSize(new THREE.Vector3());
+    const radius = THREE.MathUtils.clamp(Math.max(size.x, size.y, size.z) * 0.48, 16, 44);
 
-    grp.add(frontHalf, rearHalf, girder, panel, crateA, crateB, beaconLight);
+    // Small soft emergency amber beacon sprite (replaces giant solid yellow sphere!)
+    const beaconLight = new THREE.Sprite(this.wreckBeaconMat);
+    beaconLight.position.set(0, size.y * 0.36 + 1.5, 0);
+    beaconLight.scale.set(9.5, 9.5, 1);
+    grp.add(beaconLight);
+
     grp.position.copy(pos);
     grp.rotation.set(rng.range(-0.5, 0.5), rng.range(0, Math.PI * 2), rng.range(-0.4, 0.4));
     this.group.add(grp);
 
-    const names = ['Épave Frégate Orion', 'Cargo Dérivant Hélios', 'Épave Corvette Boréale'];
+    const names = ['Carcasse Frégate Orion', 'Épave Cargo Hélios', 'Carcasse Corvette Boréale'];
     const yields: Partial<ResourceCargo> = {
-      titane: rng.int(24, 46),
-      silicium: rng.int(16, 32),
-      plasma: rng.int(10, 22),
-      quantique: rng.int(1, 3),
-      credits: rng.int(120, 260),
+      titane: rng.int(34, 62),
+      silicium: rng.int(24, 46),
+      plasma: rng.int(16, 32),
+      quantique: rng.int(1, 4),
+      credits: rng.int(190, 360),
     };
 
     this.wrecks.push({
       id: `wreck-${this.encounterCounter}-${idx}-${rng.int(100, 9999)}`,
       name: names[idx % names.length],
       group: grp,
+      assembly,
       beaconLight,
       pos: pos.clone(),
-      rotSpeed: rng.range(0.05, 0.14),
-      radius: 22,
+      rotSpeed: rng.range(0.03, 0.09),
+      radius,
       progress: 0,
       looted: false,
       yields,
@@ -1349,7 +1588,15 @@ export class CombatWorld {
 
     for (let i = 0; i < this.enemies.length; i++) this.disposeEnemy(this.enemies[i]);
     for (let i = 0; i < this.asteroids.length; i++) disposeGroup(this.asteroids[i].mesh);
-    for (let i = 0; i < this.wrecks.length; i++) disposeGroup(this.wrecks[i].group);
+    for (let i = 0; i < this.wrecks.length; i++) {
+      const w = this.wrecks[i];
+      if (w.assembly) {
+        w.assembly.dispose();
+        this.group.remove(w.group);
+      } else {
+        disposeGroup(w.group);
+      }
+    }
     this.enemies.length = 0;
     this.asteroids.length = 0;
     this.wrecks.length = 0;
@@ -1385,22 +1632,67 @@ export class CombatWorld {
     mf.color.setHex(colorHex);
   }
 
+  private spawnFireParticle(
+    pos: THREE.Vector3,
+    vel: THREE.Vector3,
+    startSize: number,
+    endSize: number,
+    startHex: number,
+    endHex: number,
+    duration: number,
+    alpha = 0.95,
+    drag = 1.8,
+  ): void {
+    const p = this.fireParticles[this.fireCursor % MAX_FIRE_PARTICLES];
+    this.fireCursor = (this.fireCursor + 1) % MAX_FIRE_PARTICLES;
+    p.active = true;
+    p.pos.copy(pos);
+    p.vel.copy(vel);
+    p.age = 0;
+    p.duration = duration;
+    p.startSize = startSize;
+    p.endSize = endSize;
+    p.color.setHex(startHex);
+    p.endColor.setHex(endHex);
+    p.alpha = alpha;
+    p.drag = drag;
+  }
+
+  private spawnSmokeParticle(
+    pos: THREE.Vector3,
+    vel: THREE.Vector3,
+    startSize: number,
+    endSize: number,
+    startHex: number,
+    endHex: number,
+    duration: number,
+    alpha = 0.48,
+    drag = 1.35,
+  ): void {
+    const p = this.smokeParticles[this.smokeCursor % MAX_SMOKE_PARTICLES];
+    this.smokeCursor = (this.smokeCursor + 1) % MAX_SMOKE_PARTICLES;
+    p.active = true;
+    p.pos.copy(pos);
+    p.vel.copy(vel);
+    p.age = 0;
+    p.duration = duration;
+    p.startSize = startSize;
+    p.endSize = endSize;
+    p.color.setHex(startHex);
+    p.endColor.setHex(endHex);
+    p.alpha = alpha;
+    p.drag = drag;
+  }
+
   private spawnTrailPuff(
     pos: THREE.Vector3,
     vel: THREE.Vector3,
     baseScale: number,
     colorHex: number,
-    duration = 0.65,
+    duration = 0.55,
   ): void {
-    const tr = this.trails[this.trailCursor % MAX_TRAILS];
-    this.trailCursor = (this.trailCursor + 1) % MAX_TRAILS;
-    tr.active = true;
-    tr.pos.copy(pos);
-    tr.vel.copy(vel);
-    tr.age = 0;
-    tr.duration = duration;
-    tr.baseScale = baseScale;
-    tr.color.setHex(colorHex);
+    this.spawnFireParticle(pos, vel, baseScale * 2.2, baseScale * 4.4, colorHex, 0x331a0c, duration * 0.72, 0.72, 2.1);
+    this.spawnSmokeParticle(pos, vel, baseScale * 2.4, baseScale * 6.5, 0x6b6058, 0x1c1917, duration * 1.45, 0.32, 1.4);
   }
 
   private spawnBolt(
@@ -1471,39 +1763,102 @@ export class CombatWorld {
   }
 
   private spawnExplosion(pos: THREE.Vector3, maxScale: number, colorHex: number, large = false): void {
-    for (let i = 0; i < MAX_EXPLOSIONS; i++) {
-      const fx = this.explosions[i];
-      if (!fx.active) {
-        fx.active = true;
-        fx.pos.copy(pos);
-        fx.age = 0;
-        fx.duration = large ? 1.15 : 0.72;
-        fx.maxScale = maxScale * (large ? 1.35 : 1.18);
-        fx.hasShockwave = true;
-        // Deterministic angled shockwave plane orientation
-        const h = hashInt(Math.round(pos.x * 13 + pos.y * 29 + pos.z * 47) ^ i);
-        const ax = hashToUnit(h) * Math.PI;
-        const ay = hashToUnit(h ^ 0x9e3779b9) * Math.PI;
-        fx.tiltQuat.setFromEuler(new THREE.Euler(ax, ay, 0));
-        fx.color.setHex(colorHex);
-        // Burst hot plasma debris sparks into the trail pool
-        const sparkCount = large ? 10 : 5;
-        for (let s = 0; s < sparkCount; s++) {
-          const sh = hashInt(h + s * 7919);
-          const theta = hashToUnit(sh) * Math.PI * 2;
-          const phi = Math.acos(2 * hashToUnit(sh ^ 0x517cc1b7) - 1);
-          const spd = (large ? 72 : 44) * (0.45 + hashToUnit(sh ^ 0x2c1b3c6d));
-          _v4.set(
-            Math.sin(phi) * Math.cos(theta) * spd,
-            Math.cos(phi) * spd,
-            Math.sin(phi) * Math.sin(theta) * spd,
-          );
-          this.spawnTrailPuff(pos, _v4, large ? 2.4 : 1.45, s % 2 === 0 ? colorHex : 0xfff7ed, large ? 0.85 : 0.52);
-        }
-        this.audio.playExplosion(large);
-        return;
-      }
+    const hBase = hashInt(Math.round(pos.x * 13 + pos.y * 29 + pos.z * 47) ^ this.fireCursor);
+
+    // 1. Soft white-gold initial plasma flash (feathered glow, never a hard disc)
+    this.spawnFireParticle(
+      pos,
+      _v4.set(0, 0, 0),
+      maxScale * (large ? 1.85 : 1.45),
+      maxScale * (large ? 3.9 : 2.9),
+      0xffffff,
+      colorHex,
+      large ? 0.38 : 0.26,
+      0.95,
+      3.5,
+    );
+
+    // 2. Turbulent multi-puff billowing fireball clouds
+    const fireCount = large ? 26 : 14;
+    for (let i = 0; i < fireCount; i++) {
+      const sh = hashInt(hBase + i * 7919);
+      const theta = hashToUnit(sh) * Math.PI * 2;
+      const phi = Math.acos(2 * hashToUnit(sh ^ 0x517cc1b7) - 1);
+      const spd = (large ? 44 : 28) * (0.2 + hashToUnit(sh ^ 0x2c1b3c6d) * 0.9);
+      _v4.set(
+        Math.sin(phi) * Math.cos(theta) * spd,
+        Math.cos(phi) * spd,
+        Math.sin(phi) * Math.sin(theta) * spd,
+      );
+      const s0 = maxScale * (0.55 + hashToUnit(sh ^ 0x3b8f12) * 0.48);
+      const s1 = s0 * (2.1 + hashToUnit(sh ^ 0x8d4a21) * 0.9);
+      const dur = (large ? 1.05 : 0.68) * (0.65 + hashToUnit(sh ^ 0x71c9e3) * 0.6);
+      this.spawnFireParticle(
+        pos,
+        _v4,
+        s0,
+        s1,
+        i % 3 === 0 ? 0xfff7ed : colorHex,
+        i % 2 === 0 ? 0xc2410c : 0x7c2d12,
+        dur,
+        0.78,
+        2.3,
+      );
     }
+
+    // 3. Fast radiating hot ember sparks (tiny bright particles, zero square blocks!)
+    const sparkCount = large ? 42 : 24;
+    for (let s = 0; s < sparkCount; s++) {
+      const sh = hashInt(hBase + 3001 + s * 4999);
+      const theta = hashToUnit(sh) * Math.PI * 2;
+      const phi = Math.acos(2 * hashToUnit(sh ^ 0x517cc1b7) - 1);
+      const spd = (large ? 135 : 85) * (0.35 + hashToUnit(sh ^ 0x2c1b3c6d) * 1.1);
+      _v4.set(
+        Math.sin(phi) * Math.cos(theta) * spd,
+        Math.cos(phi) * spd,
+        Math.sin(phi) * Math.sin(theta) * spd,
+      );
+      const sparkSize = large ? 4.2 : 2.8;
+      this.spawnFireParticle(
+        pos,
+        _v4,
+        sparkSize,
+        sparkSize * 0.35,
+        s % 2 === 0 ? 0xfffbeb : 0xfbbf24,
+        colorHex,
+        (large ? 1.2 : 0.78) * (0.55 + hashToUnit(sh ^ 0x45d9f3b) * 0.75),
+        0.98,
+        1.15,
+      );
+    }
+
+    // 4. Lingering dark warm billowing ash/smoke clouds
+    const smokeCount = large ? 16 : 9;
+    for (let k = 0; k < smokeCount; k++) {
+      const sh = hashInt(hBase + 9001 + k * 6173);
+      const theta = hashToUnit(sh) * Math.PI * 2;
+      const phi = Math.acos(2 * hashToUnit(sh ^ 0x517cc1b7) - 1);
+      const spd = (large ? 26 : 16) * (0.25 + hashToUnit(sh ^ 0x2c1b3c6d) * 0.85);
+      _v4.set(
+        Math.sin(phi) * Math.cos(theta) * spd,
+        Math.cos(phi) * spd,
+        Math.sin(phi) * Math.sin(theta) * spd,
+      );
+      const sz = maxScale * (0.95 + hashToUnit(sh ^ 0x19e377) * 0.65);
+      this.spawnSmokeParticle(
+        pos,
+        _v4,
+        sz,
+        sz * 2.55,
+        0x5a4c42,
+        0x171412,
+        (large ? 2.1 : 1.45) * (0.75 + hashToUnit(sh ^ 0x62f3b1) * 0.45),
+        0.48,
+        1.25,
+      );
+    }
+
+    this.audio.playExplosion(large);
   }
 
   private spawnLootPod(
@@ -1583,7 +1938,6 @@ export class CombatWorld {
   private triggerPlayerDeath(shipPos: THREE.Vector3): void {
     this.destroyedTimer = 3.2;
     this.miningActive = false;
-    this.beamGroup.visible = false;
     this.audio.setMiningBeam(false, false);
     this.spawnExplosion(shipPos, 48, 0xf97316, true);
     const res = this.callbacks.onPlayerDestroyed();
@@ -1633,11 +1987,12 @@ export class CombatWorld {
     if (e.hp <= 0) {
       const isCorvette = e.arch === 'corvette';
       this.spawnExplosion(e.pos, isCorvette ? 46 : 26, isCorvette ? 0xf59e0b : 0xf97316, isCorvette);
+      // Generous combat bounties keep the economy thriving without asteroid mining
       const bounty: Partial<ResourceCargo> = isCorvette
-        ? { titane: 32, silicium: 18, plasma: 18, quantique: 2, credits: 240 }
+        ? { titane: 48, silicium: 30, plasma: 28, quantique: 3, credits: 360 }
         : e.isAerial
-          ? { titane: 14, silicium: 16, plasma: 8, credits: 115 }
-          : { titane: 18, plasma: 12, credits: 130 };
+          ? { titane: 24, silicium: 26, plasma: 14, credits: 175 }
+          : { titane: 28, silicium: 14, plasma: 18, credits: 195 };
       this.scatterLoot(e.pos, bounty, 'kill', hashInt(this.systemSeed + Math.round(e.pos.x * 13)));
       this.callbacks.onEnemyDestroyed(isCorvette ? 'corvette' : e.isAerial ? 'aerial' : 'space');
 
@@ -1647,28 +2002,6 @@ export class CombatWorld {
       }
       this.disposeEnemy(e);
       this.enemies.splice(idx, 1);
-    }
-  }
-
-  private damageAsteroid(idx: number, amount: number): void {
-    const a = this.asteroids[idx];
-    if (!a) return;
-    a.hp -= amount;
-    a.hitFlash = 0.12;
-    if (a.hp <= 0) {
-      this.spawnExplosion(a.pos, a.radius * 1.45, a.kind === 'plasma' ? 0xf59e0b : 0x38bdf8, false);
-      this.scatterLoot(a.pos, a.yields, 'asteroid', hashInt(this.systemSeed + Math.round(a.pos.z * 17)));
-      this.callbacks.onAsteroidMined();
-      a.mesh.traverse((obj) => {
-        const m = obj as THREE.Mesh;
-        if (m.isMesh) {
-          m.geometry?.dispose();
-          if (Array.isArray(m.material)) m.material.forEach((mat) => mat.dispose());
-          else m.material?.dispose();
-        }
-      });
-      this.group.remove(a.mesh);
-      this.asteroids.splice(idx, 1);
     }
   }
 
@@ -1889,10 +2222,25 @@ export class CombatWorld {
       this.audio.playMissileLaunch();
     }
 
-    // Mining & Tractor Beam
-    this.updateMiningAndTractor(dt, shipPos, _fwd, shipScale, !inHyperspace && mineBeam);
+    // Sync particle shader focal scale with live viewport & FOV so explosions look consistent on all screens
+    const fovRad = THREE.MathUtils.degToRad(camera.fov || 54);
+    const viewH = window.innerHeight || 720;
+    const focalPx = viewH / (2 * Math.tan(fovRad * 0.5));
+    this.fireMat.uniforms.uFocalPx.value = focalPx;
+    this.smokeMat.uniforms.uFocalPx.value = focalPx;
 
-    // Update Asteroids & Wrecks rotation
+    // Resolve solid physical ship collisions against derelict wrecks & asteroids (zero clip-through!)
+    if (!inHyperspace) {
+      this.resolveShipCollisions(shipPos, shipVel, Math.max(9.5, 8.2 * shipScale));
+    }
+
+    // Automatic proximity wreck salvage (replaces mining beam — fly close to recover loot pods!)
+    this.miningActive = false;
+    this.miningTargetName = '';
+    this.miningProgress = 0;
+    this.audio.setMiningBeam(false, false);
+
+    // Update Asteroids & Wrecks rotation + automatic proximity salvage
     for (let i = 0; i < this.asteroids.length; i++) {
       const a = this.asteroids[i];
       a.mesh.rotateOnAxis(a.rotAxis, a.rotSpeed * dt);
@@ -1902,21 +2250,90 @@ export class CombatWorld {
       const w = this.wrecks[i];
       w.group.rotation.y += w.rotSpeed * dt;
       if (!w.looted) {
-        const pulse = 0.6 + 0.55 * Math.sin(this.elapsed * 4.5 + i);
-        w.beaconLight.scale.setScalar(pulse);
+        const pulse = 7.2 + 3.2 * Math.sin(this.elapsed * 4.5 + i);
+        w.beaconLight.scale.set(pulse, pulse, 1);
+        const dist = w.pos.distanceTo(shipPos);
+        if (!inHyperspace && dist <= w.radius + 135) {
+          w.progress = Math.min(1, w.progress + dt * 0.65);
+          if (w.progress >= 1) {
+            w.looted = true;
+            this.spawnExplosion(w.pos, 18, 0x34d399, false);
+            this.scatterLoot(w.pos, w.yields, 'wreck', hashInt(this.systemSeed + i * 1009));
+            this.callbacks.onWreckLooted();
+          }
+        }
       } else {
         w.beaconLight.visible = false;
       }
     }
 
-    // Update Projectiles, Homing Missiles, Loot Pods & Explosions
+    // Update Projectiles, Homing Missiles, Loot Pods & Particle Explosions
     this.updateBolts(dt, shipPos, pvpTargets);
     this.updateMissiles(dt, shipPos, pvpTargets);
-    this.updateLootPods(dt, shipPos, !inHyperspace && mineBeam);
+    this.updateLootPods(dt, shipPos, false);
     this.updateExplosions(dt);
     this.syncPoolInstances();
 
     return this.buildTelemetry(dt, shipPos, shipVel, camera, pvpTargets, planetCtx);
+  }
+
+  /** Push the ship cleanly outside derelict wrecks & asteroids with velocity slide/bounce and scrape feedback. */
+  public resolveShipCollisions(shipPos: THREE.Vector3, shipVel: THREE.Vector3, shipRadius: number): boolean {
+    let hit = false;
+    const checkObstacle = (obsPos: THREE.Vector3, obsRadius: number) => {
+      const minDist = obsRadius + shipRadius;
+      _v1.copy(shipPos).sub(obsPos);
+      const dSq = _v1.lengthSq();
+      if (dSq >= minDist * minDist) return;
+      const dist = Math.sqrt(Math.max(0.0001, dSq));
+      if (dist < 0.01) _v1.set(0, 1, 0);
+      else _v1.divideScalar(dist);
+
+      // Push ship cleanly outside obstacle surface
+      const overlap = minDist - dist;
+      shipPos.addScaledVector(_v1, overlap + 0.5);
+
+      // Reflect inward velocity along contact normal so ship bounces/slides cleanly instead of clipping inside
+      const vn = shipVel.dot(_v1);
+      if (vn < 0) {
+        const impactSpeed = -vn;
+        shipVel.addScaledVector(_v1, impactSpeed * 1.38);
+        shipVel.multiplyScalar(0.86);
+        this.cameraShakeImpulse = Math.max(this.cameraShakeImpulse, Math.min(0.85, impactSpeed * 0.012));
+        if (impactSpeed > 42) {
+          this.damagePlayer(Math.min(28, (impactSpeed - 38) * 0.25), shipPos, _v1.clone().negate());
+        }
+      }
+      hit = true;
+    };
+
+    for (let i = 0; i < this.wrecks.length; i++) {
+      checkObstacle(this.wrecks[i].pos, this.wrecks[i].radius);
+    }
+    for (let i = 0; i < this.asteroids.length; i++) {
+      checkObstacle(this.asteroids[i].pos, this.asteroids[i].radius * 1.04);
+    }
+    return hit;
+  }
+
+  /** Keep the chase camera strictly outside wrecks & asteroids so the screen never fills with inside faces. */
+  public clampCameraOutsideObstacles(camPos: THREE.Vector3, clearance = 8.5): void {
+    const pushOut = (obsPos: THREE.Vector3, obsRadius: number) => {
+      const minDist = obsRadius + clearance;
+      _v1.copy(camPos).sub(obsPos);
+      const dSq = _v1.lengthSq();
+      if (dSq >= minDist * minDist) return;
+      const dist = Math.sqrt(Math.max(0.0001, dSq));
+      if (dist < 0.01) _v1.set(0, 1, 0);
+      else _v1.divideScalar(dist);
+      camPos.copy(obsPos).addScaledVector(_v1, minDist);
+    };
+    for (let i = 0; i < this.wrecks.length; i++) {
+      pushOut(this.wrecks[i].pos, this.wrecks[i].radius);
+    }
+    for (let i = 0; i < this.asteroids.length; i++) {
+      pushOut(this.asteroids[i].pos, this.asteroids[i].radius * 1.05);
+    }
   }
 
   private updateLockOn(
@@ -2001,100 +2418,7 @@ export class CombatWorld {
     return best;
   }
 
-  private updateMiningAndTractor(
-    dt: number,
-    shipPos: THREE.Vector3,
-    shipFwd: THREE.Vector3,
-    shipScale: number,
-    active: boolean,
-  ): void {
-    this.miningActive = active;
-    this.miningTargetName = '';
-    this.miningProgress = 0;
 
-    if (!active) {
-      this.beamGroup.visible = false;
-      this.audio.setMiningBeam(false, false);
-      return;
-    }
-
-    // Find best asteroid or unlooted wreck within mining cone & range
-    const range = this.stats.miningRange;
-    let bestPos: THREE.Vector3 | null = null;
-    let bestDist = range;
-    let bestAstIdx = -1;
-    let bestWreckIdx = -1;
-
-    for (let i = 0; i < this.wrecks.length; i++) {
-      const w = this.wrecks[i];
-      if (w.looted) continue;
-      const d = w.pos.distanceTo(shipPos) - w.radius;
-      if (d > range) continue;
-      _v1.copy(w.pos).sub(shipPos).normalize();
-      if (_v1.dot(shipFwd) < 0.84) continue;
-      if (d < bestDist) {
-        bestDist = d;
-        bestPos = w.pos;
-        bestWreckIdx = i;
-        bestAstIdx = -1;
-      }
-    }
-
-    for (let i = 0; i < this.asteroids.length; i++) {
-      const a = this.asteroids[i];
-      const d = a.pos.distanceTo(shipPos) - a.radius;
-      if (d > range) continue;
-      _v1.copy(a.pos).sub(shipPos).normalize();
-      if (_v1.dot(shipFwd) < 0.84) continue;
-      if (d < bestDist) {
-        bestDist = d;
-        bestPos = a.pos;
-        bestAstIdx = i;
-        bestWreckIdx = -1;
-      }
-    }
-
-    const beamOrigin = _v2.copy(shipPos).addScaledVector(shipFwd, 5.2 * shipScale);
-    let beamEnd: THREE.Vector3;
-    let hitting = false;
-
-    if (bestWreckIdx >= 0 && bestPos) {
-      const w = this.wrecks[bestWreckIdx];
-      hitting = true;
-      w.progress = Math.min(1, w.progress + dt * 0.34 * this.stats.miningPower);
-      this.miningTargetName = w.name;
-      this.miningProgress = w.progress;
-      beamEnd = bestPos;
-
-      if (w.progress >= 1 && !w.looted) {
-        w.looted = true;
-        this.spawnExplosion(w.pos, 22, 0x34d399, false);
-        this.scatterLoot(w.pos, w.yields, 'wreck', hashInt(this.systemSeed + bestWreckIdx * 1009));
-        this.callbacks.onWreckLooted();
-      }
-    } else if (bestAstIdx >= 0 && bestPos) {
-      const a = this.asteroids[bestAstIdx];
-      hitting = true;
-      this.miningTargetName = a.name;
-      this.miningProgress = 1 - Math.max(0, a.hp / a.maxHp);
-      beamEnd = bestPos;
-      this.damageAsteroid(bestAstIdx, 42 * this.stats.miningPower * dt);
-    } else {
-      beamEnd = _v3.copy(beamOrigin).addScaledVector(shipFwd, range * 0.55);
-    }
-
-    const beamLen = Math.max(4, beamOrigin.distanceTo(beamEnd));
-    this.beamGroup.visible = true;
-    this.beamGroup.position.copy(beamOrigin);
-    this.beamGroup.lookAt(beamEnd);
-    this.beamOuter.scale.set(1 + 0.14 * Math.sin(this.elapsed * 24), 1 + 0.14 * Math.cos(this.elapsed * 24), beamLen);
-    this.beamInner.scale.set(1, 1, beamLen);
-    this.beamImpact.visible = hitting;
-    this.beamImpact.position.set(0, 0, beamLen);
-    this.beamImpact.scale.setScalar(0.85 + 0.35 * Math.sin(this.elapsed * 30));
-
-    this.audio.setMiningBeam(true, hitting);
-  }
 
   private updateEnemies(
     dt: number,
@@ -2317,11 +2641,21 @@ export class CombatWorld {
           }
           if (hit) continue;
         }
-        // Lasers can also chip mineable asteroids
-        for (let j = this.asteroids.length - 1; j >= 0; j--) {
+        // Bolts spark off solid asteroids & wrecks (no mining)
+        for (let j = 0; j < this.asteroids.length; j++) {
           const a = this.asteroids[j];
-          if (b.pos.distanceToSquared(a.pos) <= (a.radius + 5) * (a.radius + 5)) {
-            this.damageAsteroid(j, b.damage * 0.45);
+          if (b.pos.distanceToSquared(a.pos) <= (a.radius + 4) * (a.radius + 4)) {
+            this.spawnFireParticle(b.pos, _v4.copy(b.dir).multiplyScalar(-24), 2.5, 5.8, 0xfffbeb, 0xf59e0b, 0.24, 0.85, 2.5);
+            b.active = false;
+            hit = true;
+            break;
+          }
+        }
+        if (hit) continue;
+        for (let j = 0; j < this.wrecks.length; j++) {
+          const w = this.wrecks[j];
+          if (b.pos.distanceToSquared(w.pos) <= (w.radius + 3) * (w.radius + 3)) {
+            this.spawnFireParticle(b.pos, _v4.copy(b.dir).multiplyScalar(-24), 2.8, 6.2, 0xfffbeb, 0xf59e0b, 0.26, 0.88, 2.5);
             b.active = false;
             break;
           }
@@ -2427,8 +2761,9 @@ export class CombatWorld {
     }
   }
 
-  private updateLootPods(dt: number, shipPos: THREE.Vector3, tractorActive: boolean): void {
-    const pullRange = tractorActive ? this.stats.tractorRange : 135;
+  private updateLootPods(dt: number, shipPos: THREE.Vector3, _tractorActive: boolean): void {
+    // Passive magnetic pickup range scales with the Aimant & Soute upgrade branch
+    const pullRange = Math.max(195, this.stats.tractorRange * 0.65);
     for (let i = 0; i < MAX_LOOT_PODS; i++) {
       const p = this.lootPods[i];
       if (!p.active) continue;
@@ -2444,7 +2779,7 @@ export class CombatWorld {
       const dist = p.pos.distanceTo(shipPos);
       if (dist < pullRange) {
         _v1.copy(shipPos).sub(p.pos).divideScalar(Math.max(1, dist));
-        const pullSpeed = tractorActive ? 210 : 88;
+        const pullSpeed = dist < 110 ? 190 : 120;
         p.vel.lerp(_v1.multiplyScalar(pullSpeed), 1 - Math.exp(-5.0 * dt));
       }
 
@@ -2465,30 +2800,33 @@ export class CombatWorld {
   }
 
   private updateExplosions(dt: number): void {
-    for (let i = 0; i < MAX_EXPLOSIONS; i++) {
-      const fx = this.explosions[i];
-      if (!fx.active) continue;
-      fx.age += dt;
-      if (fx.age >= fx.duration) {
-        fx.active = false;
-      }
-    }
     for (let i = 0; i < MAX_MUZZLES; i++) {
       const mf = this.muzzles[i];
       if (!mf.active) continue;
       mf.age += dt;
       if (mf.age >= mf.duration) mf.active = false;
     }
-    for (let i = 0; i < MAX_TRAILS; i++) {
-      const tr = this.trails[i];
-      if (!tr.active) continue;
-      tr.age += dt;
-      if (tr.age >= tr.duration) {
-        tr.active = false;
+    for (let i = 0; i < MAX_FIRE_PARTICLES; i++) {
+      const p = this.fireParticles[i];
+      if (!p.active) continue;
+      p.age += dt;
+      if (p.age >= p.duration) {
+        p.active = false;
         continue;
       }
-      tr.pos.addScaledVector(tr.vel, dt);
-      tr.vel.multiplyScalar(Math.exp(-2.2 * dt));
+      p.pos.addScaledVector(p.vel, dt);
+      p.vel.multiplyScalar(Math.exp(-p.drag * dt));
+    }
+    for (let i = 0; i < MAX_SMOKE_PARTICLES; i++) {
+      const p = this.smokeParticles[i];
+      if (!p.active) continue;
+      p.age += dt;
+      if (p.age >= p.duration) {
+        p.active = false;
+        continue;
+      }
+      p.pos.addScaledVector(p.vel, dt);
+      p.vel.multiplyScalar(Math.exp(-p.drag * dt));
     }
   }
 
@@ -2576,26 +2914,6 @@ export class CombatWorld {
     this.missileGlowInst.instanceMatrix.needsUpdate = true;
     if (this.missileGlowInst.instanceColor) this.missileGlowInst.instanceColor.needsUpdate = true;
 
-    // Missile contrails & plasma explosion sparks
-    for (let i = 0; i < MAX_TRAILS; i++) {
-      const tr = this.trails[i];
-      if (!tr.active) {
-        _mat.makeScale(0, 0, 0);
-        this.trailInst.setMatrixAt(i, _mat);
-      } else {
-        const t = tr.age / tr.duration;
-        const sc = tr.baseScale * (0.65 + t * 1.85) * (1 - t * 0.45);
-        _quat.identity();
-        _scale.set(sc, sc, sc);
-        _mat.compose(tr.pos, _quat, _scale);
-        this.trailInst.setMatrixAt(i, _mat);
-        _color.copy(tr.color).multiplyScalar(Math.max(0.02, (1 - t) * (1 - t)));
-        this.trailInst.setColorAt(i, _color);
-      }
-    }
-    this.trailInst.instanceMatrix.needsUpdate = true;
-    if (this.trailInst.instanceColor) this.trailInst.instanceColor.needsUpdate = true;
-
     // Loot pods
     for (let i = 0; i < MAX_LOOT_PODS; i++) {
       const p = this.lootPods[i];
@@ -2615,40 +2933,57 @@ export class CombatWorld {
     this.lootInst.instanceMatrix.needsUpdate = true;
     if (this.lootInst.instanceColor) this.lootInst.instanceColor.needsUpdate = true;
 
-    // Multi-stage Fireball + Expanding 3D Shockwave Ring
-    for (let i = 0; i < MAX_EXPLOSIONS; i++) {
-      const fx = this.explosions[i];
-      if (!fx.active) {
-        _mat.makeScale(0, 0, 0);
-        this.explosionInst.setMatrixAt(i, _mat);
-        this.shockwaveInst.setMatrixAt(i, _mat);
+    // Upload soft additive fire/spark particle attributes
+    for (let i = 0; i < MAX_FIRE_PARTICLES; i++) {
+      const p = this.fireParticles[i];
+      const i3 = i * 3;
+      if (!p.active) {
+        this.fireSizeArr[i] = 0;
+        this.fireAlphaArr[i] = 0;
       } else {
-        const t = fx.age / fx.duration;
-        const sc = fx.maxScale * Math.sin(Math.min(1, t) * Math.PI * 0.85);
-        _quat.identity();
-        _scale.set(sc, sc, sc);
-        _mat.compose(fx.pos, _quat, _scale);
-        this.explosionInst.setMatrixAt(i, _mat);
-        _color.copy(fx.color).multiplyScalar(Math.max(0.05, (1 - t) * 1.45));
-        this.explosionInst.setColorAt(i, _color);
-
-        if (fx.hasShockwave) {
-          const ringScale = fx.maxScale * (0.35 + Math.pow(t, 0.55) * 2.35);
-          _scale.set(ringScale, ringScale, ringScale * (1 - t * 0.65));
-          _mat.compose(fx.pos, fx.tiltQuat, _scale);
-          this.shockwaveInst.setMatrixAt(i, _mat);
-          _color.copy(fx.color).multiplyScalar(Math.max(0.02, Math.pow(1 - t, 1.35) * 1.6));
-          this.shockwaveInst.setColorAt(i, _color);
-        } else {
-          _mat.makeScale(0, 0, 0);
-          this.shockwaveInst.setMatrixAt(i, _mat);
-        }
+        const t = Math.min(1, p.age / p.duration);
+        this.firePosArr[i3] = p.pos.x;
+        this.firePosArr[i3 + 1] = p.pos.y;
+        this.firePosArr[i3 + 2] = p.pos.z;
+        this.fireSizeArr[i] = p.startSize + (p.endSize - p.startSize) * Math.pow(t, 0.65);
+        this.fireAlphaArr[i] = p.alpha * Math.pow(1 - t, 1.45);
+        _color.copy(p.color).lerp(p.endColor, t);
+        this.fireColorArr[i3] = _color.r;
+        this.fireColorArr[i3 + 1] = _color.g;
+        this.fireColorArr[i3 + 2] = _color.b;
       }
     }
-    this.explosionInst.instanceMatrix.needsUpdate = true;
-    if (this.explosionInst.instanceColor) this.explosionInst.instanceColor.needsUpdate = true;
-    this.shockwaveInst.instanceMatrix.needsUpdate = true;
-    if (this.shockwaveInst.instanceColor) this.shockwaveInst.instanceColor.needsUpdate = true;
+    (this.fireGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    (this.fireGeo.attributes.aSize as THREE.BufferAttribute).needsUpdate = true;
+    (this.fireGeo.attributes.aAlpha as THREE.BufferAttribute).needsUpdate = true;
+    (this.fireGeo.attributes.aColor as THREE.BufferAttribute).needsUpdate = true;
+
+    // Upload billowing translucent smoke particle attributes
+    for (let i = 0; i < MAX_SMOKE_PARTICLES; i++) {
+      const p = this.smokeParticles[i];
+      const i3 = i * 3;
+      if (!p.active) {
+        this.smokeSizeArr[i] = 0;
+        this.smokeAlphaArr[i] = 0;
+      } else {
+        const t = Math.min(1, p.age / p.duration);
+        this.smokePosArr[i3] = p.pos.x;
+        this.smokePosArr[i3 + 1] = p.pos.y;
+        this.smokePosArr[i3 + 2] = p.pos.z;
+        this.smokeSizeArr[i] = p.startSize + (p.endSize - p.startSize) * Math.pow(t, 0.55);
+        const fadeIn = Math.min(1, t * 5.0);
+        const fadeOut = Math.pow(1 - t, 1.65);
+        this.smokeAlphaArr[i] = p.alpha * fadeIn * fadeOut;
+        _color.copy(p.color).lerp(p.endColor, t);
+        this.smokeColorArr[i3] = _color.r;
+        this.smokeColorArr[i3 + 1] = _color.g;
+        this.smokeColorArr[i3 + 2] = _color.b;
+      }
+    }
+    (this.smokeGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    (this.smokeGeo.attributes.aSize as THREE.BufferAttribute).needsUpdate = true;
+    (this.smokeGeo.attributes.aAlpha as THREE.BufferAttribute).needsUpdate = true;
+    (this.smokeGeo.attributes.aColor as THREE.BufferAttribute).needsUpdate = true;
   }
 
   private projectToScreen(
@@ -2813,39 +3148,7 @@ export class CombatWorld {
       }
     }
 
-    // Closest 4 mineable asteroids on screen (keeps HUD clean and readable!)
-    const nearAst = this.asteroids
-      .map((a) => ({ a, dist: a.pos.distanceTo(shipPos) }))
-      .filter((x) => x.dist <= 1350)
-      .sort((u, v) => u.dist - v.dist)
-      .slice(0, 4);
-    for (let i = 0; i < nearAst.length; i++) {
-      const { a, dist } = nearAst[i];
-      const p = this.projectToScreen(a.pos, camera);
-      if (p.onScreen) {
-        markers.push({
-          id: a.id,
-          kind: 'asteroid',
-          label: a.name,
-          distanceLabel: formatShortDist(dist),
-          onScreen: true,
-          screenX: p.sx,
-          screenY: p.sy,
-          edgeX: p.ex,
-          edgeY: p.ey,
-          angleDeg: p.angleDeg,
-          hpRatio: Math.max(0, a.hp / a.maxHp),
-          shieldRatio: 0,
-          isLocked: a.id === this.manualTargetId,
-          colorHex: a.kind === 'plasma' ? '#F59E0B' : a.kind === 'silicium' ? '#38BDF8' : '#34D399',
-        });
-      }
-      radarBlips.push({
-        x: a.pos.x - shipPos.x,
-        z: a.pos.z - shipPos.z,
-        kind: 'asteroid',
-      });
-    }
+    // Asteroids remain scenic solid obstacles (mining labels/markers removed)
 
     // Salvage recovery beacon marker (lost cargo after death)
     for (let i = 0; i < MAX_LOOT_PODS; i++) {
@@ -2941,8 +3244,11 @@ export class CombatWorld {
     this.clearDynamicEntities();
     for (let i = 0; i < this.sharedGeos.length; i++) this.sharedGeos[i].dispose();
     for (let i = 0; i < this.sharedMats.length; i++) this.sharedMats[i].dispose();
+    for (let i = 0; i < this.sharedTextures.length; i++) this.sharedTextures[i].dispose();
     this.sharedGeos.length = 0;
     this.sharedMats.length = 0;
+    this.sharedTextures.length = 0;
+    this.navSpriteMats.clear();
     this.audio.setMiningBeam(false, false);
   }
 }

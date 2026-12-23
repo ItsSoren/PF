@@ -1027,7 +1027,7 @@ export function buildSpacecraft(
   }
   const bellyWhipGeo = trackGeo(new THREE.CylinderGeometry(0.009, 0.018, 0.56, 8));
   const bellyWhip = new THREE.Mesh(bellyWhipGeo, engineMetalMat);
-  bellyWhip.position.set(0, -0.44, 2.52);
+  bellyWhip.position.set(0, -0.24, 2.52);
   bellyWhip.rotation.x = -0.58;
   cargoBayModule.add(bellyWhip);
 
@@ -1969,9 +1969,9 @@ export function buildSpacecraft(
 
   const rcsBrakeL = makeRcs(-2.62, 0.04, -6.46, -Math.PI / 2, 0, 0);
   const rcsBrakeR = makeRcs(2.62, 0.04, -6.46, -Math.PI / 2, 0, 0);
-  // Placed cleanly on outer faces of the new wingtip stabilizer pods so jets never clip the wings
-  const rcsLeft = makeRcs(-5.52, 0.22, 2.12, 0, 0, Math.PI / 2);
-  const rcsRight = makeRcs(5.52, 0.22, 2.12, 0, 0, -Math.PI / 2);
+  // Placed cleanly flush on outer faces of the wingtip stabilizer pods so jets never float or clip
+  const rcsLeft = makeRcs(-5.48, 0.04, 2.12, 0, 0, Math.PI / 2);
+  const rcsRight = makeRcs(5.48, 0.04, 2.12, 0, 0, -Math.PI / 2);
   const rcsUpL = makeRcs(-2.62, 0.48, -3.6, 0, 0, 0);
   const rcsUpR = makeRcs(2.62, 0.48, -3.6, 0, 0, 0);
   const rcsDownL = makeRcs(-2.62, -0.46, -3.6, Math.PI, 0, 0);

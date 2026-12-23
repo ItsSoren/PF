@@ -855,10 +855,10 @@ export class ProceduralPlanet {
         color: 0xffffff,
         map: rockAlbedoTex ?? null,
         bumpMap: rockBumpTex ?? sharedTextures.rockDetailBump,
-        bumpScale: 0.22,
+        bumpScale: 0.55,
         roughness: 0.90,
         metalness: 0.08,
-        envMapIntensity: 0.22,
+        envMapIntensity: 0.34,
       });
       this.materialsToDispose.push(rockMat);
 
@@ -1622,6 +1622,13 @@ export class ProceduralPlanet {
 
     const mat = new THREE.Matrix4().lookAt(new THREE.Vector3(0, 0, 0), forward, bestDir);
     return { offsetFromPlanet, quaternion: new THREE.Quaternion().setFromRotationMatrix(mat) };
+  }
+
+  public setLowQualityShader(low: boolean): void {
+    const val = low ? 1.0 : 0.0;
+    if (this.orbitalMat.uniforms.uIsMobile) this.orbitalMat.uniforms.uIsMobile.value = val;
+    if (this.terrainMat.uniforms.uIsMobile) this.terrainMat.uniforms.uIsMobile.value = val;
+    if (this.cloudMat?.uniforms.uIsMobile) this.cloudMat.uniforms.uIsMobile.value = val;
   }
 
   public dispose(): void {

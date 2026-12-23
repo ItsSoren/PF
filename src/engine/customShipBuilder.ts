@@ -1326,12 +1326,12 @@ export function buildCustomSpacecraft(
     const outZ = wingtipPos.z + seedRange(303, 0.15, 0.75);
     const outR = thrLvl >= 13 ? 0.78 : 0.66;
     for (const s of [-1, 1]) {
-      // Armored booster pod housing + pylon cuff + leading intake collar
+      // Armored booster pod housing + pylon strut anchored into main wing (never floats!)
       stamp(buckets.midArmor, bevelPlateGeo, s * outX, outY, outZ - 0.55, 0, 0, 0, 0.68 * outR, 0.64 * outR, 2.3 * outR);
       stamp(buckets.ceramic, bevelPlateGeo, s * outX, outY, outZ - 1.55 * outR, 0, 0, 0, 0.72 * outR, 0.56 * outR, 0.42 * outR);
       stamp(buckets.accent, bevelPlateGeo, s * outX, outY + 0.36 * outR, outZ - 0.45, 0, 0, 0, 0.32 * outR, 0.08 * outR, 1.45 * outR);
-      // Connecting pylon strut into main wing
-      stamp(buckets.ceramic, bevelPlateGeo, s * (outX - 0.42), outY, outZ - 0.35, 0, 0, 0, 0.75, 0.22, 1.15);
+      const pylonSpan = Math.max(0.95, Math.abs(outX - wingtipPos.x * 0.56) + 0.65);
+      stamp(buckets.ceramic, bevelPlateGeo, s * (outX - pylonSpan * 0.46), outY, outZ - 0.35, 0, 0, 0, pylonSpan, 0.24, 1.25);
       mainEngineAnchors.push({ x: s * outX, y: outY, z: outZ + 0.45 * outR, radius: outR, outboard: true });
     }
   }
@@ -2044,20 +2044,42 @@ export function buildCustomSpacecraft(
     const iz = Math.max(minOccIz, Math.min(maxOccIz, Math.round(targetZ / DZ + (SHIP_GRID - 1) * 0.5)));
     const iy = Math.max(minOccIy, Math.min(maxOccIy, Math.round((SHIP_GRID - 1) * 0.5 - targetY / DY)));
 
-    // Scan outward on +X at (iy, iz) so the pod seats cleanly against the actual hull surface
-    let mountX = halfSpanX * spec.xFrac;
-    for (let ix = SHIP_GRID - 1; ix >= gridHalf; ix--) {
-      if (occ[vIndex(ix, iy, iz)]) {
-        mountX = cellCenterX(ix) + DX * 0.52;
-        break;
+    // Scan outward on +X near (iy, iz) so every pod seats solidly onto occupied hull voxels
+    let foundIx = -1;
+    let foundIy = iy;
+    let foundIz = iz;
+    for (let dzOff = 0; dzOff <= 4 && foundIx < 0; dzOff++) {
+      for (const sgnZ of dzOff === 0 ? [0] : [-1, 1]) {
+        const cz = Math.max(minOccIz, Math.min(maxOccIz, iz + dzOff * sgnZ));
+        for (let dyOff = 0; dyOff <= 3 && foundIx < 0; dyOff++) {
+          for (const sgnY of dyOff === 0 ? [0] : [-1, 1]) {
+            const cy = Math.max(minOccIy, Math.min(maxOccIy, iy + dyOff * sgnY));
+            for (let ix = SHIP_GRID - 1; ix >= gridHalf; ix--) {
+              if (occ[vIndex(ix, cy, cz)]) {
+                foundIx = ix;
+                foundIy = cy;
+                foundIz = cz;
+                break;
+              }
+            }
+          }
+        }
       }
     }
-    const clampedX = Math.max(0.85, Math.min(halfSpanX + 0.55, mountX));
-    const mountY = Math.max(minHullY - 0.18, Math.min(maxHullY + 0.22, targetY));
-    const mountZ = Math.max(frontHullZ + 0.35, targetZ);
 
-    mountBlasterPod(-clampedX, mountY, mountZ, cal);
-    mountBlasterPod(clampedX, mountY, mountZ, cal);
+    const anchorX = foundIx >= 0 ? cellCenterX(foundIx) : Math.max(0.85, halfSpanX * 0.6);
+    const mountX = Math.max(0.85, anchorX + DX * 0.55);
+    const mountY = foundIx >= 0 ? cellCenterY(foundIy) : Math.max(minHullY, Math.min(maxHullY, targetY));
+    const mountZ = foundIx >= 0 ? cellCenterZ(foundIz) : Math.max(frontHullZ + 0.35, targetZ);
+
+    // Armored mounting pylon joining blaster housing solidly into the hull flank
+    const pylonW = Math.max(0.45, Math.abs(mountX - anchorX) + 0.36);
+    for (const s of [-1, 1]) {
+      stamp(buckets.ceramic, bevelPlateGeo, s * (mountX - pylonW * 0.42), mountY, mountZ + 0.25 * cal, 0, 0, 0, pylonW, 0.22 * cal, 0.92 * cal);
+    }
+
+    mountBlasterPod(-mountX, mountY, mountZ, cal);
+    mountBlasterPod(mountX, mountY, mountZ, cal);
   }
 
   // =========================================================================

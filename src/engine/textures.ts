@@ -271,8 +271,8 @@ export function createSpaceTextures(seed: number, maxAnisotropy: number): SpaceT
   const thrusterPlume = new THREE.CanvasTexture(pCanvas);
   thrusterPlume.colorSpace = THREE.SRGBColorSpace;
 
-  // 5. Realistic dark carbonaceous/silicate asteroid maps (stratified grain + micro-pit craters)
-  const rSize = 256;
+  // 5. Realistic carbonaceous/silicate asteroid maps (stratified grain, fractures, layered impact craters)
+  const rSize = 512;
   const rAlbedoCanvas = document.createElement('canvas');
   rAlbedoCanvas.width = rSize;
   rAlbedoCanvas.height = rSize;
@@ -286,13 +286,16 @@ export function createSpaceTextures(seed: number, maxAnisotropy: number): SpaceT
   const rbData = rbctx.createImageData(rSize, rSize);
   const rSeed = hashIntegers(seed, 555);
   const rngCrater = new SeededRng(hashIntegers(seed, 881));
-  const craters: Array<{ u: number; v: number; r: number; d: number }> = [];
-  for (let c = 0; c < 18; c++) {
+  const craters: Array<{ u: number; v: number; r: number; d: number; phase: number }> = [];
+  for (let c = 0; c < 42; c++) {
+    const isLarge = c < 12;
+    const isMid = c < 26;
     craters.push({
       u: rngCrater.range(0, 1),
       v: rngCrater.range(0, 1),
-      r: rngCrater.range(0.035, 0.115),
-      d: rngCrater.range(0.28, 0.62),
+      r: isLarge ? rngCrater.range(0.065, 0.13) : isMid ? rngCrater.range(0.028, 0.062) : rngCrater.range(0.012, 0.028),
+      d: isLarge ? rngCrater.range(0.38, 0.68) : isMid ? rngCrater.range(0.28, 0.56) : rngCrater.range(0.2, 0.44),
+      phase: rngCrater.range(0, Math.PI * 2),
     });
   }
 
@@ -304,14 +307,20 @@ export function createSpaceTextures(seed: number, maxAnisotropy: number): SpaceT
     for (let x = 0; x < rSize; x++) {
       const un = x / rSize;
       const uAng = un * Math.PI * 2;
-      const sx = Math.cos(uAng) * 1.4;
-      const sy = Math.sin(uAng) * 1.4;
-      const sz = cv * 1.4;
-      const sw = sv * 1.4;
+      const sx = Math.cos(uAng) * 1.45;
+      const sy = Math.sin(uAng) * 1.45;
+      const sz = cv * 1.45;
+      const sw = sv * 1.45;
       const n1 = hashNoise3(sx * 1.9 + sw * 0.4, sy * 1.9, sz * 1.9, rSeed);
       const n2 = hashNoise3(sx * 4.8 - sw * 0.9, sy * 4.8 + sz * 0.6, sw * 4.8, rSeed + 19);
-      const n3 = hashNoise3(sx * 11.2, sy * 11.2 + sw * 1.2, sz * 11.2, rSeed + 47);
-      const strata = 0.5 + 0.5 * Math.sin(sz * 4.6 + n1 * 3.8);
+      const n3 = hashNoise3(sx * 11.4, sy * 11.4 + sw * 1.2, sz * 11.4, rSeed + 47);
+      const n4 = hashNoise3(sx * 25.0 + sz * 0.8, sy * 25.0 - sw * 1.1, sw * 25.0, rSeed + 83);
+      const n5 = hashNoise3(sx * 52.0 - sw * 0.7, sy * 52.0 + sz * 0.9, sz * 52.0, rSeed + 131);
+      const strata = 0.5 + 0.5 * Math.sin(sz * 5.2 + n1 * 4.4 + n2 * 1.4);
+      // Ridged fracture veins for realistic stony cleavage cracks
+      const crackRaw = Math.abs(n2 * 2.0 - 1.0);
+      const crack = Math.pow(Math.max(0, 1.0 - crackRaw * 3.4), 2.5);
+      const fineCrack = Math.pow(Math.max(0, 1.0 - Math.abs(n3 * 2.0 - 1.0) * 4.2), 2.4) * 0.55;
 
       let craterDip = 0;
       let craterRim = 0;
@@ -321,27 +330,46 @@ export function createSpaceTextures(seed: number, maxAnisotropy: number): SpaceT
         if (du > 0.5) du = 1 - du;
         let dv = Math.abs(vn - cr.v);
         if (dv > 0.5) dv = 1 - dv;
-        const d = Math.hypot(du, dv) / cr.r;
-        if (d < 1.35) {
-          if (d < 0.85) {
-            craterDip += (1 - (d / 0.85) * (d / 0.85)) * cr.d;
-          } else {
-            const rimT = 1 - Math.abs(d - 1.0) / 0.35;
-            if (rimT > 0) craterRim += rimT * cr.d * 0.32;
+        const dist = Math.hypot(du, dv);
+        const maxRange = cr.r * 1.38;
+        if (dist < maxRange) {
+          const ang = Math.atan2(vn - cr.v, un - cr.u);
+          const wobble = 1 + 0.08 * Math.sin(ang * 3 + cr.phase) + 0.05 * Math.cos(ang * 5 - cr.phase * 1.4);
+          const d = (dist / cr.r) * wobble;
+          if (d < 0.88) {
+            const inner = d / 0.88;
+            // Steep terraced inner crater wall with slightly flattened floor
+            const bowl = 1 - Math.pow(inner, 2.35);
+            const terrace = Math.sin(inner * 10.5) * 0.035 * (1 - inner);
+            craterDip += Math.max(0, bowl + terrace) * cr.d;
+          } else if (d < 1.34) {
+            const rimT = 1 - Math.abs(d - 0.99) / 0.35;
+            if (rimT > 0) craterRim += Math.pow(rimT, 1.65) * cr.d * 0.42;
           }
         }
       }
 
-      const rawH = n1 * 0.44 + n2 * 0.28 + n3 * 0.14 + strata * 0.14 - craterDip * 0.48 + craterRim * 0.4;
+      const rawH =
+        n1 * 0.32 +
+        n2 * 0.24 +
+        n3 * 0.16 +
+        n4 * 0.10 +
+        n5 * 0.06 +
+        strata * 0.12 -
+        crack * 0.22 -
+        fineCrack * 0.12 -
+        craterDip * 0.56 +
+        craterRim * 0.52;
       const h = Math.max(0, Math.min(1, rawH));
 
-      // Authentic dark carbonaceous/regolith tonal range (dusty dark bowls, mineral-lit ridges)
-      const base = 74 + h * 118 - craterDip * 44 + craterRim * 26;
-      const warm = (n1 - 0.5) * 16 + strata * 8;
+      // Mineral regolith contrast: dusty dark fracture crevices, weathered mid-gray rock, bright chipped rims
+      const speck = (n5 - 0.5) * 26;
+      const base = 76 + h * 124 - craterDip * 36 - crack * 28 + craterRim * 34 + speck;
+      const warm = (n1 - 0.5) * 18 + strata * 10 - craterDip * 6;
       const idx = (y * rSize + x) * 4;
       raData.data[idx] = Math.min(255, Math.max(0, Math.round(base + warm)));
-      raData.data[idx + 1] = Math.min(255, Math.max(0, Math.round(base + warm * 0.45)));
-      raData.data[idx + 2] = Math.min(255, Math.max(0, Math.round(base - warm * 0.28 + 3)));
+      raData.data[idx + 1] = Math.min(255, Math.max(0, Math.round(base + warm * 0.48)));
+      raData.data[idx + 2] = Math.min(255, Math.max(0, Math.round(base - warm * 0.24 + 4)));
       raData.data[idx + 3] = 255;
 
       const bVal = Math.min(255, Math.max(0, Math.round(h * 255)));
@@ -359,11 +387,16 @@ export function createSpaceTextures(seed: number, maxAnisotropy: number): SpaceT
   rockAlbedo.wrapS = THREE.RepeatWrapping;
   rockAlbedo.wrapT = THREE.RepeatWrapping;
   rockAlbedo.anisotropy = Math.min(8, maxAnisotropy);
+  rockAlbedo.generateMipmaps = true;
+  rockAlbedo.minFilter = THREE.LinearMipmapLinearFilter;
 
   const rockBump = new THREE.CanvasTexture(rBumpCanvas);
   rockBump.colorSpace = THREE.NoColorSpace;
   rockBump.wrapS = THREE.RepeatWrapping;
   rockBump.wrapT = THREE.RepeatWrapping;
+  rockBump.anisotropy = Math.min(8, maxAnisotropy);
+  rockBump.generateMipmaps = true;
+  rockBump.minFilter = THREE.LinearMipmapLinearFilter;
 
   return {
     starCorona,

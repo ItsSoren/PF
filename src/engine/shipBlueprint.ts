@@ -36,6 +36,9 @@ export const CLOUD_SHIP_DIGITS_V3 = 111;
 export const CUSTOM_SHIP_DIGITS_V4 = 389;
 export const CLOUD_SHIP_DIGITS_V5 = 129;
 export const MAX_SHIP_CODE_LEN = 400;
+export const MIN_SHIP_BLASTERS = 2;
+export const MAX_SHIP_BLASTERS = 8;
+export const MAX_SHIP_MISSILES = 6;
 
 export const THRUSTER_TINTS = [
   '#F59E0B', // 0: Ambre fusion (Éole-X)
@@ -402,13 +405,95 @@ const CATAMARAN_FRONT = parseMask24([
   '........................',
 ]);
 
+// Faithful sleek 24×24 silhouette of the hero Éole-X catamaran (slim twin booms, narrow bridge, swept gull-wings)
+const EOLEX_TOP = parseMask24([
+  '........................',
+  '........................',
+  '......#..........#......',
+  '.....###........###.....',
+  '.....###........###.....',
+  '.....###........###.....',
+  '.....###...##...###.....',
+  '.....###..####..###.....',
+  '.....###..####..###.....',
+  '.....###..####..###.....',
+  '.....##############.....',
+  '...##################...',
+  '..####################..',
+  '.######################.',
+  '.###.###..####..###.###.',
+  '.....###..####..###.....',
+  '.....###..####..###.....',
+  '.....###...##...###.....',
+  '.....###........###.....',
+  '......#..........#......',
+  '........................',
+  '........................',
+  '........................',
+  '........................',
+]);
+
+const EOLEX_SIDE = parseMask24([
+  '........................',
+  '........................',
+  '........................',
+  '........................',
+  '........................',
+  '........................',
+  '........................',
+  '........................',
+  '..........######........',
+  '........##########......',
+  '......#############.....',
+  '..##################....',
+  '..##################....',
+  '....###############.....',
+  '.......##########.......',
+  '..........#####.........',
+  '........................',
+  '........................',
+  '........................',
+  '........................',
+  '........................',
+  '........................',
+  '........................',
+  '........................',
+]);
+
+const EOLEX_FRONT = parseMask24([
+  '........................',
+  '........................',
+  '........................',
+  '........................',
+  '........................',
+  '........................',
+  '........................',
+  '........................',
+  '..........####..........',
+  '.........######.........',
+  '........########........',
+  '.####..##########..####.',
+  '.######################.',
+  '...###..########..###...',
+  '....##...######...##....',
+  '..........####..........',
+  '........................',
+  '........................',
+  '........................',
+  '........................',
+  '........................',
+  '........................',
+  '........................',
+  '........................',
+]);
+
 export const SHIP_PRESETS: Record<ShipPresetKey, CustomShipBlueprint> = {
   eolex: {
     mode: 'default',
     presetName: 'Éole-X',
-    top: CATAMARAN_TOP.slice(),
-    side: CATAMARAN_SIDE.slice(),
-    front: CATAMARAN_FRONT.slice(),
+    top: EOLEX_TOP.slice(),
+    side: EOLEX_SIDE.slice(),
+    front: EOLEX_FRONT.slice(),
     detailSeed: 4096,
     primaryColor: '#D8E0EA',
     armorColor: '#5C687A',
@@ -1218,6 +1303,246 @@ export function decodeShipCode(code: string | null | undefined): CustomShipBluep
   return createDefaultBlueprint();
 }
 
+export interface VoxelConnectivityReport {
+  isValid: boolean;
+  hasEmptyHull: boolean;
+  componentCount: number;
+  voxelCount: number;
+  mainVoxelCount: number;
+  detachedVoxelCount: number;
+  /** 2D projection flags marking cells that belong ONLY to detached floating islands. */
+  detachedTop: boolean[];
+  detachedSide: boolean[];
+  detachedFront: boolean[];
+}
+
+/**
+ * Exact 3D 6-connected component check on the carved 24×24×24 ship hull.
+ * Identifies any detached floating voxel islands so the Hangar can highlight and block them.
+ */
+export function analyzeVoxelConnectivity(bp: CustomShipBlueprint): VoxelConnectivityReport {
+  const maskLen = SHIP_GRID * SHIP_GRID;
+  if (bp.mode !== 'custom') {
+    return {
+      isValid: true,
+      hasEmptyHull: false,
+      componentCount: 1,
+      voxelCount: 1080,
+      mainVoxelCount: 1080,
+      detachedVoxelCount: 0,
+      detachedTop: new Array<boolean>(maskLen).fill(false),
+      detachedSide: new Array<boolean>(maskLen).fill(false),
+      detachedFront: new Array<boolean>(maskLen).fill(false),
+    };
+  }
+
+  const G = SHIP_GRID;
+  const total = G * G * G;
+  const occ = new Uint8Array(total);
+  const compId = new Int32Array(total);
+  let voxelCount = 0;
+
+  for (let iy = 0; iy < G; iy++) {
+    for (let iz = 0; iz < G; iz++) {
+      if (!bp.side[iy * G + iz]) continue;
+      for (let ix = 0; ix < G; ix++) {
+        if (bp.top[iz * G + ix] && bp.front[iy * G + ix]) {
+          occ[iy * G * G + iz * G + ix] = 1;
+          voxelCount += 1;
+        }
+      }
+    }
+  }
+
+  if (voxelCount === 0) {
+    return {
+      isValid: false,
+      hasEmptyHull: true,
+      componentCount: 0,
+      voxelCount: 0,
+      mainVoxelCount: 0,
+      detachedVoxelCount: 0,
+      detachedTop: new Array<boolean>(maskLen).fill(false),
+      detachedSide: new Array<boolean>(maskLen).fill(false),
+      detachedFront: new Array<boolean>(maskLen).fill(false),
+    };
+  }
+
+  const queue = new Int32Array(voxelCount);
+  let nextComp = 0;
+  let mainComp = 1;
+  let mainSize = 0;
+
+  for (let i = 0; i < total; i++) {
+    if (!occ[i] || compId[i] !== 0) continue;
+    nextComp += 1;
+    let head = 0;
+    let tail = 0;
+    queue[tail++] = i;
+    compId[i] = nextComp;
+
+    while (head < tail) {
+      const cur = queue[head++];
+      const cx = cur % G;
+      const cz = Math.floor(cur / G) % G;
+      const cy = Math.floor(cur / (G * G));
+
+      if (cx > 0 && occ[cur - 1] && compId[cur - 1] === 0) {
+        compId[cur - 1] = nextComp;
+        queue[tail++] = cur - 1;
+      }
+      if (cx + 1 < G && occ[cur + 1] && compId[cur + 1] === 0) {
+        compId[cur + 1] = nextComp;
+        queue[tail++] = cur + 1;
+      }
+      if (cz > 0 && occ[cur - G] && compId[cur - G] === 0) {
+        compId[cur - G] = nextComp;
+        queue[tail++] = cur - G;
+      }
+      if (cz + 1 < G && occ[cur + G] && compId[cur + G] === 0) {
+        compId[cur + G] = nextComp;
+        queue[tail++] = cur + G;
+      }
+      if (cy > 0 && occ[cur - G * G] && compId[cur - G * G] === 0) {
+        compId[cur - G * G] = nextComp;
+        queue[tail++] = cur - G * G;
+      }
+      if (cy + 1 < G && occ[cur + G * G] && compId[cur + G * G] === 0) {
+        compId[cur + G * G] = nextComp;
+        queue[tail++] = cur + G * G;
+      }
+    }
+
+    if (tail > mainSize) {
+      mainSize = tail;
+      mainComp = nextComp;
+    }
+  }
+
+  const detachedVoxelCount = voxelCount - mainSize;
+  const mainTop = new Uint8Array(maskLen);
+  const mainSide = new Uint8Array(maskLen);
+  const mainFront = new Uint8Array(maskLen);
+  const detTop = new Uint8Array(maskLen);
+  const detSide = new Uint8Array(maskLen);
+  const detFront = new Uint8Array(maskLen);
+
+  if (detachedVoxelCount > 0) {
+    for (let iy = 0; iy < G; iy++) {
+      for (let iz = 0; iz < G; iz++) {
+        for (let ix = 0; ix < G; ix++) {
+          const cid = compId[iy * G * G + iz * G + ix];
+          if (cid === 0) continue;
+          if (cid === mainComp) {
+            mainTop[iz * G + ix] = 1;
+            mainSide[iy * G + iz] = 1;
+            mainFront[iy * G + ix] = 1;
+          } else {
+            detTop[iz * G + ix] = 1;
+            detSide[iy * G + iz] = 1;
+            detFront[iy * G + ix] = 1;
+          }
+        }
+      }
+    }
+  }
+
+  // Flag any 2D cell that projects detached voxels without supporting the main hull
+  const detachedTop = new Array<boolean>(maskLen);
+  const detachedSide = new Array<boolean>(maskLen);
+  const detachedFront = new Array<boolean>(maskLen);
+  for (let i = 0; i < maskLen; i++) {
+    detachedTop[i] = Boolean(detTop[i] && !mainTop[i]);
+    detachedSide[i] = Boolean(detSide[i] && !mainSide[i]);
+    detachedFront[i] = Boolean(detFront[i] && !mainFront[i]);
+  }
+
+  return {
+    isValid: nextComp === 1,
+    hasEmptyHull: false,
+    componentCount: nextComp,
+    voxelCount,
+    mainVoxelCount: mainSize,
+    detachedVoxelCount,
+    detachedTop,
+    detachedSide,
+    detachedFront,
+  };
+}
+
+/** Keeps only the largest 6-connected hull component and removes floating pixels on all 3 masks. */
+export function pruneDetachedVoxels(bp: CustomShipBlueprint): CustomShipBlueprint {
+  if (bp.mode !== 'custom') return bp;
+  const G = SHIP_GRID;
+  const total = G * G * G;
+  const occ = new Uint8Array(total);
+  const compId = new Int32Array(total);
+  let voxelCount = 0;
+
+  for (let iy = 0; iy < G; iy++) {
+    for (let iz = 0; iz < G; iz++) {
+      if (!bp.side[iy * G + iz]) continue;
+      for (let ix = 0; ix < G; ix++) {
+        if (bp.top[iz * G + ix] && bp.front[iy * G + ix]) {
+          occ[iy * G * G + iz * G + ix] = 1;
+          voxelCount += 1;
+        }
+      }
+    }
+  }
+  if (voxelCount === 0) return bp;
+
+  const queue = new Int32Array(voxelCount);
+  let nextComp = 0;
+  let mainComp = 1;
+  let mainSize = 0;
+  for (let i = 0; i < total; i++) {
+    if (!occ[i] || compId[i] !== 0) continue;
+    nextComp += 1;
+    let head = 0;
+    let tail = 0;
+    queue[tail++] = i;
+    compId[i] = nextComp;
+    while (head < tail) {
+      const cur = queue[head++];
+      const cx = cur % G;
+      const cz = Math.floor(cur / G) % G;
+      const cy = Math.floor(cur / (G * G));
+      if (cx > 0 && occ[cur - 1] && compId[cur - 1] === 0) { compId[cur - 1] = nextComp; queue[tail++] = cur - 1; }
+      if (cx + 1 < G && occ[cur + 1] && compId[cur + 1] === 0) { compId[cur + 1] = nextComp; queue[tail++] = cur + 1; }
+      if (cz > 0 && occ[cur - G] && compId[cur - G] === 0) { compId[cur - G] = nextComp; queue[tail++] = cur - G; }
+      if (cz + 1 < G && occ[cur + G] && compId[cur + G] === 0) { compId[cur + G] = nextComp; queue[tail++] = cur + G; }
+      if (cy > 0 && occ[cur - G * G] && compId[cur - G * G] === 0) { compId[cur - G * G] = nextComp; queue[tail++] = cur - G * G; }
+      if (cy + 1 < G && occ[cur + G * G] && compId[cur + G * G] === 0) { compId[cur + G * G] = nextComp; queue[tail++] = cur + G * G; }
+    }
+    if (tail > mainSize) {
+      mainSize = tail;
+      mainComp = nextComp;
+    }
+  }
+
+  const nextTop = new Array<boolean>(G * G).fill(false);
+  const nextSide = new Array<boolean>(G * G).fill(false);
+  const nextFront = new Array<boolean>(G * G).fill(false);
+  for (let iy = 0; iy < G; iy++) {
+    for (let iz = 0; iz < G; iz++) {
+      for (let ix = 0; ix < G; ix++) {
+        if (compId[iy * G * G + iz * G + ix] !== mainComp) continue;
+        nextTop[iz * G + ix] = true;
+        nextSide[iy * G + iz] = true;
+        nextFront[iy * G + ix] = true;
+      }
+    }
+  }
+
+  return {
+    ...cloneBlueprint(bp),
+    top: enforceSymmetry(nextTop),
+    side: nextSide,
+    front: enforceSymmetry(nextFront),
+  };
+}
+
 export interface CustomShipMetrics {
   scale: number;
   camBack: number;
@@ -1227,11 +1552,24 @@ export interface CustomShipMetrics {
   boundingRadius: number;
   voxels: number;
   fillRatio: number;
-  blasterCount: number; // 2, 4, 6, or 8 cannons driven by sculpted volume + global scale
-  blasterCaliber: number; // visual & plasma punch multiplier (0.85..2.1)
+  blasterCount: number; // 2, 4, 6, or 8 cannons capped at MAX_SHIP_BLASTERS
+  maxBlasterCap: number;
+  blasterCapped: boolean;
+  blasterCaliber: number; // visual & plasma punch multiplier (0.85..2.05)
+  missileSlots: number; // 2..6 capped at MAX_SHIP_MISSILES
   widthMeters: number;
   heightMeters: number;
   lengthMeters: number;
+  /** Physical metrics derived directly from sculpted shape, volume, inertia & scale. */
+  massTons: number;
+  inertiaFactor: number;
+  slenderness: number;
+  topSpeedMult: number;
+  accelMult: number;
+  maneuverMult: number;
+  hullArmorMult: number;
+  shieldCapacityMult: number;
+  dpsEstimate: number;
 }
 
 export function computeShipMetrics(bp: CustomShipBlueprint): CustomShipMetrics {
@@ -1243,13 +1581,25 @@ export function computeShipMetrics(bp: CustomShipBlueprint): CustomShipMetrics {
       camLookUp: 1.4,
       cockpitY: 1.18,
       boundingRadius: 7.5,
-      voxels: 1850,
-      fillRatio: 0.134,
+      voxels: 1080,
+      fillRatio: 0.078,
       blasterCount: 2,
+      maxBlasterCap: MAX_SHIP_BLASTERS,
+      blasterCapped: false,
       blasterCaliber: 1.0,
-      widthMeters: 9.4,
-      heightMeters: 4.3,
-      lengthMeters: 14.0,
+      missileSlots: 2,
+      widthMeters: 10.6,
+      heightMeters: 4.2,
+      lengthMeters: 13.8,
+      massTons: 62,
+      inertiaFactor: 1.0,
+      slenderness: 1.86,
+      topSpeedMult: 1.0,
+      accelMult: 1.0,
+      maneuverMult: 1.0,
+      hullArmorMult: 1.0,
+      shieldCapacityMult: 1.0,
+      dpsEstimate: 151,
     };
   }
 
@@ -1258,6 +1608,7 @@ export function computeShipMetrics(bp: CustomShipBlueprint): CustomShipMetrics {
   let minX = SHIP_GRID, maxX = -1;
   let minY = SHIP_GRID, maxY = -1;
   let minZ = SHIP_GRID, maxZ = -1;
+  let sumX = 0, sumY = 0, sumZ = 0;
 
   for (let iy = 0; iy < SHIP_GRID; iy++) {
     for (let iz = 0; iz < SHIP_GRID; iz++) {
@@ -1265,6 +1616,9 @@ export function computeShipMetrics(bp: CustomShipBlueprint): CustomShipMetrics {
       for (let ix = 0; ix < SHIP_GRID; ix++) {
         if (bp.top[iz * SHIP_GRID + ix] && bp.front[iy * SHIP_GRID + ix]) {
           voxels += 1;
+          sumX += ix;
+          sumY += iy;
+          sumZ += iz;
           if (ix < minX) minX = ix;
           if (ix > maxX) maxX = ix;
           if (iy < minY) minY = iy;
@@ -1277,18 +1631,77 @@ export function computeShipMetrics(bp: CustomShipBlueprint): CustomShipMetrics {
   }
 
   const totalCells = SHIP_GRID * SHIP_GRID * SHIP_GRID;
-  const fillRatio = voxels > 0 ? voxels / totalCells : 0.04;
+  const fillRatio = voxels > 0 ? voxels / totalCells : 0.025;
   const cellM = (SHIP_CUBE_METERS / SHIP_GRID) * s;
   const widthMeters = maxX >= minX ? (maxX - minX + 1) * cellM : 4.2 * s;
   const heightMeters = maxY >= minY ? (maxY - minY + 1) * cellM : 2.1 * s;
   const lengthMeters = maxZ >= minZ ? (maxZ - minZ + 1) * cellM : 6.3 * s;
 
-  // Dynamic blaster count (2, 4, 6, 8) scaling smoothly with sculpted voxel volume AND global scale slider
-  const volFactor = Math.pow(Math.max(0.02, fillRatio), 0.40);
+  // Compute exact moment of inertia distribution from occupied 3D voxels around center of mass
+  let inertiaSum = 0;
+  if (voxels > 0) {
+    const comX = sumX / voxels;
+    const comY = sumY / voxels;
+    const comZ = sumZ / voxels;
+    for (let iy = 0; iy < SHIP_GRID; iy++) {
+      for (let iz = 0; iz < SHIP_GRID; iz++) {
+        if (!bp.side[iy * SHIP_GRID + iz]) continue;
+        for (let ix = 0; ix < SHIP_GRID; ix++) {
+          if (bp.top[iz * SHIP_GRID + ix] && bp.front[iy * SHIP_GRID + ix]) {
+            const dx = ix - comX;
+            const dy = iy - comY;
+            const dz = iz - comZ;
+            inertiaSum += dx * dx + dy * dy * 1.15 + dz * dz;
+          }
+        }
+      }
+    }
+  }
+  const rmsGridRadius = voxels > 0 ? Math.sqrt(inertiaSum / voxels) : 5.5;
+  const inertiaFactor = Math.max(0.45, Math.min(2.8, ((rmsGridRadius * cellM) / 4.2)));
+
+  // Real physical mass (metric tons) driven by sculpted volume m³ & global scale cubed
+  const volumeM3 = Math.max(6, voxels * cellM * cellM * cellM);
+  const massTons = Math.max(12, Math.round(volumeM3 * 0.42 + (bp.armorGreebles / DETAIL_MAX) * 8 * s));
+  const refMass = 62;
+  const massRatio = Math.max(0.22, massTons / refMass);
+
+  // Aerodynamic/streamline ratio: slender hulls fly faster than squat cubes
+  const crossSectionAvg = Math.max(1.2, (widthMeters + heightMeters) * 0.5);
+  const slenderness = Math.max(0.55, Math.min(3.8, lengthMeters / crossSectionAvg));
+  const aeroBonus = Math.max(0.84, Math.min(1.18, 0.84 + (slenderness - 0.85) * 0.14));
+
+  // Propulsion slider subtly compensates for heavy builds while preserving real ship feel
+  const thrusterPowerFactor = 0.88 + (bp.thrusterDensity / DETAIL_MAX) * 0.24;
+
+  const topSpeedMult = Math.max(
+    0.58,
+    Math.min(1.36, Math.pow(refMass / massTons, 0.18) * aeroBonus * (0.94 + thrusterPowerFactor * 0.08)),
+  );
+  const accelMult = Math.max(
+    0.50,
+    Math.min(1.40, Math.pow(refMass / massTons, 0.26) * thrusterPowerFactor),
+  );
+  const maneuverMult = Math.max(
+    0.48,
+    Math.min(1.44, Math.pow(1 / Math.max(0.45, inertiaFactor), 0.34) * Math.pow(1 / massRatio, 0.14)),
+  );
+  const hullArmorMult = Math.max(0.76, Math.min(2.15, Math.pow(massRatio, 0.28)));
+  const shieldCapacityMult = Math.max(0.84, Math.min(1.75, Math.pow(massRatio, 0.19)));
+
+  // Dynamic blaster count (2, 4, 6, 8) capped strictly at MAX_SHIP_BLASTERS = 8
+  const volFactor = Math.pow(Math.max(0.02, fillRatio), 0.38);
   const sizeScore = volFactor * s;
-  const blasterCount =
-    sizeScore >= 1.32 ? 8 : sizeScore >= 0.88 ? 6 : sizeScore >= 0.50 ? 4 : 2;
-  const blasterCaliber = Math.max(0.85, Math.min(2.15, 0.72 + sizeScore * 0.64));
+  const rawPairs = sizeScore >= 1.48 ? 5 : sizeScore >= 1.18 ? 4 : sizeScore >= 0.82 ? 3 : sizeScore >= 0.48 ? 2 : 1;
+  const rawDesiredBlasters = rawPairs * 2;
+  const blasterCount = Math.max(MIN_SHIP_BLASTERS, Math.min(MAX_SHIP_BLASTERS, rawDesiredBlasters));
+  const blasterCapped = rawDesiredBlasters > MAX_SHIP_BLASTERS;
+  const blasterCaliber = Math.max(0.85, Math.min(2.05, 0.72 + sizeScore * 0.60));
+  const missileSlots = Math.max(2, Math.min(MAX_SHIP_MISSILES, 1 + Math.round(sizeScore * 2.4)));
+
+  // Base DPS estimate matching CombatWorld salvo math (level 1 lasers)
+  const pairCount = Math.floor(blasterCount / 2);
+  const dpsEstimate = Math.round(18 * (1.55 + (pairCount - 1) * 0.28) * 5.4);
 
   const halfDiag = 0.5 * Math.hypot(widthMeters, heightMeters, lengthMeters);
   const boundingRadius = Math.max(5.5 * s, halfDiag * 1.06);
@@ -1310,10 +1723,22 @@ export function computeShipMetrics(bp: CustomShipBlueprint): CustomShipMetrics {
     voxels,
     fillRatio,
     blasterCount,
+    maxBlasterCap: MAX_SHIP_BLASTERS,
+    blasterCapped,
     blasterCaliber,
+    missileSlots,
     widthMeters,
     heightMeters,
     lengthMeters,
+    massTons,
+    inertiaFactor,
+    slenderness,
+    topSpeedMult,
+    accelMult,
+    maneuverMult,
+    hullArmorMult,
+    shieldCapacityMult,
+    dpsEstimate,
   };
 }
 

@@ -50,7 +50,7 @@ import {
   saveLocalShipBlueprint,
 } from './engine/shipBlueprint';
 import { SpaceEngine } from './engine/spaceEngine';
-import type { FlightTelemetry, TouchFlightInput } from './engine/types';
+import type { FlightTelemetry, QualityMode, TouchFlightInput } from './engine/types';
 import { auth, googleProvider, testFirestoreConnection } from './firebase';
 import {
   AUTO_SAVE_COOLDOWN_MS,
@@ -174,6 +174,7 @@ const INITIAL_TELEMETRY: FlightTelemetry = {
   gyroEnabled: false,
   activeInput: true,
   backend: 'WebGL2',
+  qualityMode: 'auto',
   seedLabel: 'ASTRAEA-001',
   planetName: 'Aurelia IV',
   planetAltitude: '316 km',
@@ -612,7 +613,7 @@ function AstraeaApp() {
         const res = await savePilotProfile(payload, profileExistsRef.current, force);
         refreshStats();
         if (res.quotaHit) {
-          showNotice('Quota quotidien Spark atteint — reprise demain (minuit Pacific).');
+          showNotice('Limite quotidienne atteinte — reprise automatique demain.');
         } else if (res.saved) {
           profileExistsRef.current = true;
           setProfile(payload);
@@ -677,7 +678,7 @@ function AstraeaApp() {
       });
       refreshStats();
       if (res.quotaHit) {
-        showNotice('Quota quotidien Spark atteint — reprise demain (minuit Pacific).');
+        showNotice('Limite quotidienne atteinte — reprise automatique demain.');
       } else if (res.created) {
         setLocalDiscoveries((prev) => prev + 1);
         showNotice(`Système ${t.systemName} inscrit comme première découverte !`);
@@ -937,6 +938,9 @@ function AstraeaApp() {
   const handleToggleAudio = useCallback(() => {
     engineRef.current?.toggleAudio();
   }, []);
+  const handleChangeQuality = useCallback((mode: QualityMode) => {
+    engineRef.current?.setQualityMode(mode);
+  }, []);
   const handleCycleTarget = useCallback(() => engineRef.current?.cycleTarget(), []);
   const handleSelectTarget = useCallback((id: string) => engineRef.current?.selectTargetById(id), []);
   const handleSelectAlly = useCallback((slot: number) => engineRef.current?.selectAllyTarget(slot), []);
@@ -1043,6 +1047,7 @@ function AstraeaApp() {
         onTogglePointerSteer={handleTogglePointerSteer}
         onToggleCameraMode={handleToggleCameraMode}
         onToggleAudio={handleToggleAudio}
+        onChangeQuality={handleChangeQuality}
         onOpenMap={handleOpenMap}
         onOpenNetwork={handleOpenNetwork}
         onOpenHangar={handleOpenHangar}

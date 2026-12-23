@@ -79,6 +79,7 @@ export interface ComputedShipStats {
   maxHull: number;
   hullDamageMult: number;
   thrustMult: number;
+  accelMult: number;
   turnMult: number;
   miningPower: number;
   miningRange: number;
@@ -103,19 +104,19 @@ export const RESOURCE_META: Record<
     label: 'Titane',
     short: 'Ti',
     color: '#CBD5E1',
-    source: 'Astéroïdes rocheux & épaves',
+    source: 'Corsaires, drones & épaves',
   },
   silicium: {
     label: 'Silicium',
     short: 'Si',
     color: '#38BDF8',
-    source: 'Astéroïdes glacés & drones',
+    source: 'Drones aériens & épaves',
   },
   plasma: {
     label: 'Cristal Plasma',
     short: 'Pl',
     color: '#F59E0B',
-    source: 'Veines solaires & pirates',
+    source: 'Pirates & corvettes lourdes',
   },
   quantique: {
     label: 'Noyau Quantique',
@@ -207,10 +208,10 @@ export const UPGRADE_DEFS: UpgradeDefinition[] = [
   },
   {
     key: 'mining',
-    title: 'Rayon Minage, Tracteur & Soute',
-    summary: 'Extraction plus rapide, portée tracteur accrue et soute mieux protégée.',
+    title: 'Aimant de Récupération & Soute',
+    summary: 'Portée d’attraction accrue pour les conteneurs et soute mieux protégée.',
     maxLevel: MAX_UPGRADE_LEVEL,
-    statLabel: (lv) => `×${(1 + (lv - 1) * 0.35).toFixed(2)} minage · ${340 + (lv - 1) * 90} m`,
+    statLabel: (lv) => `${340 + (lv - 1) * 90} m aimant · -${Math.round((0.30 - Math.max(0.14, 0.30 - (lv - 1) * 0.04)) * 100)}% perte`,
     costForLevel: (lv) => ({
       titane: 20 * lv,
       silicium: 24 * lv,
@@ -304,10 +305,13 @@ export function computeShipStats(
   const e = Math.max(1, Math.min(MAX_UPGRADE_LEVEL, upgrades.engines));
   const g = Math.max(1, Math.min(MAX_UPGRADE_LEVEL, upgrades.mining));
 
-  // Subtle ship-size hull/agility character while keeping every custom ship fun
-  const scale = metrics ? metrics.scale : 1;
-  const massBonus = Math.max(0.85, Math.min(1.25, 0.85 + scale * 0.15));
-  const agilityBonus = Math.max(0.86, Math.min(1.18, 1.15 - scale * 0.12));
+  // Real physical flight characteristics derived from ship shape, volume, inertia & size
+  const speedMult = metrics ? metrics.topSpeedMult : 1;
+  const accelMult = metrics ? metrics.accelMult : 1;
+  const agilityBonus = metrics ? metrics.maneuverMult : 1;
+  const hullMassBonus = metrics ? metrics.hullArmorMult : 1;
+  const shieldMassBonus = metrics ? metrics.shieldCapacityMult : 1;
+  const missileBonus = metrics ? Math.max(0, metrics.missileSlots - 2) : 0;
 
   return {
     laserDamage: 18 + (l - 1) * 7,
@@ -317,21 +321,22 @@ export function computeShipStats(
     laserSpeed: 1050 + (l - 1) * 90,
     laserRange: 1750 + (l - 1) * 180,
     missileDamage: 78 + (m - 1) * 28,
-    missileMaxAmmo: 6 + (m - 1) * 2,
+    missileMaxAmmo: 6 + (m - 1) * 2 + missileBonus,
     missileReloadSec: Math.max(4.5, 9.0 - (m - 1) * 1.1),
     missileLockSec: Math.max(0.52, 1.15 - (m - 1) * 0.15),
     missileSpeed: 420 + (m - 1) * 45,
-    maxShield: Math.round((120 + (s - 1) * 45) * massBonus),
+    maxShield: Math.round((120 + (s - 1) * 45) * shieldMassBonus),
     shieldRegenPerSec: 14 + (s - 1) * 5.2,
     shieldDelaySec: Math.max(2.1, 3.8 - (s - 1) * 0.4),
-    maxHull: Math.round((140 + (h - 1) * 55) * massBonus),
+    maxHull: Math.round((140 + (h - 1) * 55) * hullMassBonus),
     hullDamageMult: Math.max(0.7, 1 - (h - 1) * 0.07),
-    thrustMult: 1 + (e - 1) * 0.14,
+    thrustMult: (1 + (e - 1) * 0.14) * speedMult,
     turnMult: (1 + (e - 1) * 0.1) * agilityBonus,
     miningPower: 1 + (g - 1) * 0.35,
     miningRange: 340 + (g - 1) * 90,
     tractorRange: 440 + (g - 1) * 110,
     deathCargoLossRate: Math.max(0.14, 0.30 - (g - 1) * 0.04),
+    accelMult: (1 + (e - 1) * 0.14) * accelMult,
   };
 }
 

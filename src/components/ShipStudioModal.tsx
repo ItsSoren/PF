@@ -1,9 +1,11 @@
 import {
+  AlertTriangle,
   Check,
   Crosshair,
   Dices,
   Eraser,
   Layers,
+  Maximize2,
   Paintbrush,
   RotateCcw,
   Sliders,
@@ -19,6 +21,7 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { buildCustomSpacecraft } from '../engine/customShipBuilder';
 import {
+  analyzeVoxelConnectivity,
   cloneBlueprint,
   COCKPIT_LABELS,
   computeShipMetrics,
@@ -28,7 +31,10 @@ import {
   encodeShipCode,
   FINISH_LABELS,
   LIVERY_LABELS,
+  MAX_SHIP_BLASTERS,
+  MAX_SHIP_MISSILES,
   paintGridLine,
+  pruneDetachedVoxels,
   rollDeterministicSeed,
   SEED_MAX,
   SHIP_GRID,
@@ -98,19 +104,21 @@ const QUICK_COLORS = [
   '#FDE047',
 ];
 
-const PRESET_ORDER: ShipPresetKey[] = ['eolex', 'monolith', 'catamaran', 'arrow', 'delta', 'corvette'];
+const PRESET_ORDER: ShipPresetKey[] = ['eolex', 'catamaran', 'arrow', 'delta', 'corvette', 'monolith'];
 
 interface SilhouetteCanvasProps {
   axis: ShipViewAxis;
   grid: boolean[];
   rowGuide: boolean[]; // active rows from orthogonal view
   colGuide: boolean[]; // active cols from orthogonal view
+  detachedMask?: boolean[]; // cells belonging exclusively to floating detached islands
   brushMode: 'draw' | 'erase';
   brushSize: 1 | 2 | 3;
   mirrorX: boolean;
   fillColor: string;
   compact?: boolean;
   landscapeFit?: boolean;
+  enlarged?: boolean;
   onStrokeStart: () => void;
   onPaintLine: (axis: ShipViewAxis, r0: number, c0: number, r1: number, c1: number, value: boolean) => void;
 }
@@ -121,12 +129,14 @@ function SilhouetteCanvas({
   grid,
   rowGuide,
   colGuide,
+  detachedMask,
   brushMode,
   brushSize,
   mirrorX,
   fillColor,
   compact = false,
   landscapeFit = false,
+  enlarged = false,
   onStrokeStart,
   onPaintLine,
 }: SilhouetteCanvasProps) {
@@ -194,12 +204,19 @@ function SilhouetteCanvas({
       }
     }
 
-    // Filled cells
-    ctx.fillStyle = fillColor;
+    // Filled cells (detached floating island cells highlighted unmistakably in red-orange)
     for (let r = 0; r < SHIP_GRID; r++) {
       for (let c = 0; c < SHIP_GRID; c++) {
-        if (!grid[r * SHIP_GRID + c]) continue;
+        const idx = r * SHIP_GRID + c;
+        if (!grid[idx]) continue;
+        const isDetached = Boolean(detachedMask?.[idx]);
+        ctx.fillStyle = isDetached ? '#fb7185' : fillColor;
         ctx.fillRect(c * cell + 0.4, r * cell + 0.4, cell - 0.8, cell - 0.8);
+        if (isDetached) {
+          ctx.strokeStyle = '#ffe4e6';
+          ctx.lineWidth = Math.max(1, cell * 0.12);
+          ctx.strokeRect(c * cell + 1, r * cell + 1, cell - 2, cell - 2);
+        }
       }
     }
 
@@ -207,8 +224,8 @@ function SilhouetteCanvas({
     for (let i = 1; i < SHIP_GRID; i++) {
       const pos = i * cell;
       const isMajor = i % 4 === 0;
-      ctx.strokeStyle = isMajor ? 'rgba(148, 163, 184, 0.28)' : 'rgba(100, 116, 139, 0.14)';
-      ctx.lineWidth = isMajor ? 0.9 : 0.5;
+      ctx.strokeStyle = isMajor ? 'rgba(148, 163, 184, 0.30)' : 'rgba(100, 116, 139, 0.16)';
+      ctx.lineWidth = isMajor ? 0.95 : 0.55;
       ctx.beginPath();
       ctx.moveTo(pos, 0);
       ctx.lineTo(pos, cssSize);
@@ -228,7 +245,7 @@ function SilhouetteCanvas({
     }
 
     ctx.restore();
-  }, [grid, rowGuide, colGuide, fillColor, mirrorX, meta.symmetric, resizeTick]);
+  }, [grid, rowGuide, colGuide, detachedMask, fillColor, mirrorX, meta.symmetric, resizeTick]);
 
   const resolveCell = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -310,7 +327,9 @@ function SilhouetteCanvas({
         onPointerMove={handleMove}
         onPointerUp={handleUp}
         onPointerCancel={handleUp}
-        className={`aspect-square w-full ${compact ? 'max-w-[200px]' : 'max-w-[264px]'} cursor-crosshair self-center select-none touch-none rounded-[3px] border border-sky-300/25 bg-[#030710]`}
+        className={`aspect-square w-full ${
+          compact ? 'max-w-[240px]' : enlarged ? 'max-w-[460px]' : 'max-w-[360px]'
+        } cursor-crosshair self-center select-none touch-none rounded-[3px] border border-sky-300/30 bg-[#030710]`}
         aria-label={`Grille 24×24 ${meta.title}`}
       />
     </div>
@@ -451,6 +470,7 @@ export function ShipStudioModal({
   const [brushMode, setBrushMode] = useState<'draw' | 'erase'>('draw');
   const [brushSize, setBrushSize] = useState<1 | 2 | 3>(1);
   const [mirrorX, setMirrorX] = useState(true);
+  const [singleViewDesktop, setSingleViewDesktop] = useState(false);
   const [previewLost, setPreviewLost] = useState(false);
 
   const previewMountRef = useRef<HTMLDivElement | null>(null);
@@ -479,6 +499,12 @@ export function ShipStudioModal({
   }, [open, initialBlueprint]);
 
   const metrics = useMemo(() => computeShipMetrics(draft), [draft]);
+  const connectivity = useMemo(() => analyzeVoxelConnectivity(draft), [draft]);
+  const detachedByAxis: Record<ShipViewAxis, boolean[]> = {
+    top: connectivity.detachedTop,
+    side: connectivity.detachedSide,
+    front: connectivity.detachedFront,
+  };
   const shipCode = useMemo(() => encodeShipCode(draft), [draft]);
 
   // Precompute active row/col projections for ghost cross-axis guides
@@ -561,6 +587,11 @@ export function ShipStudioModal({
     },
     [pushHistory],
   );
+
+  const handlePruneDetached = useCallback(() => {
+    pushHistory();
+    setDraft((prev) => pruneDetachedVoxels(prev));
+  }, [pushHistory]);
 
   const updateField = useCallback(<K extends keyof CustomShipBlueprint>(key: K, value: CustomShipBlueprint[K]) => {
     setDraft((prev) => ({ ...prev, mode: 'custom', [key]: value }));
@@ -799,47 +830,99 @@ export function ShipStudioModal({
 
   if (!open) return null;
 
-  const drawPanel = (
-    <div className={isMobileLandscape ? 'space-y-2' : 'space-y-3'}>
-      {/* Prominent Global Scale & Dynamic Blaster Count Bar */}
-      <div className="holo-card rounded-[3px] px-3 py-2">
-        <div className="mb-1 flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
-          <span className="font-medium text-sky-50">
-            Échelle 1:1:1 ·{' '}
-            <span className="font-telemetry text-sky-300">
-              {metrics.widthMeters.toFixed(1)}×{metrics.heightMeters.toFixed(1)}×{metrics.lengthMeters.toFixed(1)} m
-            </span>
-          </span>
-          <span className="inline-flex items-center gap-1 font-telemetry text-[11px] font-semibold text-amber-300">
-            <Crosshair className="h-3 w-3" aria-hidden="true" />
-            {metrics.blasterCount} blasters · {draft.scale.toFixed(2)}×
-          </span>
+  const canApply = connectivity.isValid;
+  const speedMs = Math.round(260 * metrics.topSpeedMult);
+  const turnDegS = Math.round(54 * metrics.maneuverMult);
+  const hullHp = Math.round(140 * metrics.hullArmorMult);
+  const shieldHp = Math.round(120 * metrics.shieldCapacityMult);
+
+  const connectivityBanner = !connectivity.isValid ? (
+    <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-[3px] border border-rose-400/60 bg-rose-950/55 px-2.5 py-1.5 text-[11px] text-rose-100">
+      <span className="inline-flex items-center gap-1.5 font-medium">
+        <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-rose-300" aria-hidden="true" />
+        {connectivity.hasEmptyHull
+          ? 'Coque vide : dessinez au moins un bloc connecté.'
+          : `${connectivity.detachedVoxelCount} bloc${connectivity.detachedVoxelCount > 1 ? 's' : ''} détaché${connectivity.detachedVoxelCount > 1 ? 's' : ''} (${connectivity.componentCount} morceaux) — application bloquée.`}
+      </span>
+      {!connectivity.hasEmptyHull && (
+        <button
+          type="button"
+          onClick={handlePruneDetached}
+          className="rounded-[2px] border border-rose-300/70 bg-rose-500/25 px-2 py-0.5 text-[10.5px] font-semibold text-white hover:bg-rose-500/40"
+        >
+          Retirer les blocs flottants
+        </button>
+      )}
+    </div>
+  ) : null;
+
+  const liveStatsBar = (
+    <div className="holo-card shrink-0 rounded-[3px] px-2.5 py-2">
+      <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 sm:grid-cols-4">
+        <div>
+          <div className="flex items-center justify-between text-[9.5px] text-sky-200/60">
+            <span>Masse</span>
+            <span className="font-telemetry text-[10.5px] font-semibold text-sky-50">{metrics.massTons} t</span>
+          </div>
+          <div className="mt-0.5 h-1 w-full bg-sky-950/80">
+            <div className="h-full bg-slate-300/85" style={{ width: `${Math.min(100, Math.round((metrics.massTons / 320) * 100))}%` }} />
+          </div>
         </div>
-        <input
-          type="range"
-          min={SHIP_SCALE_MIN}
-          max={SHIP_SCALE_MAX}
-          step={SHIP_SCALE_STEP}
-          value={draft.scale}
-          onChange={(e) => updateField('scale', Number(e.target.value))}
-          className="astraea-slider w-full"
-          aria-label="Échelle globale du vaisseau"
-        />
-        <div className="mt-1 flex justify-between text-[9.5px] text-sky-200/55">
-          <span>0,5× (2 canons)</span>
-          <span>Volume {Math.round(metrics.fillRatio * 100)}%</span>
-          <span>2,5× (jusqu’à 8 canons)</span>
+        <div>
+          <div className="flex items-center justify-between text-[9.5px] text-sky-200/60">
+            <span>Vitesse</span>
+            <span className="font-telemetry text-[10.5px] font-semibold text-sky-300">{speedMs} m/s</span>
+          </div>
+          <div className="mt-0.5 h-1 w-full bg-sky-950/80">
+            <div className="h-full bg-sky-400" style={{ width: `${Math.min(100, Math.round((metrics.topSpeedMult / 1.38) * 100))}%` }} />
+          </div>
+        </div>
+        <div>
+          <div className="flex items-center justify-between text-[9.5px] text-sky-200/60">
+            <span>Maniabilité</span>
+            <span className="font-telemetry text-[10.5px] font-semibold text-emerald-300">{turnDegS}°/s</span>
+          </div>
+          <div className="mt-0.5 h-1 w-full bg-sky-950/80">
+            <div className="h-full bg-emerald-400" style={{ width: `${Math.min(100, Math.round((metrics.maneuverMult / 1.44) * 100))}%` }} />
+          </div>
+        </div>
+        <div>
+          <div className="flex items-center justify-between text-[9.5px] text-sky-200/60">
+            <span>Coque / Bouc.</span>
+            <span className="font-telemetry text-[10.5px] font-semibold text-amber-200">{hullHp}/{shieldHp}</span>
+          </div>
+          <div className="mt-0.5 h-1 w-full bg-sky-950/80">
+            <div className="h-full bg-amber-400" style={{ width: `${Math.min(100, Math.round((metrics.hullArmorMult / 2.1) * 100))}%` }} />
+          </div>
         </div>
       </div>
+      <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 border-t border-sky-300/12 pt-1.5 text-[10px]">
+        <span className="inline-flex items-center gap-1.5 font-telemetry text-amber-300">
+          <Crosshair className="h-3 w-3" aria-hidden="true" />
+          Blasters {metrics.blasterCount}/{MAX_SHIP_BLASTERS}
+          {metrics.blasterCapped && <span className="text-[9px] text-rose-300">(limite max)</span>}
+          <span className="text-sky-200/50">·</span>
+          <span className="text-sky-200">Missiles {metrics.missileSlots}/{MAX_SHIP_MISSILES}</span>
+          <span className="text-sky-200/50">·</span>
+          <span className="text-sky-300">~{metrics.dpsEstimate} DPS</span>
+        </span>
+        <span className={`font-telemetry ${connectivity.isValid ? 'text-emerald-300' : 'text-rose-300'}`}>
+          {connectivity.isValid ? 'Coque solidaire' : `${connectivity.detachedVoxelCount} détaché(s)`}
+        </span>
+      </div>
+    </div>
+  );
 
-      {/* Tool strip: Draw / Erase / Brush 1-2-3 / Mirror / Fill 100% / Undo / Clear */}
+  // Pinned Draw / Erase toolbar rendered outside scrolling so tools stay permanently visible
+  const pinnedDrawToolbar = (
+    <div className="shrink-0 space-y-1.5 border-b border-sky-300/14 bg-[#050C1A] px-3.5 py-2 sm:px-5">
       <div className="flex flex-wrap items-center gap-1.5">
         <button
           type="button"
           onClick={() => setBrushMode('draw')}
-          className={`flex min-h-[34px] items-center gap-1.5 rounded-[2px] border px-2.5 text-xs font-medium transition-colors ${
+          className={`flex min-h-[34px] items-center gap-1.5 rounded-[2px] border px-3 text-xs font-semibold transition-colors ${
             brushMode === 'draw'
-              ? 'border-sky-300/65 bg-sky-400/16 text-sky-50'
+              ? 'border-sky-300/80 bg-sky-400/22 text-white shadow-[inset_0_0_12px_rgba(56,189,248,0.22)]'
               : 'holo-card text-sky-200/75 hover:text-white'
           }`}
         >
@@ -849,9 +932,9 @@ export function ShipStudioModal({
         <button
           type="button"
           onClick={() => setBrushMode('erase')}
-          className={`flex min-h-[34px] items-center gap-1.5 rounded-[2px] border px-2.5 text-xs font-medium transition-colors ${
+          className={`flex min-h-[34px] items-center gap-1.5 rounded-[2px] border px-3 text-xs font-semibold transition-colors ${
             brushMode === 'erase'
-              ? 'border-rose-400/65 bg-rose-500/18 text-rose-100'
+              ? 'border-rose-400/80 bg-rose-500/24 text-white shadow-[inset_0_0_12px_rgba(244,63,94,0.22)]'
               : 'holo-card text-sky-200/75 hover:text-white'
           }`}
         >
@@ -859,7 +942,6 @@ export function ShipStudioModal({
           Gomme
         </button>
 
-        {/* Brush size: 1px (fine 1/4 block), 2px, 3px */}
         <div className="flex items-center rounded-[2px] border border-sky-300/18 bg-sky-950/35 p-0.5">
           {([1, 2, 3] as const).map((sz) => (
             <button
@@ -867,9 +949,7 @@ export function ShipStudioModal({
               type="button"
               onClick={() => setBrushSize(sz)}
               className={`min-h-[28px] rounded-[1px] px-2 text-[11px] font-medium transition-colors ${
-                brushSize === sz
-                  ? 'bg-sky-400/20 text-sky-50'
-                  : 'text-sky-200/55 hover:text-sky-100'
+                brushSize === sz ? 'bg-sky-400/22 text-sky-50' : 'text-sky-200/55 hover:text-sky-100'
               }`}
               title={`Pinceau ${sz}×${sz}`}
             >
@@ -882,21 +962,23 @@ export function ShipStudioModal({
           type="button"
           onClick={() => setMirrorX((v) => !v)}
           className={`min-h-[34px] rounded-[2px] border px-2 text-[11px] font-medium transition-colors ${
-            mirrorX
-              ? 'border-sky-300/55 bg-sky-400/14 text-sky-100'
-              : 'holo-card text-sky-200/55 hover:text-sky-100'
+            mirrorX ? 'border-sky-300/55 bg-sky-400/14 text-sky-100' : 'holo-card text-sky-200/55 hover:text-sky-100'
           }`}
         >
           Sym. {mirrorX ? 'ON' : 'OFF'}
         </button>
         <button
           type="button"
-          onClick={handleFillAxis}
-          className="holo-card flex min-h-[34px] items-center gap-1 rounded-[2px] px-2 text-[11px] font-medium text-sky-200/80 hover:border-sky-300/50 hover:text-white"
-          title="Remplir cette vue à 100 % (cube)"
+          onClick={() => setSingleViewDesktop((v) => !v)}
+          className={`hidden min-h-[34px] items-center gap-1 rounded-[2px] border px-2 text-[11px] font-medium transition-colors xl:flex ${
+            singleViewDesktop
+              ? 'border-sky-300/65 bg-sky-400/18 text-sky-50'
+              : 'holo-card text-sky-200/75 hover:text-white'
+          }`}
+          title="Basculer entre 1 grande grille et les 3 vues côte à côte"
         >
-          <Square className="h-3 w-3" />
-          100%
+          <Maximize2 className="h-3 w-3" />
+          {singleViewDesktop ? '3 vues' : 'Agrandir'}
         </button>
         <button
           type="button"
@@ -910,6 +992,15 @@ export function ShipStudioModal({
         </button>
         <button
           type="button"
+          onClick={handleFillAxis}
+          className="holo-card flex min-h-[34px] items-center gap-1 rounded-[2px] px-2 text-[10.5px] font-medium text-sky-200/70 hover:border-sky-300/50 hover:text-white"
+          title="Remplir cette vue en bloc complet"
+        >
+          <Square className="h-3 w-3" />
+          Cube
+        </button>
+        <button
+          type="button"
           onClick={handleClearAxis}
           className="holo-card flex min-h-[34px] min-w-[34px] items-center justify-center rounded-[2px] text-sky-200/80 hover:border-rose-400/45 hover:text-rose-300"
           aria-label="Effacer cette vue"
@@ -918,42 +1009,86 @@ export function ShipStudioModal({
           <Trash2 className="h-3.5 w-3.5" />
         </button>
       </div>
+      {connectivityBanner}
+    </div>
+  );
 
-      {/* Axis selector (focused single large 24×24 canvas on mobile/tablet; all 3 crisp canvases on xl desktop) */}
-      <div className="grid grid-cols-3 border-b border-sky-300/14 xl:hidden">
-        {(['top', 'side', 'front'] as ShipViewAxis[]).map((ax) => (
-          <button
-            key={ax}
-            type="button"
-            onClick={() => setActiveAxis(ax)}
-            className={`min-h-[32px] text-xs font-medium transition-colors ${
-              activeAxis === ax
-                ? 'bg-sky-400/10 text-sky-100 shadow-[inset_0_-2px_0_rgba(125,211,252,0.9)]'
-                : 'text-sky-200/55 hover:text-sky-100'
-            }`}
-          >
-            {ax === 'top' ? 'Dessus' : ax === 'side' ? 'Côté' : 'Face'}
-          </button>
-        ))}
+  const drawPanel = (
+    <div className={isMobileLandscape ? 'space-y-2' : 'space-y-2.5'}>
+      {liveStatsBar}
+
+      {/* Prominent Global Scale & Dynamic Blaster Count Bar */}
+      <div className="holo-card rounded-[3px] px-3 py-2">
+        <div className="mb-1 flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+          <span className="font-medium text-sky-50">
+            Échelle ·{' '}
+            <span className="font-telemetry text-sky-300">
+              {metrics.widthMeters.toFixed(1)}×{metrics.heightMeters.toFixed(1)}×{metrics.lengthMeters.toFixed(1)} m
+            </span>
+          </span>
+          <span className="inline-flex items-center gap-1 font-telemetry text-[11px] font-semibold text-amber-300">
+            <Crosshair className="h-3 w-3" aria-hidden="true" />
+            {metrics.blasterCount}/{MAX_SHIP_BLASTERS} blasters · {draft.scale.toFixed(2)}×
+          </span>
+        </div>
+        <input
+          type="range"
+          min={SHIP_SCALE_MIN}
+          max={SHIP_SCALE_MAX}
+          step={SHIP_SCALE_STEP}
+          value={draft.scale}
+          onChange={(e) => updateField('scale', Number(e.target.value))}
+          className="astraea-slider w-full"
+          aria-label="Échelle globale du vaisseau"
+        />
+        <div className="mt-1 flex justify-between text-[9.5px] text-sky-200/55">
+          <span>0,5× (léger, rapide)</span>
+          <span>Vol. {Math.round(metrics.fillRatio * 100)}% · Élancement {metrics.slenderness.toFixed(2)}</span>
+          <span>2,5× (lourd, max {MAX_SHIP_BLASTERS} canons)</span>
+        </div>
       </div>
 
-      <div className="xl:hidden">
+      {/* Axis selector (focused single large 24×24 canvas on mobile/tablet OR zoomed desktop) */}
+      <div className={`grid grid-cols-3 border-b border-sky-300/14 ${singleViewDesktop ? '' : 'xl:hidden'}`}>
+        {(['top', 'side', 'front'] as ShipViewAxis[]).map((ax) => {
+          const hasDetached = detachedByAxis[ax].some(Boolean);
+          return (
+            <button
+              key={ax}
+              type="button"
+              onClick={() => setActiveAxis(ax)}
+              className={`min-h-[34px] text-xs font-medium transition-colors ${
+                activeAxis === ax
+                  ? 'bg-sky-400/12 text-sky-50 shadow-[inset_0_-2px_0_rgba(125,211,252,0.9)]'
+                  : 'text-sky-200/55 hover:text-sky-100'
+              }`}
+            >
+              {ax === 'top' ? 'Dessus' : ax === 'side' ? 'Côté' : 'Face'}
+              {hasDetached ? ' !' : ''}
+            </button>
+          );
+        })}
+      </div>
+
+      <div className={singleViewDesktop ? 'block' : 'xl:hidden'}>
         <SilhouetteCanvas
           axis={activeAxis}
           grid={draft[activeAxis]}
           rowGuide={guides[activeAxis].row}
           colGuide={guides[activeAxis].col}
+          detachedMask={detachedByAxis[activeAxis]}
           brushMode={brushMode}
           brushSize={brushSize}
           mirrorX={mirrorX}
           fillColor={draft.primaryColor}
           compact={isMobileLandscape}
+          enlarged={singleViewDesktop}
           onStrokeStart={pushHistory}
           onPaintLine={handlePaintLine}
         />
       </div>
 
-      <div className="hidden gap-3 xl:grid xl:grid-cols-3">
+      <div className={singleViewDesktop ? 'hidden' : 'hidden gap-3 xl:grid xl:grid-cols-3'}>
         {(['top', 'side', 'front'] as ShipViewAxis[]).map((ax) => (
           <div key={ax} onPointerDown={() => setActiveAxis(ax)}>
             <SilhouetteCanvas
@@ -961,6 +1096,7 @@ export function ShipStudioModal({
               grid={draft[ax]}
               rowGuide={guides[ax].row}
               colGuide={guides[ax].col}
+              detachedMask={detachedByAxis[ax]}
               brushMode={brushMode}
               brushSize={brushSize}
               mirrorX={mirrorX}
@@ -1219,6 +1355,7 @@ export function ShipStudioModal({
             grid={draft[activeAxis]}
             rowGuide={guides[activeAxis].row}
             colGuide={guides[activeAxis].col}
+            detachedMask={detachedByAxis[activeAxis]}
             brushMode={brushMode}
             brushSize={brushSize}
             mirrorX={mirrorX}
@@ -1319,13 +1456,13 @@ export function ShipStudioModal({
           </button>
         </div>
 
-        {/* Scale 1:1:1 & Dynamic Blaster Count */}
+        {/* Scale 1:1:1 & Compact Live Physics/Weapons Summary */}
         <div className="holo-card rounded-[3px] px-2.5 py-2">
           <div className="mb-1 flex items-center justify-between text-[10px]">
             <span className="font-medium text-sky-100">Échelle {draft.scale.toFixed(2)}×</span>
             <span className="inline-flex items-center gap-1 font-telemetry font-semibold text-amber-300">
               <Crosshair className="h-3 w-3" aria-hidden="true" />
-              {metrics.blasterCount} blasters
+              {metrics.blasterCount}/{MAX_SHIP_BLASTERS}
             </span>
           </div>
           <input
@@ -1338,11 +1475,13 @@ export function ShipStudioModal({
             className="astraea-slider w-full"
             aria-label="Échelle globale du vaisseau"
           />
-          <div className="mt-1 flex justify-between font-telemetry text-[9px] text-sky-200/60">
-            <span>{metrics.widthMeters.toFixed(0)}×{metrics.heightMeters.toFixed(0)}×{metrics.lengthMeters.toFixed(0)}m</span>
-            <span>Vol. {Math.round(metrics.fillRatio * 100)}%</span>
+          <div className="mt-1 grid grid-cols-3 gap-1 font-telemetry text-[9px] text-sky-200/80">
+            <span>{metrics.massTons} t</span>
+            <span className="text-sky-300">{speedMs} m/s</span>
+            <span className="text-emerald-300">{turnDegS}°/s</span>
           </div>
         </div>
+        {connectivityBanner}
       </div>
     </div>
   );
@@ -1410,10 +1549,11 @@ export function ShipStudioModal({
             <button
               type="button"
               onClick={() => onApply(draft, shipCode)}
-              className="flex h-7 items-center gap-1 rounded-[2px] border border-sky-300/75 bg-sky-400/22 px-2.5 text-[11px] font-semibold text-sky-50 hover:bg-sky-400/32"
+              disabled={!canApply}
+              className="flex h-7 items-center gap-1 rounded-[2px] border border-sky-300/75 bg-sky-400/22 px-2.5 text-[11px] font-semibold text-sky-50 hover:bg-sky-400/32 disabled:cursor-not-allowed disabled:border-rose-400/50 disabled:bg-rose-950/50 disabled:text-rose-200/80"
             >
               <Check className="h-3.5 w-3.5 text-sky-200" />
-              Appliquer
+              {canApply ? 'Appliquer' : 'Détaché'}
             </button>
             <button
               type="button"
@@ -1465,9 +1605,9 @@ export function ShipStudioModal({
           className={`relative shrink-0 bg-[#050912] ${
             isMobileLandscape
               ? 'h-full w-[36%] border-r border-sky-300/16'
-              : isMobilePortrait
-                ? 'h-[28%] min-h-[154px] w-full border-b border-sky-300/14'
-                : 'h-[34%] min-h-[200px] w-full border-b border-sky-300/14 lg:h-full lg:w-[44%] lg:border-b-0 lg:border-r'
+                : isMobilePortrait
+                  ? 'h-[25%] min-h-[144px] w-full border-b border-sky-300/14'
+                  : 'h-[32%] min-h-[192px] w-full border-b border-sky-300/14 lg:h-full lg:w-[40%] lg:border-b-0 lg:border-r'
           }`}
         >
           <div
@@ -1584,6 +1724,9 @@ export function ShipStudioModal({
             </div>
           )}
 
+          {/* Pinned Draw / Erase Toolbar (Portrait & Desktop) — always visible when scrolling! */}
+          {!isMobileLandscape && studioTab === 'draw' && pinnedDrawToolbar}
+
           {/* Tab Body: dedicated zero-scroll 2-column landscape bench for Forme, scrollable for other tabs */}
           {isMobileLandscape && studioTab === 'draw' ? (
             <div className="min-h-0 flex-1 overflow-hidden">
@@ -1619,10 +1762,15 @@ export function ShipStudioModal({
                 <button
                   type="button"
                   onClick={() => onApply(draft, shipCode)}
-                  className="flex min-h-[40px] flex-1 items-center justify-center gap-2 rounded-[2px] border border-sky-300/70 bg-sky-400/18 px-5 text-xs font-semibold text-sky-50 shadow-[inset_0_0_18px_rgba(56,189,248,0.2)] transition-colors hover:bg-sky-400/28 sm:flex-none sm:px-6"
+                  disabled={!canApply}
+                  className="flex min-h-[40px] flex-1 items-center justify-center gap-2 rounded-[2px] border border-sky-300/70 bg-sky-400/18 px-5 text-xs font-semibold text-sky-50 shadow-[inset_0_0_18px_rgba(56,189,248,0.2)] transition-colors hover:bg-sky-400/28 disabled:cursor-not-allowed disabled:border-rose-400/50 disabled:bg-rose-950/55 disabled:text-rose-200 sm:flex-none sm:px-6"
                 >
                   <Check className="h-4 w-4 text-sky-300" />
-                  Appliquer &amp; Sauvegarder
+                  {canApply
+                    ? 'Appliquer & Sauvegarder'
+                    : connectivity.hasEmptyHull
+                      ? 'Coque vide'
+                      : `Bloqué (${connectivity.detachedVoxelCount} détachés)`}
                 </button>
               </div>
             </>

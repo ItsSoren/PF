@@ -330,9 +330,9 @@ export const WorkshopModal: React.FC<WorkshopModalProps> = ({
                   </div>
                 </div>
                 <div>
-                  <div className="text-[11px] text-sky-200/55">Poussée / Minage</div>
+                  <div className="text-[11px] text-sky-200/55">Poussée / Aimant</div>
                   <div className="mt-0.5 font-telemetry text-sm font-medium text-violet-300">
-                    ×{stats.thrustMult.toFixed(2)} · {stats.miningRange} m
+                    ×{stats.thrustMult.toFixed(2)} · {stats.tractorRange} m
                   </div>
                 </div>
               </div>
@@ -426,14 +426,14 @@ export const WorkshopModal: React.FC<WorkshopModalProps> = ({
                   const meta = RESOURCE_META[rk];
                   const sourceHint =
                     rk === 'titane'
-                      ? 'Astéroïdes métalliques, Corsaires et épaves'
+                      ? 'Corsaires, drones et épaves dérivantes'
                       : rk === 'silicium'
-                        ? 'Astéroïdes bleutés, drones aériens et épaves'
+                        ? 'Drones aériens et épaves dérivantes'
                         : rk === 'plasma'
-                          ? 'Astéroïdes ambrés, corvettes et combats'
+                          ? 'Pirates, corvettes et combats spatiaux'
                           : rk === 'quantique'
-                            ? 'Épaves dérivantes et corvettes lourdes'
-                            : 'Primes de combat, pillages et minage';
+                            ? 'Épaves de frégates et corvettes lourdes'
+                            : 'Primes de combat et récupération d’épaves';
                   return (
                     <div key={rk} className="holo-card rounded-[3px] p-3.5">
                       <div className="flex items-baseline justify-between gap-2">
@@ -467,9 +467,9 @@ export const WorkshopModal: React.FC<WorkshopModalProps> = ({
                   </div>
                 </div>
                 <div>
-                  <div className="text-xs text-sky-200/55">Astéroïdes minés</div>
+                  <div className="text-xs text-sky-200/55">Protection soute</div>
                   <div className="mt-0.5 font-telemetry text-xl font-semibold text-emerald-300">
-                    {progression.asteroidsMined}
+                    {Math.round((1 - stats.deathCargoLossRate) * 100)}%
                   </div>
                 </div>
               </div>

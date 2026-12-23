@@ -234,9 +234,11 @@ export const TacticalReticleOverlay = forwardRef<TacticalReticleHandle>(
         const boreR = compact ? 13 : 16;
         const boreColor = frame.overheated
           ? 'rgba(248, 113, 113, 0.92)'
-          : frame.gimbalActive
-            ? 'rgba(56, 189, 248, 0.85)'
-            : 'rgba(226, 232, 240, 0.52)';
+          : frame.lockedOn
+            ? 'rgba(252, 165, 165, 0.92)'
+            : frame.gimbalActive
+              ? 'rgba(56, 189, 248, 0.85)'
+              : 'rgba(226, 232, 240, 0.56)';
 
         ctx.strokeStyle = boreColor;
         ctx.lineWidth = 1.25;
@@ -426,28 +428,65 @@ export const TacticalReticleOverlay = forwardRef<TacticalReticleHandle>(
               lockedMarkerY = my;
               hasLockedOnScreen = true;
             }
-            const r = m.isLocked ? (compact ? 17 : 21) : isHostile ? (compact ? 13 : 16) : 11;
+            const r = m.isLocked ? (compact ? 21 : 26) : isHostile ? (compact ? 14 : 17) : 11;
 
-            ctx.strokeStyle = m.isLocked ? '#f87171' : m.colorHex;
-            ctx.lineWidth = m.isLocked ? 1.85 : 1.25;
-            drawCornerBrackets(ctx, mx, my, r, Math.max(4, r * 0.36));
+            if (m.isLocked) {
+              // Crisp double-layer lock frame: outer bold crimson brackets + inner amber/red diamond
+              ctx.strokeStyle = frame.lockedOn ? '#ff4d4f' : '#fbbf24';
+              ctx.lineWidth = frame.lockedOn ? 2.6 : 2.1;
+              drawCornerBrackets(ctx, mx, my, r, Math.max(6, r * 0.4));
+
+              ctx.strokeStyle = frame.lockedOn ? 'rgba(255, 210, 210, 0.92)' : 'rgba(254, 243, 199, 0.85)';
+              ctx.lineWidth = 1.25;
+              const dr = r * 0.62;
+              ctx.beginPath();
+              ctx.moveTo(mx, my - dr);
+              ctx.lineTo(mx + dr, my);
+              ctx.lineTo(mx, my + dr);
+              ctx.lineTo(mx - dr, my);
+              ctx.closePath();
+              ctx.stroke();
+
+              // Corner ticks projecting slightly outside brackets when missile lock is achieved
+              if (frame.lockedOn) {
+                const tIn = r + 2;
+                const tOut = r + 7;
+                ctx.strokeStyle = '#ff4d4f';
+                ctx.lineWidth = 2.0;
+                ctx.beginPath();
+                ctx.moveTo(mx - tOut, my);
+                ctx.lineTo(mx - tIn, my);
+                ctx.moveTo(mx + tIn, my);
+                ctx.lineTo(mx + tOut, my);
+                ctx.moveTo(mx, my - tOut);
+                ctx.lineTo(mx, my - tIn);
+                ctx.moveTo(mx, my + tIn);
+                ctx.lineTo(mx, my + tOut);
+                ctx.stroke();
+              }
+            } else {
+              ctx.strokeStyle = m.colorHex;
+              ctx.lineWidth = isHostile ? 1.55 : 1.25;
+              drawCornerBrackets(ctx, mx, my, r, Math.max(4, r * 0.36));
+            }
 
             if (isHostile) {
-              const barW = compact ? 26 : 34;
+              const barW = m.isLocked ? (compact ? 38 : 48) : (compact ? 28 : 36);
+              const barH = m.isLocked ? 3.5 : 2.5;
               const bx = mx - barW * 0.5;
-              let by = my - r - 8;
+              let by = my - r - (m.isLocked ? 12 : 9);
 
-              ctx.fillStyle = 'rgba(2, 6, 14, 0.72)';
-              ctx.fillRect(bx - 1, by - 1, barW + 2, 3.5);
+              ctx.fillStyle = 'rgba(2, 6, 14, 0.84)';
+              ctx.fillRect(bx - 1, by - 1, barW + 2, barH + 2);
               ctx.fillStyle = '#f87171';
-              ctx.fillRect(bx, by, barW * Math.max(0, Math.min(1, m.hpRatio)), 2);
+              ctx.fillRect(bx, by, barW * Math.max(0, Math.min(1, m.hpRatio)), barH);
 
               if (m.shieldRatio > 0.01) {
-                by -= 4;
-                ctx.fillStyle = 'rgba(2, 6, 14, 0.72)';
-                ctx.fillRect(bx - 1, by - 1, barW + 2, 3.5);
+                by -= barH + 3;
+                ctx.fillStyle = 'rgba(2, 6, 14, 0.84)';
+                ctx.fillRect(bx - 1, by - 1, barW + 2, barH + 2);
                 ctx.fillStyle = '#38bdf8';
-                ctx.fillRect(bx, by, barW * Math.max(0, Math.min(1, m.shieldRatio)), 2);
+                ctx.fillRect(bx, by, barW * Math.max(0, Math.min(1, m.shieldRatio)), barH);
               }
             }
           }
@@ -472,25 +511,25 @@ export const TacticalReticleOverlay = forwardRef<TacticalReticleHandle>(
           }
         }
 
-        // Label Priority 1: Locked combat target (combines VERROU seamlessly so lock text NEVER overlaps ship name!)
+        // Label Priority 1: Locked combat target (unmistakable VERROUILLÉ badge + target name + distance)
         for (let i = 0; i < markers.length; i++) {
           const m = markers[i];
           if (!m.isLocked) continue;
           if (m.onScreen) {
             const mx = (m.screenX / 100) * w;
             const my = (m.screenY / 100) * h;
-            const r = compact ? 17 : 21;
+            const r = compact ? 21 : 26;
             const tag = frame.lockedOn
-              ? `VERROU · ${m.label} · ${m.distanceLabel}`
-              : `${m.label} · ${m.distanceLabel}`;
+              ? `VERROUILLÉ · ${m.label} · ${m.distanceLabel}`
+              : `CIBLE · ${m.label} · ${m.distanceLabel}`;
             drawDeclutteredLabel(
               ctx,
               pool,
               tag,
               mx,
-              my + r + 5,
-              FONT_MONO_SM,
-              '#fecaca',
+              my + r + 8,
+              FONT_MONO,
+              frame.lockedOn ? '#ffe4e6' : '#fef3c7',
               false,
               true,
               w,
@@ -505,13 +544,13 @@ export const TacticalReticleOverlay = forwardRef<TacticalReticleHandle>(
               (m.edgeX / 100) * w,
               (m.edgeY / 100) * h,
               m.angleDeg,
-              '#f87171',
-              8,
+              '#ff4d4f',
+              10.5,
               w,
               h,
               topSafeY,
               bottomSafeY,
-              m.label,
+              frame.lockedOn ? `VERROU · ${m.label}` : m.label,
               m.distanceLabel,
               true,
             );

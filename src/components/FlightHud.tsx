@@ -23,7 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import type { FlightTelemetry } from '../engine/types';
+import type { FlightTelemetry, QualityMode } from '../engine/types';
 import type { ViewportLayoutMode } from '../hooks/useViewportMode';
 
 interface FlightHudProps {
@@ -42,6 +42,7 @@ interface FlightHudProps {
   onTogglePointerSteer: () => void;
   onToggleCameraMode: () => void;
   onToggleAudio: () => void;
+  onChangeQuality: (mode: QualityMode) => void;
   onOpenMap: () => void;
   onOpenNetwork: () => void;
   onOpenHangar: () => void;
@@ -89,6 +90,7 @@ export function FlightHud({
   onTogglePointerSteer,
   onToggleCameraMode,
   onToggleAudio,
+  onChangeQuality,
   onOpenMap,
   onOpenNetwork,
   onOpenHangar,
@@ -104,6 +106,7 @@ export function FlightHud({
   onResetOrigin,
 }: FlightHudProps) {
   const [menuOpen, setMenuOpen] = useState(false);
+  const [menuTab, setMenuTab] = useState<'options' | 'destinations'>('options');
   const [helpOpen, setHelpOpen] = useState(false);
   const [destFilter, setDestFilter] = useState<'all' | 'system' | 'stars' | 'galaxies'>('all');
 
@@ -305,34 +308,6 @@ export function FlightHud({
               {combat.recentLootText}
             </div>
           )}
-        </div>
-      )}
-
-      {/* Mining / Salvage Extraction Bar */}
-      {!hudHidden && combat && combat.miningActive && combat.miningTargetName && (
-        <div
-          className="hud-holo pointer-events-none absolute left-1/2 -translate-x-1/2 w-60 rounded-[3px] border-emerald-300/35 px-3.5 py-2"
-          style={{
-            top: touchControlsVisible
-              ? isLandscapeMobile
-                ? 'calc(82px + var(--safe-top))'
-                : 'calc(132px + var(--safe-top))'
-              : undefined,
-            bottom: touchControlsVisible ? undefined : 'calc(154px + var(--safe-bottom))',
-          }}
-        >
-          <div className="flex items-center justify-between text-[11px] text-emerald-100 mb-1.5 holo-text">
-            <span className="truncate font-medium">{combat.miningTargetName}</span>
-            <span className="font-telemetry text-[10.5px] tabular-nums text-emerald-300">
-              {Math.round(combat.miningProgress * 100)}%
-            </span>
-          </div>
-          <div className="holo-bar-track">
-            <div
-              className="holo-bar-fill bg-emerald-400 text-emerald-300"
-              style={{ width: `${Math.round(combat.miningProgress * 100)}%` }}
-            />
-          </div>
         </div>
       )}
 
@@ -913,9 +888,9 @@ export function FlightHud({
               type="button"
               onClick={onToggleCameraMode}
               className="text-sky-100/80 hover:text-sky-300 transition-colors whitespace-nowrap"
-              title="Basculer Vue Poursuite / Cockpit"
+              title="Basculer Vue externe / Cockpit"
             >
-              {telemetry.cameraMode === 'cockpit' ? 'Cockpit' : 'Poursuite'}
+              {telemetry.cameraMode === 'cockpit' ? 'Cockpit' : 'Vue ext.'}
             </button>
             {telemetry.throttleLimit !== 1 && (
               <>
@@ -999,7 +974,7 @@ export function FlightHud({
                     type="button"
                     onClick={onToggleAutoPursuit}
                     aria-pressed={combat.autoPursuitActive}
-                    title="Auto-poursuite tactique (touche P)"
+                    title="Poursuite automatique de la cible (touche P)"
                     className={`flex h-8 items-center gap-1.5 rounded-[2px] border px-2.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
                       combat.autoPursuitActive
                         ? 'border-sky-300/80 bg-sky-400/22 text-white shadow-[inset_0_0_12px_rgba(56,189,248,0.28)]'
@@ -1007,7 +982,7 @@ export function FlightHud({
                     }`}
                   >
                     <Target className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    <span>Poursuite (P)</span>
+                    <span>Poursuite auto (P)</span>
                   </button>
                 </>
               )}
@@ -1150,7 +1125,7 @@ export function FlightHud({
 
               <div className="space-y-2.5">
                 <div className="font-display text-[11px] font-semibold tracking-[0.14em] uppercase text-rose-300">
-                  Combat &amp; Minage
+                  Combat &amp; Récupération
                 </div>
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-sky-100/80">Lasers gimbal</span>
@@ -1161,12 +1136,12 @@ export function FlightHud({
                   <KeyCap>B / Clic D</KeyCap>
                 </div>
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-sky-100/80">Auto-poursuite</span>
+                  <span className="text-sky-100/80">Poursuite auto</span>
                   <KeyCap>P</KeyCap>
                 </div>
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-sky-100/80">Rayon minage</span>
-                  <KeyCap>N</KeyCap>
+                  <span className="text-sky-100/80">Récupération épaves</span>
+                  <KeyCap>Auto</KeyCap>
                 </div>
               </div>
 
@@ -1202,268 +1177,339 @@ export function FlightHud({
         </div>
       )}
 
-      {/* ================= ORGANIZED OPTIONS & DESTINATIONS HOLOGRAPHIC CONSOLE ================= */}
+      {/* ================= SEPARATED OPTIONS & DESTINATIONS CONSOLE ================= */}
       {menuOpen && !hudHidden && (
         <div
           className="pointer-events-auto absolute inset-0 z-30 flex items-center justify-center bg-[#02050B]/70 p-3 sm:p-4"
           onClick={() => setMenuOpen(false)}
         >
           <div
-            className="modal-shell astraea-scroll max-h-[86dvh] w-full max-w-[548px] overflow-y-auto rounded-[4px] p-5 text-sky-100"
+            className="modal-shell flex max-h-[86dvh] w-full max-w-[560px] flex-col overflow-hidden rounded-[4px] text-sky-100"
             onClick={(e) => e.stopPropagation()}
           >
-            {/* Header */}
-            <div className="flex items-center justify-between pb-3.5">
+            {/* Pinned Header */}
+            <div className="flex shrink-0 items-center justify-between px-5 pt-4 pb-3">
               <div className="min-w-0">
                 <h2 className="font-display text-base font-semibold tracking-[0.08em] text-sky-50 truncate">
-                  Options de vol · {telemetry.systemName}
+                  {menuTab === 'options'
+                    ? `Options de vol · ${telemetry.systemName}`
+                    : `Destinations · ${telemetry.systemName}`}
                 </h2>
                 <p className="text-xs text-sky-200/60">
-                  Systèmes de bord, actions rapides et destinations du secteur
+                  {menuTab === 'options'
+                    ? 'Systèmes de bord, qualité visuelle et accès rapides'
+                    : 'Sélectionnez une planète, une étoile ou une galaxie'}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setMenuOpen(false)}
                 className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[2px] border border-sky-300/20 text-sky-200/80 hover:border-sky-300/50 hover:bg-sky-400/10 hover:text-white transition-colors"
-                aria-label="Fermer les options"
+                aria-label="Fermer le panneau"
               >
                 <X className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
 
-            <div className="holo-hairline mb-4" />
-
-            {/* Section 1: Flight Systems */}
-            <div className="mb-4">
-              <div className="mb-2.5 font-display text-[11px] font-semibold tracking-[0.14em] uppercase text-sky-300/85">
-                Systèmes de vol
-              </div>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                <button
-                  type="button"
-                  onClick={onToggleCruise}
-                  className={`flex min-h-[42px] items-center justify-center gap-2 rounded-[2px] border px-3 text-xs font-medium transition-colors whitespace-nowrap ${
-                    telemetry.cruiseToggle
-                      ? 'border-sky-300/65 bg-sky-400/16 text-sky-100 shadow-[inset_0_0_16px_rgba(56,189,248,0.16)]'
-                      : 'holo-card text-sky-100/75 hover:text-white'
-                  }`}
-                >
-                  <Gauge className="h-3.5 w-3.5 shrink-0 text-sky-300" aria-hidden="true" />
-                  <span>Croisière</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={onToggleAssist}
-                  className={`flex min-h-[42px] items-center justify-center gap-2 rounded-[2px] border px-3 text-xs font-medium transition-colors whitespace-nowrap ${
-                    telemetry.flightAssist
-                      ? 'border-sky-300/45 bg-sky-400/10 text-sky-50'
-                      : 'border-amber-300/65 bg-amber-400/14 text-amber-200'
-                  }`}
-                >
-                  <Crosshair className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span>{telemetry.flightAssist ? 'Stabilisé' : 'Dérive libre'}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    onToggleCameraMode();
-                    setMenuOpen(false);
-                  }}
-                  className={`flex min-h-[42px] items-center justify-center gap-2 rounded-[2px] border px-3 text-xs font-medium transition-colors whitespace-nowrap ${
-                    telemetry.cameraMode === 'cockpit'
-                      ? 'border-sky-300/65 bg-sky-400/16 text-sky-100 shadow-[inset_0_0_16px_rgba(56,189,248,0.16)]'
-                      : 'holo-card text-sky-100/75 hover:text-white'
-                  }`}
-                >
-                  <Camera className="h-3.5 w-3.5 shrink-0 text-sky-300" aria-hidden="true" />
-                  <span>{telemetry.cameraMode === 'cockpit' ? 'Cockpit' : 'Poursuite'}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={onTogglePointerSteer}
-                  className={`hidden sm:flex min-h-[42px] items-center justify-center gap-2 rounded-[2px] border px-3 text-xs font-medium transition-colors whitespace-nowrap ${
-                    telemetry.pointerSteer
-                      ? 'border-sky-300/65 bg-sky-400/16 text-sky-100 shadow-[inset_0_0_16px_rgba(56,189,248,0.16)]'
-                      : 'holo-card text-sky-100/75 hover:text-white'
-                  }`}
-                >
-                  <MousePointer2 className="h-3.5 w-3.5 shrink-0 text-sky-300" aria-hidden="true" />
-                  <span>Curseur</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={onToggleTouchControls}
-                  className={`flex min-h-[42px] items-center justify-center gap-2 rounded-[2px] border px-3 text-xs font-medium transition-colors whitespace-nowrap ${
-                    touchControlsVisible
-                      ? 'border-sky-300/65 bg-sky-400/16 text-sky-100 shadow-[inset_0_0_16px_rgba(56,189,248,0.16)]'
-                      : 'holo-card text-sky-100/75 hover:text-white'
-                  }`}
-                >
-                  <Smartphone className="h-3.5 w-3.5 shrink-0 text-sky-300" aria-hidden="true" />
-                  <span>Tactile</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={onToggleGyro}
-                  className={`flex min-h-[42px] items-center justify-center gap-2 rounded-[2px] border px-3 text-xs font-medium transition-colors whitespace-nowrap ${
-                    telemetry.gyroEnabled
-                      ? 'border-sky-300/65 bg-sky-400/16 text-sky-100 shadow-[inset_0_0_16px_rgba(56,189,248,0.16)]'
-                      : 'holo-card text-sky-100/75 hover:text-white'
-                  }`}
-                >
-                  <Compass className="h-3.5 w-3.5 shrink-0 text-sky-300" aria-hidden="true" />
-                  <span>Gyroscope</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={onToggleAudio}
-                  className={`flex min-h-[42px] items-center justify-center gap-2 rounded-[2px] border px-3 text-xs font-medium transition-colors whitespace-nowrap ${
-                    telemetry.audioEnabled
-                      ? 'border-sky-300/55 bg-sky-400/12 text-sky-100'
-                      : 'holo-card text-sky-100/75 hover:text-white'
-                  }`}
-                >
-                  {telemetry.audioEnabled ? (
-                    <Volume2 className="h-3.5 w-3.5 shrink-0 text-sky-300" aria-hidden="true" />
-                  ) : (
-                    <VolumeX className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  )}
-                  <span>Audio</span>
-                </button>
-              </div>
+            {/* Pinned Mode Tabs: Options vs Destinations */}
+            <div
+              className="grid shrink-0 grid-cols-2 border-y border-sky-300/16 bg-sky-950/20 px-4"
+              role="tablist"
+              aria-label="Sections du menu de vol"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={menuTab === 'options'}
+                onClick={() => setMenuTab('options')}
+                className={`flex min-h-[40px] items-center justify-center gap-2 text-xs font-medium transition-colors ${
+                  menuTab === 'options'
+                    ? 'text-sky-50 shadow-[inset_0_-2px_0_rgba(125,211,252,0.92)]'
+                    : 'text-sky-200/55 hover:text-sky-100'
+                }`}
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>Options</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={menuTab === 'destinations'}
+                onClick={() => setMenuTab('destinations')}
+                className={`flex min-h-[40px] items-center justify-center gap-2 text-xs font-medium transition-colors ${
+                  menuTab === 'destinations'
+                    ? 'text-sky-50 shadow-[inset_0_-2px_0_rgba(125,211,252,0.92)]'
+                    : 'text-sky-200/55 hover:text-sky-100'
+                }`}
+              >
+                <Compass className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>Destinations ({telemetry.destinations.length})</span>
+              </button>
             </div>
 
-            <div className="holo-hairline my-4" />
+            {/* TAB 1: OPTIONS */}
+            {menuTab === 'options' && (
+              <div className="astraea-scroll min-h-0 flex-1 overflow-y-auto p-5">
+                {/* Section 1: Flight Systems */}
+                <div className="mb-4">
+                  <div className="mb-2.5 font-display text-[11px] font-semibold tracking-[0.14em] uppercase text-sky-300/85">
+                    Systèmes de vol
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                    <button
+                      type="button"
+                      onClick={onToggleCruise}
+                      className={`flex min-h-[42px] items-center justify-center gap-2 rounded-[2px] border px-3 text-xs font-medium transition-colors whitespace-nowrap ${
+                        telemetry.cruiseToggle
+                          ? 'border-sky-300/65 bg-sky-400/16 text-sky-100 shadow-[inset_0_0_16px_rgba(56,189,248,0.16)]'
+                          : 'holo-card text-sky-100/75 hover:text-white'
+                      }`}
+                    >
+                      <Gauge className="h-3.5 w-3.5 shrink-0 text-sky-300" aria-hidden="true" />
+                      <span>Croisière</span>
+                    </button>
 
-            {/* Section 2: Tactical & Quick Navigation */}
-            <div className="mb-4">
-              <div className="mb-2.5 font-display text-[11px] font-semibold tracking-[0.14em] uppercase text-sky-300/85">
-                Actions tactiques &amp; accès
-              </div>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    onToggleAutoPursuit();
-                    setMenuOpen(false);
-                  }}
-                  aria-pressed={Boolean(combat?.autoPursuitActive)}
-                  className={`flex min-h-[42px] items-center justify-center gap-2 rounded-[2px] border px-3 text-xs font-medium transition-colors whitespace-nowrap ${
-                    combat?.autoPursuitActive
-                      ? 'border-sky-300/75 bg-sky-400/20 text-sky-50'
-                      : 'holo-card text-sky-100/85 hover:text-white'
-                  }`}
-                >
-                  <Target className="h-3.5 w-3.5 shrink-0 text-sky-300" aria-hidden="true" />
-                  <span>Poursuite (P)</span>
-                </button>
+                    <button
+                      type="button"
+                      onClick={onToggleAssist}
+                      className={`flex min-h-[42px] items-center justify-center gap-2 rounded-[2px] border px-3 text-xs font-medium transition-colors whitespace-nowrap ${
+                        telemetry.flightAssist
+                          ? 'border-sky-300/45 bg-sky-400/10 text-sky-50'
+                          : 'border-amber-300/65 bg-amber-400/14 text-amber-200'
+                      }`}
+                    >
+                      <Crosshair className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span>{telemetry.flightAssist ? 'Stabilisé' : 'Dérive libre'}</span>
+                    </button>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    onSpawnCombatWave();
-                    setMenuOpen(false);
-                  }}
-                  className="flex min-h-[42px] items-center justify-center gap-2 rounded-[2px] border border-rose-400/45 bg-rose-500/10 px-3 text-xs font-medium text-rose-200 hover:bg-rose-500/20 transition-colors whitespace-nowrap"
-                >
-                  <Swords className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span>Patrouille IA</span>
-                </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onToggleCameraMode();
+                        setMenuOpen(false);
+                      }}
+                      className={`flex min-h-[42px] items-center justify-center gap-2 rounded-[2px] border px-3 text-xs font-medium transition-colors whitespace-nowrap ${
+                        telemetry.cameraMode === 'cockpit'
+                          ? 'border-sky-300/65 bg-sky-400/16 text-sky-100 shadow-[inset_0_0_16px_rgba(56,189,248,0.16)]'
+                          : 'holo-card text-sky-100/75 hover:text-white'
+                      }`}
+                    >
+                      <Camera className="h-3.5 w-3.5 shrink-0 text-sky-300" aria-hidden="true" />
+                      <span>{telemetry.cameraMode === 'cockpit' ? 'Cockpit' : 'Vue externe'}</span>
+                    </button>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    onGoToLowOrbit();
-                    setMenuOpen(false);
-                  }}
-                  className="flex min-h-[42px] items-center justify-center gap-2 rounded-[2px] border border-sky-300/40 bg-sky-400/10 px-3 text-xs font-medium text-sky-100 hover:bg-sky-400/20 transition-colors whitespace-nowrap"
-                >
-                  <Globe className="h-3.5 w-3.5 shrink-0 text-sky-300" aria-hidden="true" />
-                  <span>Orbite basse</span>
-                </button>
+                    <button
+                      type="button"
+                      onClick={onTogglePointerSteer}
+                      className={`hidden sm:flex min-h-[42px] items-center justify-center gap-2 rounded-[2px] border px-3 text-xs font-medium transition-colors whitespace-nowrap ${
+                        telemetry.pointerSteer
+                          ? 'border-sky-300/65 bg-sky-400/16 text-sky-100 shadow-[inset_0_0_16px_rgba(56,189,248,0.16)]'
+                          : 'holo-card text-sky-100/75 hover:text-white'
+                      }`}
+                    >
+                      <MousePointer2 className="h-3.5 w-3.5 shrink-0 text-sky-300" aria-hidden="true" />
+                      <span>Curseur</span>
+                    </button>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    onOpenHangar();
-                    setMenuOpen(false);
-                  }}
-                  className="flex min-h-[42px] items-center justify-center gap-2 rounded-[2px] border border-amber-300/40 bg-amber-400/10 px-3 text-xs font-medium text-amber-200 hover:bg-amber-400/18 transition-colors whitespace-nowrap"
-                >
-                  <Wrench className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span>Hangar 3D</span>
-                </button>
+                    <button
+                      type="button"
+                      onClick={onToggleTouchControls}
+                      className={`flex min-h-[42px] items-center justify-center gap-2 rounded-[2px] border px-3 text-xs font-medium transition-colors whitespace-nowrap ${
+                        touchControlsVisible
+                          ? 'border-sky-300/65 bg-sky-400/16 text-sky-100 shadow-[inset_0_0_16px_rgba(56,189,248,0.16)]'
+                          : 'holo-card text-sky-100/75 hover:text-white'
+                      }`}
+                    >
+                      <Smartphone className="h-3.5 w-3.5 shrink-0 text-sky-300" aria-hidden="true" />
+                      <span>Tactile</span>
+                    </button>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    onOpenWorkshop();
-                    setMenuOpen(false);
-                  }}
-                  className="flex min-h-[42px] items-center justify-center gap-2 rounded-[2px] border border-sky-300/40 bg-sky-400/10 px-3 text-xs font-medium text-sky-100 hover:bg-sky-400/20 transition-colors whitespace-nowrap"
-                >
-                  <Shield className="h-3.5 w-3.5 shrink-0 text-sky-300" aria-hidden="true" />
-                  <span>Atelier</span>
-                </button>
+                    <button
+                      type="button"
+                      onClick={onToggleGyro}
+                      className={`flex min-h-[42px] items-center justify-center gap-2 rounded-[2px] border px-3 text-xs font-medium transition-colors whitespace-nowrap ${
+                        telemetry.gyroEnabled
+                          ? 'border-sky-300/65 bg-sky-400/16 text-sky-100 shadow-[inset_0_0_16px_rgba(56,189,248,0.16)]'
+                          : 'holo-card text-sky-100/75 hover:text-white'
+                      }`}
+                    >
+                      <Compass className="h-3.5 w-3.5 shrink-0 text-sky-300" aria-hidden="true" />
+                      <span>Gyroscope</span>
+                    </button>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    onResetOrigin();
-                    setMenuOpen(false);
-                  }}
-                  className="holo-card flex min-h-[42px] items-center justify-center gap-2 rounded-[2px] px-3 text-xs font-medium text-sky-100/80 hover:text-white whitespace-nowrap"
-                >
-                  <RotateCcw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span>Hélios-01</span>
-                </button>
-              </div>
-            </div>
+                    <button
+                      type="button"
+                      onClick={onToggleAudio}
+                      className={`flex min-h-[42px] items-center justify-center gap-2 rounded-[2px] border px-3 text-xs font-medium transition-colors whitespace-nowrap ${
+                        telemetry.audioEnabled
+                          ? 'border-sky-300/55 bg-sky-400/12 text-sky-100'
+                          : 'holo-card text-sky-100/75 hover:text-white'
+                      }`}
+                    >
+                      {telemetry.audioEnabled ? (
+                        <Volume2 className="h-3.5 w-3.5 shrink-0 text-sky-300" aria-hidden="true" />
+                      ) : (
+                        <VolumeX className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      )}
+                      <span>Audio</span>
+                    </button>
+                  </div>
 
-            {/* Section 3: Reachable Sector Destinations */}
-            {telemetry.destinations.length > 0 && (
-              <>
-                <div className="holo-hairline my-4" />
-                <div>
-                  <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-display text-[11px] font-semibold tracking-[0.14em] uppercase text-sky-300/85">
-                      Destinations ({filteredDestinations.length})
-                    </span>
-                    <div className="flex items-center gap-1 border-b border-sky-300/16">
-                      {(['all', 'system', 'stars', 'galaxies'] as const).map((tab) => {
-                        const labels = {
-                          all: 'Tout',
-                          system: 'Système',
-                          stars: 'Étoiles',
-                          galaxies: 'Galaxies',
-                        };
-                        const active = destFilter === tab;
+                  {/* Quality tier selector */}
+                  <div className="mt-3.5 rounded-[2px] border border-sky-300/20 bg-sky-950/28 p-2.5">
+                    <div className="mb-2 flex items-baseline justify-between gap-2">
+                      <span className="font-display text-[11px] font-semibold tracking-[0.12em] uppercase text-sky-300/85">
+                        Qualité visuelle
+                      </span>
+                      <span className="text-[11px] text-sky-200/60">
+                        {(telemetry.qualityMode ?? 'auto') === 'high'
+                          ? 'Résolution native maintenue'
+                          : (telemetry.qualityMode ?? 'auto') === 'eco'
+                            ? 'Autonomie prioritaire'
+                            : 'Ajustement adaptatif'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5" role="group" aria-label="Qualité visuelle">
+                      {(
+                        [
+                          { id: 'high', label: 'Élevée' },
+                          { id: 'auto', label: 'Auto' },
+                          { id: 'eco', label: 'Économie' },
+                        ] as const
+                      ).map((opt) => {
+                        const active = (telemetry.qualityMode ?? 'auto') === opt.id;
                         return (
                           <button
-                            key={tab}
+                            key={opt.id}
                             type="button"
-                            onClick={() => setDestFilter(tab)}
-                            className={`px-2.5 py-1 text-[10.5px] font-medium transition-colors whitespace-nowrap ${
+                            aria-pressed={active}
+                            onClick={() => onChangeQuality(opt.id)}
+                            className={`min-h-[38px] rounded-[2px] border px-2 text-xs font-medium transition-colors whitespace-nowrap ${
                               active
-                                ? 'text-sky-100 shadow-[inset_0_-1.5px_0_rgba(125,211,252,0.9)]'
-                                : 'text-sky-200/55 hover:text-sky-100'
+                                ? 'border-sky-300/70 bg-sky-400/20 text-sky-50 shadow-[inset_0_0_14px_rgba(56,189,248,0.18)]'
+                                : 'holo-card text-sky-100/70 hover:text-white'
                             }`}
                           >
-                            {labels[tab]}
+                            {opt.label}
                           </button>
                         );
                       })}
                     </div>
                   </div>
+                </div>
 
-                  <div className="astraea-scroll grid max-h-[184px] grid-cols-1 sm:grid-cols-2 gap-1.5 overflow-y-auto pr-1">
+                <div className="holo-hairline my-4" />
+
+                {/* Section 2: Tactical & Quick Navigation */}
+                <div>
+                  <div className="mb-2.5 font-display text-[11px] font-semibold tracking-[0.14em] uppercase text-sky-300/85">
+                    Actions tactiques &amp; accès
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSpawnCombatWave();
+                        setMenuOpen(false);
+                      }}
+                      className="flex min-h-[42px] items-center justify-center gap-2 rounded-[2px] border border-rose-400/45 bg-rose-500/10 px-3 text-xs font-medium text-rose-200 hover:bg-rose-500/20 transition-colors whitespace-nowrap"
+                    >
+                      <Swords className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span>Patrouille IA</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onGoToLowOrbit();
+                        setMenuOpen(false);
+                      }}
+                      className="flex min-h-[42px] items-center justify-center gap-2 rounded-[2px] border border-sky-300/40 bg-sky-400/10 px-3 text-xs font-medium text-sky-100 hover:bg-sky-400/20 transition-colors whitespace-nowrap"
+                    >
+                      <Globe className="h-3.5 w-3.5 shrink-0 text-sky-300" aria-hidden="true" />
+                      <span>Orbite basse</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onOpenHangar();
+                        setMenuOpen(false);
+                      }}
+                      className="flex min-h-[42px] items-center justify-center gap-2 rounded-[2px] border border-amber-300/40 bg-amber-400/10 px-3 text-xs font-medium text-amber-200 hover:bg-amber-400/18 transition-colors whitespace-nowrap"
+                    >
+                      <Wrench className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span>Hangar 3D</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onOpenWorkshop();
+                        setMenuOpen(false);
+                      }}
+                      className="flex min-h-[42px] items-center justify-center gap-2 rounded-[2px] border border-sky-300/40 bg-sky-400/10 px-3 text-xs font-medium text-sky-100 hover:bg-sky-400/20 transition-colors whitespace-nowrap"
+                    >
+                      <Shield className="h-3.5 w-3.5 shrink-0 text-sky-300" aria-hidden="true" />
+                      <span>Atelier</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onResetOrigin();
+                        setMenuOpen(false);
+                      }}
+                      className="holo-card flex min-h-[42px] items-center justify-center gap-2 rounded-[2px] px-3 text-xs font-medium text-sky-100/80 hover:text-white whitespace-nowrap"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span>Hélios-01</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* TAB 2: FULL-HEIGHT DESTINATIONS LIST */}
+            {menuTab === 'destinations' && (
+              <div className="flex min-h-0 flex-1 flex-col p-5 pt-3.5">
+                <div className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-2">
+                  <span className="font-display text-[11px] font-semibold tracking-[0.14em] uppercase text-sky-300/85">
+                    Affichées ({filteredDestinations.length})
+                  </span>
+                  <div className="flex items-center gap-1 border-b border-sky-300/16">
+                    {(['all', 'system', 'stars', 'galaxies'] as const).map((tab) => {
+                      const labels = {
+                        all: 'Tout',
+                        system: 'Système',
+                        stars: 'Étoiles',
+                        galaxies: 'Galaxies',
+                      };
+                      const active = destFilter === tab;
+                      return (
+                        <button
+                          key={tab}
+                          type="button"
+                          onClick={() => setDestFilter(tab)}
+                          className={`px-2.5 py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                            active
+                              ? 'text-sky-100 shadow-[inset_0_-1.5px_0_rgba(125,211,252,0.9)]'
+                              : 'text-sky-200/55 hover:text-sky-100'
+                          }`}
+                        >
+                          {labels[tab]}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {filteredDestinations.length === 0 ? (
+                  <p className="holo-card rounded-[3px] py-8 text-center text-xs text-sky-200/60">
+                    Aucune destination dans cette catégorie.
+                  </p>
+                ) : (
+                  <div className="astraea-scroll grid min-h-0 flex-1 auto-rows-max grid-cols-1 sm:grid-cols-2 gap-1.5 overflow-y-auto pr-1">
                     {filteredDestinations.map((dest) => {
                       const isSelected = telemetry.targetId === dest.id;
                       const isStar = dest.kind === 'star';
@@ -1476,7 +1522,7 @@ export function FlightHud({
                             onSelectTarget(dest.id);
                             setMenuOpen(false);
                           }}
-                          className={`flex min-h-[42px] items-center justify-between gap-2 rounded-[2px] border px-3 py-1.5 text-left transition-colors ${
+                          className={`flex min-h-[46px] items-center justify-between gap-2 rounded-[2px] border px-3 py-2 text-left transition-colors ${
                             isSelected
                               ? isStar
                                 ? 'border-amber-300/60 bg-amber-400/14 text-amber-100'
@@ -1490,15 +1536,15 @@ export function FlightHud({
                             <div className="truncate text-xs font-medium">{dest.name}</div>
                             <div className="truncate text-[10px] text-sky-200/55">{dest.kindLabel}</div>
                           </div>
-                          <span className="font-telemetry shrink-0 text-[10px] text-sky-200/80">
+                          <span className="font-telemetry shrink-0 text-[10.5px] text-sky-200/80">
                             {dest.distance}
                           </span>
                         </button>
                       );
                     })}
                   </div>
-                </div>
-              </>
+                )}
+              </div>
             )}
           </div>
         </div>

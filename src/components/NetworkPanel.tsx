@@ -185,7 +185,7 @@ export function NetworkPanel({
               Pilote &amp; Réseau
             </h2>
             <p className="hidden font-telemetry text-[10px] text-sky-200/55 sm:block">
-              TurboWarp Cloud (temps réel) · Firebase Spark (sauvegarde)
+              Multijoueur en direct · Sauvegarde en ligne
             </p>
           </div>
           <button
@@ -255,12 +255,12 @@ export function NetworkPanel({
                         {RELAY_LABELS[relayStatus]}
                         {relayStatus === 'connected' && relaySlot >= 0 && (
                           <span className="ml-2 font-telemetry text-[10.5px] text-sky-200/60">
-                            slot {relaySlot + 1}/{MAX_SLOTS}
+                            pilote {relaySlot + 1}/{MAX_SLOTS}
                           </span>
                         )}
                       </div>
                       <div className="text-[10.5px] text-sky-200/55">
-                        0 lecture / 0 écriture Firebase en vol
+                        Synchronisation légère en direct
                       </div>
                     </div>
                   </div>
@@ -501,8 +501,8 @@ export function NetworkPanel({
                       Sauvegarde cloud légère
                     </p>
                     <p className="mt-1.5 text-xs leading-relaxed text-sky-200/65">
-                      Connectez-vous avec Google pour sauvegarder votre progression et enregistrer
-                      vos premières découvertes stellaires. Le vol en direct reste 100 % sur TurboWarp.
+                      Connectez-vous avec Google pour sauvegarder votre progression et partager
+                      vos premières découvertes stellaires.
                     </p>
                   </div>
                   <button
@@ -523,7 +523,7 @@ export function NetworkPanel({
                         {callsign}
                       </div>
                       <div className="truncate text-[11px] text-sky-200/60">
-                        {user.displayName || 'Pilote vérifié'} · Aucun e-mail stocké en base
+                        {user.displayName || 'Pilote vérifié'} · Profil privé
                       </div>
                     </div>
                     <button
@@ -595,7 +595,7 @@ export function NetworkPanel({
                       className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-[2px] border border-emerald-300/50 bg-emerald-400/14 px-3 text-xs font-medium text-emerald-100 transition-colors hover:bg-emerald-400/24 disabled:opacity-50"
                     >
                       <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Logger ce système</span>
+                      <span>Enregistrer ce système</span>
                     </button>
                   </div>
 
@@ -607,26 +607,14 @@ export function NetworkPanel({
             </div>
           )}
 
-          {/* TAB 3: DISCOVERIES LOGBOOK & FREE-TIER QUOTA METER */}
+          {/* TAB 3: DISCOVERIES LOGBOOK */}
           {tab === 'logbook' && (
             <div className="space-y-3.5">
-              {/* Compact Spark free-tier budget summary */}
-              <div className="holo-card rounded-[3px] px-3.5 py-2.5 text-[11px]">
-                <div className="flex items-center justify-between text-sky-100">
-                  <span className="font-medium">Session Firebase (Spark gratuit)</span>
-                  <span className="font-telemetry text-sky-300">
-                    {quotaStats.reads} L / {quotaStats.writes} É
-                  </span>
+              {quotaStats.quotaHit && (
+                <div className="holo-card rounded-[3px] border-amber-300/40 px-3.5 py-2.5 text-[11px] text-amber-200">
+                  Limite quotidienne atteinte — reprise automatique demain.
                 </div>
-                <p className="mt-1 text-[10px] text-sky-200/55">
-                  Plafonds : 50 000 lectures &amp; 20 000 écritures / jour · 10 joueurs × 1 h/j ≈ &lt; 1 %
-                </p>
-                {quotaStats.quotaHit && (
-                  <p className="mt-1.5 text-[10.5px] text-amber-300">
-                    Quota quotidien atteint — reprise automatique demain (minuit Pacific).
-                  </p>
-                )}
-              </div>
+              )}
 
               {!user ? (
                 <p className="holo-card rounded-[3px] py-5 text-center text-xs text-sky-200/60">
@@ -635,7 +623,7 @@ export function NetworkPanel({
               ) : (
                 <>
                   <div className="flex items-center justify-between text-xs text-sky-200/60">
-                    <span>25 dernières découvertes (cache 5 min)</span>
+                    <span>25 dernières découvertes</span>
                     <button
                       type="button"
                       onClick={() => onRefreshDiscoveries(true)}

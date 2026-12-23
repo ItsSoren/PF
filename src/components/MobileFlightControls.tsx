@@ -1,7 +1,6 @@
 import {
   Crosshair,
   Flame,
-  Pickaxe,
   Target,
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -84,7 +83,6 @@ export function MobileFlightControls({
   const [moveStick, setMoveStick] = useState<StickState>(EMPTY_STICK);
   const [steerStick, setSteerStick] = useState<StickState>(EMPTY_STICK);
   const [laserHeld, setLaserHeld] = useState(false);
-  const [mineHeld, setMineHeld] = useState(false);
 
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const moveStickRef = useRef<StickState>(EMPTY_STICK);
@@ -106,8 +104,7 @@ export function MobileFlightControls({
     }
     if (!visible) {
       setLaserHeld(false);
-      setMineHeld(false);
-      onInput({ fireLaser: false, mineBeam: false, brake: false, vertical: 0, roll: 0 });
+      onInput({ fireLaser: false, brake: false, vertical: 0, roll: 0 });
     }
   }, [visible, viewportMode, onInput]);
 
@@ -287,30 +284,13 @@ export function MobileFlightControls({
     [onInput],
   );
 
-  const handleMine = useCallback(
-    (down: boolean, mouseLeaveOnly = false) => (e: React.PointerEvent<HTMLButtonElement>) => {
-      if (mouseLeaveOnly && e.pointerType !== 'mouse') return;
-      e.stopPropagation();
-      if (down) {
-        try {
-          e.currentTarget.setPointerCapture(e.pointerId);
-        } catch {
-          // Ignore
-        }
-      }
-      setMineHeld(down);
-      onInput({ mineBeam: down });
-    },
-    [onInput],
-  );
-
   if (!visible) return null;
 
   return (
     <div ref={overlayRef} className="pointer-events-none absolute inset-0 z-10 overflow-hidden touch-none">
       {/* ====================================================================
           DEDICATED NON-OVERLAPPING JOYSTICK HIT ZONES
-          - Strictly separated from right-edge Combat Pad (Suivi / Mine / MSL / Feu)
+          - Strictly separated from right-edge Combat Pad (Suivi / MSL / Feu)
           - Strictly separated from top HUD & contextual Target Nav bar (Cap / Approche / Saut)
           ==================================================================== */}
 
@@ -436,41 +416,24 @@ export function MobileFlightControls({
           {(hasHostiles || autoPursuitActive) && onToggleAutoPursuit ? (
             <button
               type="button"
-              aria-label="Activer ou désactiver l’auto-poursuite"
+              aria-label="Activer ou désactiver la poursuite automatique"
               aria-pressed={autoPursuitActive}
               onPointerDown={(e) => {
                 e.stopPropagation();
                 onToggleAutoPursuit();
               }}
-              className={`hud-holo flex h-10 min-w-[64px] touch-none items-center justify-center gap-1 rounded-[3px] px-2 text-[10.5px] font-medium transition-colors whitespace-nowrap ${
+              className={`hud-holo col-span-2 flex h-10 touch-none items-center justify-center gap-1.5 rounded-[3px] px-2.5 text-[10.5px] font-medium transition-colors whitespace-nowrap ${
                 autoPursuitActive
                   ? 'border-sky-300/85 bg-sky-400/24 text-white holo-glow-cyan'
                   : 'border-rose-400/50 text-rose-200'
               }`}
             >
               <Target className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span>Suivi</span>
+              <span>Poursuite auto</span>
             </button>
           ) : (
-            <div />
+            <div className="col-span-2" />
           )}
-
-          <button
-            type="button"
-            aria-label="Rayon de minage et tracteur"
-            onPointerDown={handleMine(true)}
-            onPointerUp={handleMine(false)}
-            onPointerCancel={handleMine(false)}
-            onPointerLeave={handleMine(false, true)}
-            className={`hud-holo flex h-10 min-w-[64px] touch-none items-center justify-center gap-1 rounded-[3px] px-2 text-[10.5px] font-medium transition-colors whitespace-nowrap ${
-              mineHeld
-                ? 'border-emerald-300/85 bg-emerald-400/22 text-emerald-50'
-                : 'border-emerald-300/35 text-emerald-200'
-            }`}
-          >
-            <Pickaxe className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>Mine</span>
-          </button>
 
           <button
             type="button"
@@ -517,39 +480,22 @@ export function MobileFlightControls({
           {(hasHostiles || autoPursuitActive) && onToggleAutoPursuit && (
             <button
               type="button"
-              aria-label="Activer ou désactiver l’auto-poursuite"
+              aria-label="Activer ou désactiver la poursuite automatique"
               aria-pressed={autoPursuitActive}
               onPointerDown={(e) => {
                 e.stopPropagation();
                 onToggleAutoPursuit();
               }}
-              className={`hud-holo flex h-11 min-w-[74px] touch-none items-center justify-center gap-1.5 rounded-[3px] px-2.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
+              className={`hud-holo flex h-11 min-w-[104px] touch-none items-center justify-center gap-1.5 rounded-[3px] px-2.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
                 autoPursuitActive
                   ? 'border-sky-300/85 bg-sky-400/24 text-white holo-glow-cyan'
                   : 'border-rose-400/50 text-rose-200'
               }`}
             >
               <Target className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span>Suivi</span>
+              <span>Poursuite auto</span>
             </button>
           )}
-
-          <button
-            type="button"
-            aria-label="Rayon de minage et tracteur"
-            onPointerDown={handleMine(true)}
-            onPointerUp={handleMine(false)}
-            onPointerCancel={handleMine(false)}
-            onPointerLeave={handleMine(false, true)}
-            className={`hud-holo flex h-11 min-w-[74px] touch-none items-center justify-center gap-1.5 rounded-[3px] px-2.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
-              mineHeld
-                ? 'border-emerald-300/85 bg-emerald-400/22 text-emerald-50'
-                : 'border-emerald-300/35 text-emerald-200'
-            }`}
-          >
-            <Pickaxe className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>Mine</span>
-          </button>
 
           <button
             type="button"

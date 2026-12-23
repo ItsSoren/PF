@@ -37,9 +37,9 @@ export const ENEMY_FACTIONS: Record<EnemyFactionId, EnemyFactionTheme> = {
   crimson_corsairs: {
     id: 'crimson_corsairs',
     label: 'Corsaires Pourpre',
-    primaryColor: '#2B313F',
-    armorColor: '#475266',
-    accentColor: '#EF4444',
+    primaryColor: '#5B6476',
+    armorColor: '#8B96AA',
+    accentColor: '#FF4D4D',
     thrusterTintIndex: 4, // Pourpre solaire
     shieldColorHex: 0xf43f5e,
     boltColorHex: 0xef4444,
@@ -48,9 +48,9 @@ export const ENEMY_FACTIONS: Record<EnemyFactionId, EnemyFactionTheme> = {
   amber_syndicate: {
     id: 'amber_syndicate',
     label: 'Syndicat Ambre',
-    primaryColor: '#302B26',
-    armorColor: '#5B534A',
-    accentColor: '#F59E0B',
+    primaryColor: '#695C4E',
+    armorColor: '#9C8A76',
+    accentColor: '#FBBF24',
     thrusterTintIndex: 0, // Ambre fusion
     shieldColorHex: 0xf59e0b,
     boltColorHex: 0xf97316,
@@ -59,8 +59,8 @@ export const ENEMY_FACTIONS: Record<EnemyFactionId, EnemyFactionTheme> = {
   sky_guard: {
     id: 'sky_guard',
     label: 'Garde Atmosphérique',
-    primaryColor: '#384659',
-    armorColor: '#64748B',
+    primaryColor: '#566C87',
+    armorColor: '#8CA3C0',
     accentColor: '#38BDF8',
     thrusterTintIndex: 1, // Ion cyan
     shieldColorHex: 0x38bdf8,
@@ -70,9 +70,9 @@ export const ENEMY_FACTIONS: Record<EnemyFactionId, EnemyFactionTheme> = {
   phantom_wing: {
     id: 'phantom_wing',
     label: 'Escadre Fantôme',
-    primaryColor: '#231F36',
-    armorColor: '#433B63',
-    accentColor: '#A78BFA',
+    primaryColor: '#514678',
+    armorColor: '#8273B0',
+    accentColor: '#C4B5FD',
     thrusterTintIndex: 3, // Violet nébuleux
     shieldColorHex: 0xa78bfa,
     boltColorHex: 0xc084fc,

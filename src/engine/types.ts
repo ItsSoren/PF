@@ -4,6 +4,7 @@ export type FlightMode = 'maneuver' | 'cruise' | 'brake' | 'hyperspace';
 export type TargetKind = 'planet' | 'moon' | 'star' | 'galaxy' | 'ally' | 'enemy' | 'wreck' | 'asteroid';
 export type HyperspacePhase = 'idle' | 'charge' | 'tunnel' | 'exit';
 export type CameraMode = 'chase' | 'cockpit';
+export type QualityMode = 'high' | 'auto' | 'eco';
 
 export interface ShipConfig {
   hullPreset: 'interceptor' | 'explorer' | 'dart';
@@ -204,6 +205,7 @@ export interface FlightTelemetry {
   gyroEnabled: boolean;
   activeInput: boolean;
   backend: 'WebGPU' | 'WebGL2';
+  qualityMode?: QualityMode;
   seedLabel: string;
   planetName: string;
   planetAltitude: string;

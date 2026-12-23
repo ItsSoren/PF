@@ -28,7 +28,7 @@ import {
   type StarSystemSpec,
 } from './starSystemGenerator';
 import type { SpaceTextureSet } from './textures';
-import type { MapBodyNode, MapGalaxyNode, MapStarNode, TargetKind } from './types';
+import type { MapBodyNode, MapGalaxyNode, MapStarNode, QualityMode, TargetKind } from './types';
 
 interface QueuedPatchJob {
   ownerId: string;
@@ -506,7 +506,7 @@ export class StarSystemManager {
   public neighbors: NeighborStarSpec[] = [];
 
   private readonly universeSeed: number;
-  private readonly isMobile: boolean;
+  private isMobile: boolean;
   private readonly maxAnisotropy: number;
   private readonly spaceTextures: SpaceTextureSet;
   private readonly sharedPlanetTextures: PlanetTextureSet;
@@ -1356,6 +1356,14 @@ export class StarSystemManager {
 
   public getHostStarRealDist(): number {
     return this.hostStarRealDist;
+  }
+
+  public setQualityMode(mode: QualityMode, isMobileDevice: boolean): void {
+    const low = mode === 'eco' || (mode === 'auto' && isMobileDevice);
+    this.isMobile = low;
+    for (let i = 0; i < this.planets.length; i++) {
+      this.planets[i].setLowQualityShader(low);
+    }
   }
 
   public dispose(): void {

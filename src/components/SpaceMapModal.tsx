@@ -571,7 +571,7 @@ export function SpaceMapModal({
           distanceLabel: g.distanceLabel,
           sx: p.sx,
           sy: p.sy,
-          hitR: 28,
+          hitR: 38,
           kind: 'galaxy',
         });
       });
@@ -628,7 +628,7 @@ export function SpaceMapModal({
             distanceLabel: st.distanceLabel,
             sx: p.sx,
             sy: p.sy,
-            hitR: 20,
+            hitR: 30,
             kind: 'star',
           });
         }
@@ -817,7 +817,7 @@ export function SpaceMapModal({
           distanceLabel: body.distanceLabel,
           sx: proj.sx,
           sy: proj.sy,
-          hitR: body.kind === 'star' ? 22 : 18,
+          hitR: body.kind === 'star' ? 34 : body.kind === 'moon' ? 28 : 32,
           kind: body.kind,
         });
       }
@@ -955,7 +955,7 @@ export function SpaceMapModal({
           distanceLabel: distLabel,
           sx: ap.sx,
           sy: ap.sy,
-          hitR: 22,
+          hitR: 32,
           kind: 'ally',
         });
       }
@@ -1023,12 +1023,22 @@ export function SpaceMapModal({
       const px = e.clientX - rect.left;
       const py = e.clientY - rect.top;
       let best: HitNode | null = null;
-      let bestDist = Infinity;
+      let bestScore = Infinity;
       for (const node of hitNodesRef.current) {
         const d = Math.hypot(node.sx - px, node.sy - py);
-        if (d <= node.hitR && d < bestDist) {
-          bestDist = d;
-          best = node;
+        if (d <= node.hitR) {
+          // Slight priority for smaller bodies (moons/allies) when overlapping a larger star/planet zone
+          const bias =
+            node.kind === 'star' && node.id.startsWith('host-star:')
+              ? 6
+              : node.kind === 'planet'
+                ? 2
+                : 0;
+          const score = d + bias;
+          if (score < bestScore) {
+            bestScore = score;
+            best = node;
+          }
         }
       }
       if (best) {
