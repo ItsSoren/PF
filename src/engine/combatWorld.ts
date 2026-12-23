@@ -310,6 +310,12 @@ const RES_COLORS: Record<ResourceKey, number> = {
   credits: 0x34d399,
 };
 
+const HIGH_SPEED_SUPPRESS_MS = 1200;
+const HIGH_SPEED_RESUME_MS = 850;
+const HIGH_SPEED_SETTLE_SEC = 0.45;
+const SECTOR_REFRESH_COOLDOWN_SEC = 2.0;
+const WORLD_REFRESH_DIST = 6500;
+
 function formatShortDist(meters: number): string {
   if (meters < 1000) return `${Math.round(meters)} m`;
   return `${(meters / 1000).toFixed(1)} km`;
@@ -437,6 +443,9 @@ export class CombatWorld {
   private lastAerialPlanetKey = '';
   private pvpEnabled = false;
   private elapsed = 0;
+  private highSpeedSuspended = false;
+  private lowSpeedSettleTimer = 0;
+  private sectorRefreshCooldown = 0;
 
   constructor(
     stats: ComputedShipStats,
@@ -1009,37 +1018,8 @@ export class CombatWorld {
     right.normalize();
     const up = new THREE.Vector3().crossVectors(right, fwd).normalize();
 
-    // 1. Mineable asteroid cluster (always generous so mining is fun in every sector!)
-    const asteroidCount = planetCtx?.inAtmosphere ? 6 : 22;
-    for (let i = 0; i < asteroidCount; i++) {
-      const ang = rng.range(0, Math.PI * 2);
-      const elev = rng.range(-0.36, 0.36);
-      const dist = i < 6 ? rng.range(280, 760) : rng.range(680, 2400);
-      const pos = new THREE.Vector3(
-        playerPos.x + Math.cos(ang) * Math.cos(elev) * dist,
-        playerPos.y + Math.sin(elev) * dist,
-        playerPos.z + Math.sin(ang) * Math.cos(elev) * dist,
-      );
-      if (this.isInsidePlanet(pos, planetCtx, 220)) continue;
-
-      const roll = rng.next();
-      const kind: AsteroidKind = roll < 0.48 ? 'titane' : roll < 0.80 ? 'silicium' : 'plasma';
-      this.spawnAsteroid(pos, kind, rng);
-    }
-
-    // 2. Derelict wrecks with quantum/titanium salvage
-    const wreckCount = planetCtx?.inAtmosphere ? 1 : 3;
-    for (let i = 0; i < wreckCount; i++) {
-      const ang = rng.range(-1.1, 1.1) + i * 2.1;
-      const dist = i === 0 ? rng.range(520, 920) : rng.range(1150, 2650);
-      const pos = new THREE.Vector3(
-        playerPos.x + Math.sin(ang) * dist,
-        playerPos.y + rng.range(-220, 220),
-        playerPos.z - Math.cos(ang) * dist,
-      );
-      if (this.isInsidePlanet(pos, planetCtx, 260)) continue;
-      this.spawnWreck(pos, i, rng);
-    }
+    // 1. Asteroids & 2. Derelict wrecks
+    this.populateScenicObstacles(playerPos, planetCtx, rng);
 
     // 3. Threat-appropriate enemy presence — ALWAYS spawned in the forward arc (never ambushing behind!)
     if (planetCtx?.inAtmosphere && planetCtx.center) {
@@ -1573,33 +1553,87 @@ export class CombatWorld {
     });
   }
 
-  private clearDynamicEntities(): void {
-    const disposeGroup = (grp: THREE.Object3D) => {
-      grp.traverse((obj) => {
-        const mesh = obj as THREE.Mesh;
-        if (mesh.isMesh) {
-          mesh.geometry?.dispose();
-          if (Array.isArray(mesh.material)) mesh.material.forEach((m) => m.dispose());
-          else mesh.material?.dispose();
-        }
-      });
-      this.group.remove(grp);
-    };
+  private disposeObjectGroup(grp: THREE.Object3D): void {
+    grp.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (mesh.isMesh) {
+        mesh.geometry?.dispose();
+        if (Array.isArray(mesh.material)) mesh.material.forEach((m) => m.dispose());
+        else mesh.material?.dispose();
+      }
+    });
+    this.group.remove(grp);
+  }
 
-    for (let i = 0; i < this.enemies.length; i++) this.disposeEnemy(this.enemies[i]);
-    for (let i = 0; i < this.asteroids.length; i++) disposeGroup(this.asteroids[i].mesh);
+  private populateScenicObstacles(
+    playerPos: THREE.Vector3,
+    planetCtx: PlanetAtmosphereContext | undefined,
+    rng: DetRng,
+  ): void {
+    const asteroidCount = planetCtx?.inAtmosphere ? 6 : 22;
+    for (let i = 0; i < asteroidCount; i++) {
+      const ang = rng.range(0, Math.PI * 2);
+      const elev = rng.range(-0.36, 0.36);
+      const dist = i < 6 ? rng.range(280, 760) : rng.range(680, 2400);
+      const pos = new THREE.Vector3(
+        playerPos.x + Math.cos(ang) * Math.cos(elev) * dist,
+        playerPos.y + Math.sin(elev) * dist,
+        playerPos.z + Math.sin(ang) * Math.cos(elev) * dist,
+      );
+      if (this.isInsidePlanet(pos, planetCtx, 220)) continue;
+
+      const roll = rng.next();
+      const kind: AsteroidKind = roll < 0.48 ? 'titane' : roll < 0.80 ? 'silicium' : 'plasma';
+      this.spawnAsteroid(pos, kind, rng);
+    }
+
+    const wreckCount = planetCtx?.inAtmosphere ? 1 : 3;
+    for (let i = 0; i < wreckCount; i++) {
+      const ang = rng.range(-1.1, 1.1) + i * 2.1;
+      const dist = i === 0 ? rng.range(520, 920) : rng.range(1150, 2650);
+      const pos = new THREE.Vector3(
+        playerPos.x + Math.sin(ang) * dist,
+        playerPos.y + rng.range(-220, 220),
+        playerPos.z - Math.cos(ang) * dist,
+      );
+      if (this.isInsidePlanet(pos, planetCtx, 260)) continue;
+      this.spawnWreck(pos, i, rng);
+    }
+  }
+
+  private clearScenicObstacles(): void {
+    const clearsId = (id: string | null) =>
+      id !== null &&
+      (this.asteroids.some((a) => a.id === id) || this.wrecks.some((w) => w.id === id));
+
+    if (clearsId(this.lockedTargetId)) {
+      this.lockedTargetId = null;
+      this.lockProgress = 0;
+    }
+    if (clearsId(this.manualTargetId)) {
+      this.manualTargetId = null;
+    }
+
+    for (let i = 0; i < this.asteroids.length; i++) {
+      this.disposeObjectGroup(this.asteroids[i].mesh);
+    }
     for (let i = 0; i < this.wrecks.length; i++) {
       const w = this.wrecks[i];
       if (w.assembly) {
         w.assembly.dispose();
         this.group.remove(w.group);
       } else {
-        disposeGroup(w.group);
+        this.disposeObjectGroup(w.group);
       }
     }
-    this.enemies.length = 0;
     this.asteroids.length = 0;
     this.wrecks.length = 0;
+  }
+
+  private clearDynamicEntities(): void {
+    for (let i = 0; i < this.enemies.length; i++) this.disposeEnemy(this.enemies[i]);
+    this.clearScenicObstacles();
+    this.enemies.length = 0;
 
     for (let i = 0; i < this.bolts.length; i++) this.bolts[i].active = false;
     for (let i = 0; i < this.missiles.length; i++) this.missiles[i].active = false;
@@ -1607,10 +1641,13 @@ export class CombatWorld {
       if (!this.lootPods[i].isSalvageBeacon) this.lootPods[i].active = false;
     }
     this.lockedTargetId = null;
+    this.manualTargetId = null;
     this.lockProgress = 0;
     this.gimbalActive = false;
     this.gimbalSmoothedInit = false;
     this.leadSmoothedId = null;
+    this.highSpeedSuspended = false;
+    this.lowSpeedSettleTimer = 0;
   }
 
   // --- Weapon & VFX Spawners ---
@@ -2066,17 +2103,49 @@ export class CombatWorld {
     // Compute live planet hostility for orbital scanner warning
     this.currentPlanetHostile = isPlanetHostile(this.systemSeed, planetCtx.planetKey, this.threatLevel);
 
-    // Dynamic world refresh when player cruises > 6.5 km away from old asteroid/wreck cluster
+    // Dynamic world refresh paused during high-speed cruise / overdrive to stop flicker & mobile heating
     _fwd.set(0, 0, -1).applyQuaternion(shipQuat).normalize();
     _right.set(1, 0, 0).applyQuaternion(shipQuat).normalize();
     _up.set(0, 1, 0).applyQuaternion(shipQuat).normalize();
 
-    if (!inHyperspace && shipPos.distanceTo(this.worldAnchor) > 6500 && this.enemies.length === 0) {
+    const shipSpeed = shipVel.length();
+    this.sectorRefreshCooldown = Math.max(0, this.sectorRefreshCooldown - dt);
+
+    if (inHyperspace || shipSpeed >= HIGH_SPEED_SUPPRESS_MS) {
+      this.lowSpeedSettleTimer = 0;
+      if (!this.highSpeedSuspended) {
+        this.highSpeedSuspended = true;
+        this.clearScenicObstacles();
+      }
+    } else if (this.highSpeedSuspended) {
+      if (shipSpeed <= HIGH_SPEED_RESUME_MS) {
+        this.lowSpeedSettleTimer += dt;
+        if (this.lowSpeedSettleTimer >= HIGH_SPEED_SETTLE_SEC && this.sectorRefreshCooldown <= 0) {
+          this.highSpeedSuspended = false;
+          this.lowSpeedSettleTimer = 0;
+          this.sectorRefreshCooldown = SECTOR_REFRESH_COOLDOWN_SEC;
+          if (this.enemies.length === 0 || shipPos.distanceTo(this.worldAnchor) > WORLD_REFRESH_DIST) {
+            this.populateAroundShip(this.systemSeed, shipPos, planetCtx, _fwd);
+          } else {
+            const rng = new DetRng(hashInt(this.systemSeed ^ (this.encounterCounter * 7919)));
+            this.encounterCounter += 1;
+            this.populateScenicObstacles(shipPos, planetCtx, rng);
+          }
+        }
+      } else {
+        this.lowSpeedSettleTimer = 0;
+      }
+    } else if (
+      this.sectorRefreshCooldown <= 0 &&
+      shipPos.distanceTo(this.worldAnchor) > WORLD_REFRESH_DIST &&
+      this.enemies.length === 0
+    ) {
+      this.sectorRefreshCooldown = SECTOR_REFRESH_COOLDOWN_SEC;
       this.populateAroundShip(this.systemSeed, shipPos, planetCtx, _fwd);
     }
 
     // Spawn aerial squadron ONLY on genuinely HOSTILE planets (~20% of planets), never ambushing peaceful worlds!
-    if (!inHyperspace && planetCtx.inAtmosphere && planetCtx.center && !planetCtx.inGasGiant) {
+    if (!inHyperspace && !this.highSpeedSuspended && planetCtx.inAtmosphere && planetCtx.center && !planetCtx.inGasGiant) {
       const pKey = planetCtx.planetKey ?? '';
       if (this.currentPlanetHostile && pKey !== this.lastAerialPlanetKey) {
         const aerialCount = this.enemies.filter((e) => e.isAerial).length;

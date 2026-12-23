@@ -466,11 +466,11 @@ function buildSculptedAerospaceHull(
     else quads.push(a, d, c, b);
   };
 
-  for (let y = 1; y < C; y++) {
-    for (let z = 1; z < C; z++) {
-      for (let x = 1; x < C; x++) {
+  for (let y = 0; y < C; y++) {
+    for (let z = 0; z < C; z++) {
+      for (let x = 0; x < C; x++) {
         const in0 = sdf3[sIdx(x, y, z)] < 0;
-        if (x < C - 1 && in0 !== (sdf3[sIdx(x + 1, y, z)] < 0)) {
+        if (y >= 1 && z >= 1 && in0 !== (sdf3[sIdx(x + 1, y, z)] < 0)) {
           pushOrientedQuad(
             cellVert[cIdx(x, y - 1, z - 1)],
             cellVert[cIdx(x, y, z - 1)],
@@ -479,7 +479,7 @@ function buildSculptedAerospaceHull(
             in0 ? 1 : -1, 0, 0,
           );
         }
-        if (y < C - 1 && in0 !== (sdf3[sIdx(x, y + 1, z)] < 0)) {
+        if (x >= 1 && z >= 1 && in0 !== (sdf3[sIdx(x, y + 1, z)] < 0)) {
           pushOrientedQuad(
             cellVert[cIdx(x - 1, y, z - 1)],
             cellVert[cIdx(x, y, z - 1)],
@@ -488,7 +488,7 @@ function buildSculptedAerospaceHull(
             0, in0 ? -1 : 1, 0,
           );
         }
-        if (z < C - 1 && in0 !== (sdf3[sIdx(x, y, z + 1)] < 0)) {
+        if (x >= 1 && y >= 1 && in0 !== (sdf3[sIdx(x, y, z + 1)] < 0)) {
           pushOrientedQuad(
             cellVert[cIdx(x - 1, y - 1, z)],
             cellVert[cIdx(x, y - 1, z)],

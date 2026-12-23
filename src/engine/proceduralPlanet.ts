@@ -214,26 +214,26 @@ function createSculptedAsteroidGeo(variant: 0 | 1 | 2, seed: number, isMobile: b
   return geo;
 }
 
-/** Gap-aware radial ring coordinate matching the 2048px ring texture (B, A, sparse F; skips Cassini/Encke) */
+/** Gap-aware radial ring coordinate matching the 2048px ring texture (avoids major dark divisions) */
 function sampleGapAwareRingT(rng: SeededRng): number {
   const roll = rng.nextFloat();
   if (roll < 0.56) {
-    // B-ring (densest band)
-    return rng.range(0.225, 0.545);
+    // B-ring (densest zone)
+    return rng.range(0.228, 0.522);
   }
-  if (roll < 0.92) {
-    // A-ring skipping Encke (0.808) & Keeler (0.888)
-    let t = rng.range(0.675, 0.895);
-    if (Math.abs(t - 0.808) < 0.016) t = t < 0.808 ? 0.782 : 0.834;
-    if (Math.abs(t - 0.888) < 0.01) t = 0.872;
+  if (roll < 0.91) {
+    // A-ring skipping dark voids at 0.742 & 0.858
+    let t = rng.range(0.602, 0.912);
+    if (Math.abs(t - 0.742) < 0.018) t = t < 0.742 ? 0.715 : 0.768;
+    if (Math.abs(t - 0.858) < 0.016) t = t < 0.858 ? 0.834 : 0.882;
     return t;
   }
   if (roll < 0.97) {
-    // Sparse C-ring dusty inner edge
-    return rng.range(0.08, 0.195);
+    // Sparse dusty inner zone
+    return rng.range(0.085, 0.184);
   }
-  // Thin braided F-ring strand
-  return rng.range(0.952, 0.974);
+  // Thin outer strand
+  return rng.range(0.946, 0.972);
 }
 
 const ATMO_VERT = /* glsl */ `
@@ -265,20 +265,21 @@ void main() {
   vec3 N = normalize(vWorldNormal);
   vec3 V = normalize(vViewDir);
   vec3 L = normalize(uSunDir);
-  // BackSide outer sphere: -dot(N, V) rises smoothly from 0 at outer vacuum edge toward uLimbEdge at planet horizon
   float edge = clamp(-dot(N, V), 0.0, 1.0);
-  float limb = smoothstep(0.0, uLimbEdge, edge);
-  float rayleigh = pow(limb, 3.6);
-  // Exponential atmospheric scale-height softness + Mie forward sun glare on crescent limb
-  float mieGlare = pow(max(0.0, dot(-V, L)), 5.5) * 0.55;
+  float limb = clamp(edge / max(uLimbEdge, 1e-4), 0.0, 1.0);
+  // Smooth exponential scale-height falloff (razor-thin seamless rim, zero banding!)
+  float rayleigh = pow(limb, 4.6) * (1.0 - smoothstep(0.96, 1.0, limb) * 0.15);
+  float mieGlare = pow(max(0.0, dot(-V, L)), 6.0) * 0.42;
 
   float sunDot = dot(N, L);
-  float day = smoothstep(-0.28, 0.44, sunDot);
-  float twilight = exp(-pow((sunDot + 0.04) * 4.4, 2.0));
+  float day = smoothstep(-0.22, 0.36, sunDot);
+  float twilight = exp(-pow((sunDot + 0.03) * 4.5, 2.0));
 
-  vec3 col = mix(uColor, uSunsetColor, clamp(twilight * 0.52 + mieGlare * 0.35, 0.0, 1.0));
-  float alpha = rayleigh * (0.04 + 0.96 * day + mieGlare * 0.32) * uIntensity;
-  gl_FragColor = vec4(col * alpha, alpha);
+  vec3 col = mix(uColor, uSunsetColor, clamp(twilight * 0.46 + mieGlare * 0.28, 0.0, 1.0));
+  float alpha = rayleigh * (0.015 + 0.985 * day + mieGlare * 0.24) * uIntensity;
+  // Subtle dither removes 8-bit gradient banding along thin atmospheric horizon
+  float dither = (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) * (0.8 / 255.0);
+  gl_FragColor = vec4(max(vec3(0.0), col * alpha + vec3(dither)), max(0.0, alpha));
 }
 `;
 
@@ -296,32 +297,35 @@ void main() {
   vec3 N = normalize(vWorldNormal);
   vec3 V = normalize(vViewDir);
   float ndv = clamp(dot(N, V), 0.0, 1.0);
-  float fresnel = pow(1.0 - ndv, 3.8);
+  float fresnel = pow(1.0 - ndv, 4.8);
 
   float sunDot = dot(N, normalize(uSunDir));
-  float day = smoothstep(-0.24, 0.48, sunDot);
-  float twilight = exp(-pow((sunDot + 0.02) * 4.5, 2.0));
+  float day = smoothstep(-0.20, 0.40, sunDot);
+  float twilight = exp(-pow((sunDot + 0.02) * 4.6, 2.0));
 
-  vec3 col = mix(uColor, uSunsetColor, twilight * 0.42);
-  float alpha = fresnel * (0.05 + 0.95 * day) * uIntensity;
-  gl_FragColor = vec4(col * alpha, alpha);
+  vec3 col = mix(uColor, uSunsetColor, twilight * 0.38);
+  float alpha = fresnel * (0.02 + 0.98 * day) * uIntensity;
+  float dither = (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) * (0.7 / 255.0);
+  gl_FragColor = vec4(max(vec3(0.0), col * alpha + vec3(dither)), max(0.0, alpha));
 }
 `;
 
-// Analytic planetary shadow (umbra + penumbra) + icy Mie scattering on planetary rings
+// Analytic planetary shadow (umbra + penumbra) + aperiodic anti-aliased rings
 const RING_VERT = /* glsl */ `
 #include <common>
 #include <logdepthbuf_pars_vertex>
 varying vec2 vUv;
 varying vec3 vPlanetRelPos;
 varying vec3 vViewDir;
+varying float vCamDist;
 void main() {
   vUv = uv;
-  // Position relative to planet center (accounting for ring tilt rotation)
   vec4 worldPos = modelMatrix * vec4(position, 1.0);
   vec4 planetCenter = modelMatrix * vec4(0.0, 0.0, 0.0, 1.0);
   vPlanetRelPos = worldPos.xyz - planetCenter.xyz;
-  vViewDir = normalize(cameraPosition - worldPos.xyz);
+  vec3 toCam = cameraPosition - worldPos.xyz;
+  vCamDist = length(toCam);
+  vViewDir = toCam / max(vCamDist, 1e-4);
   gl_Position = projectionMatrix * viewMatrix * worldPos;
   #include <logdepthbuf_vertex>
 }
@@ -333,51 +337,69 @@ const RING_FRAG = /* glsl */ `
 uniform sampler2D uRingMap;
 uniform vec3 uSunDir;
 uniform float uPlanetRadius;
+uniform float uInnerRadius;
+uniform float uOuterRadius;
 uniform float uOpacity;
 uniform float uTime;
 varying vec2 vUv;
 varying vec3 vPlanetRelPos;
 varying vec3 vViewDir;
+varying float vCamDist;
+
+float ringHash(float n) {
+  return fract(sin(n) * 43758.5453123);
+}
+
+// Smooth aperiodic 1D noise (zero repetitive sine moiré!)
+float ringNoise(float x) {
+  float i = floor(x);
+  float f = fract(x);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(ringHash(i), ringHash(i + 1.0), f);
+}
+
 void main() {
   #include <logdepthbuf_fragment>
-  vec4 tex = texture2D(uRingMap, vUv);
-  if (tex.a < 0.01) discard;
+  float dist = length(vPlanetRelPos);
+  float span = max(1.0, uOuterRadius - uInnerRadius);
+  // Exact circular radial coordinate computed per-pixel (eliminates polygon UV warping!)
+  float t = clamp((dist - uInnerRadius) / span, 0.0, 1.0);
+  vec4 tex = texture2D(uRingMap, vec2(t, 0.5));
+  if (tex.a < 0.008) discard;
 
   vec3 sunDir = normalize(uSunDir);
   vec3 viewDir = normalize(vViewDir);
-  float camDist = length(vPlanetRelPos);
-  float closeMix = 1.0 - smoothstep(uPlanetRadius * 1.4, uPlanetRadius * 5.8, camDist);
 
-  // Distance-attenuated procedural micro-ringlets & Keplerian azimuthal dust arcs (zero far moiré!)
-  float ang = atan(vPlanetRelPos.z, vPlanetRelPos.x);
-  float microRing = 0.86 + 0.14 * sin(vUv.x * 1650.0 + sin(ang * 4.0) * 0.6);
-  float fineRing = 0.90 + 0.10 * cos(vUv.x * 3800.0 - ang * 2.0 + uTime * 0.08);
-  float keplerArc = 0.91 + 0.09 * sin(ang * 19.0 + vUv.x * 240.0 + uTime * 0.25);
-  float microMod = mix(1.0, microRing * fineRing * keplerArc, 0.35 + 0.65 * closeMix);
+  // Analytic distance + grazing-angle anti-aliasing: fades fine sub-bands out cleanly before moiré can appear
+  float viewGrazing = max(0.08, abs(viewDir.y));
+  float radialPerPx = (vCamDist * 0.0018) / (span * viewGrazing);
+  float detailFade = 1.0 - smoothstep(0.00055, 0.0038, radialPerPx);
+  float fineA = 0.86 + 0.28 * ringNoise(t * 210.0 + 3.7);
+  float fineB = 0.90 + 0.20 * ringNoise(t * 520.0 - 11.2);
+  float bandMod = mix(1.0, fineA * fineB, detailFade * 0.72);
 
-  // Analytic conical umbra + atmospheric penumbra cast by the planet onto its rings
+  // Analytic conical umbra + soft penumbra cast by the planet onto its rings
   float proj = dot(vPlanetRelPos, sunDir);
-  float distSq = dot(vPlanetRelPos, vPlanetRelPos);
-  float perpDist = sqrt(max(0.0, distSq - proj * proj));
-  float penumbra = uPlanetRadius * 0.045;
+  float perpDist = sqrt(max(0.0, dist * dist - proj * proj));
+  float penumbra = uPlanetRadius * 0.042;
   float shadow = proj < 0.0
     ? smoothstep(uPlanetRadius - penumbra, uPlanetRadius + penumbra, perpDist)
     : 1.0;
 
-  // Mie forward-scatter warmth when looking toward the star through dusty ice rings
+  // Delicate forward Mie ice scatter toward the star
   float viewSun = max(0.0, dot(-viewDir, sunDir));
-  float forwardMie = pow(viewSun, 5.0) * 0.42 + pow(viewSun, 16.0) * 0.32;
-  vec3 sunTint = mix(vec3(1.0), vec3(1.08, 0.96, 0.82), forwardMie * 0.55);
-  // Subtle warm planetshine reflected onto the inner edge of the shadowed ring face
-  float innerBounce = smoothstep(uPlanetRadius * 2.4, uPlanetRadius * 1.15, sqrt(distSq));
-  vec3 shadowTint = vec3(0.065, 0.085, 0.13) + vec3(0.075, 0.095, 0.14) * innerBounce * 0.85;
+  float forwardMie = pow(viewSun, 5.5) * 0.34 + pow(viewSun, 18.0) * 0.24;
+  vec3 sunTint = mix(vec3(1.0), vec3(1.06, 0.96, 0.86), forwardMie * 0.45);
+  // Very dark shadowed ring face with whisper of planetshine on inner edge
+  float innerBounce = smoothstep(uPlanetRadius * 2.2, uPlanetRadius * 1.15, dist);
+  vec3 shadowTint = vec3(0.018, 0.024, 0.038) + vec3(0.028, 0.038, 0.058) * innerBounce * 0.65;
 
-  // Smooth fade when flying almost exactly edge-on through the ring plane to avoid thin-line shimmer
-  float planeFade = smoothstep(0.0, 0.028, abs(viewDir.y) + 0.008);
+  // Smooth fade when edge-on through ring plane so zero aliasing line appears
+  float planeFade = smoothstep(0.0, 0.030, abs(viewDir.y) + 0.006);
 
-  vec3 col = mix(tex.rgb * shadowTint, tex.rgb * sunTint * (1.02 + forwardMie), shadow) * microMod;
-  float alpha = clamp(tex.a * uOpacity * mix(0.88, 1.12, microMod) * planeFade, 0.0, 0.94);
-  if (alpha < 0.008) discard;
+  vec3 col = mix(tex.rgb * shadowTint, tex.rgb * sunTint * (0.98 + forwardMie), shadow) * bandMod;
+  float alpha = clamp(tex.a * uOpacity * mix(0.92, 1.08, bandMod) * planeFade, 0.0, 0.92);
+  if (alpha < 0.006) discard;
   gl_FragColor = vec4(col, alpha);
 }
 `;
@@ -458,16 +480,15 @@ void main() {
   float rays = 0.62 + 0.38 * sin(lon * 48.0 + uTime * 1.85 + waveA * 2.2);
   float ribbon = smoothstep(0.14, 0.90, (waveA * 0.44 + waveB * 0.34 + waveC * 0.24) * 0.5 + 0.5) * rays;
 
-  // Classic oxygen-green base transitioning to ionized nitrogen cyan/violet upper fringe
+  // Soft natural emerald-cyan night aurora (no neon violet rainbow streak!)
   float heightBand = smoothstep(0.78, 0.96, lat);
-  vec3 green = vec3(0.14, 0.98, 0.62);
-  vec3 cyan = vec3(0.22, 0.80, 1.0);
-  vec3 violet = vec3(0.66, 0.30, 1.0);
-  vec3 col = mix(green, mix(cyan, violet, smoothstep(0.32, 0.95, waveB * 0.5 + 0.5)), heightBand * 0.80);
+  vec3 green = vec3(0.14, 0.72, 0.48);
+  vec3 cyan = vec3(0.16, 0.56, 0.74);
+  vec3 col = mix(green, cyan, heightBand * 0.55);
 
-  float alpha = oval * nightMask * ribbon * uOpacity * 1.12;
+  float alpha = oval * nightMask * ribbon * uOpacity * 0.65;
   if (alpha < 0.008) discard;
-  gl_FragColor = vec4(col * 1.48 * alpha, alpha);
+  gl_FragColor = vec4(col * alpha, alpha);
 }
 `;
 
@@ -689,8 +710,8 @@ export class ProceduralPlanet {
       this.group.add(this.nightLightsMesh);
     }
 
-    // 3b. Dynamic polar aurorae on magnetized habitable ocean & icy worlds
-    if ((params.biome === 'temperate-ocean' || params.biome === 'icy-world') && !params.isMoon) {
+    // 3b. Subtle polar aurorae strictly on habitable ocean worlds (removed rainbow streak from icy worlds!)
+    if (params.biome === 'temperate-ocean' && !params.isMoon) {
       const aurGeo = new THREE.SphereGeometry(
         params.radius * 1.018,
         isMobile ? 26 : 48,
@@ -717,9 +738,9 @@ export class ProceduralPlanet {
       this.group.add(this.auroraMesh);
     }
 
-    // 4. Infinite-resolution GPU 3D procedural cloud deck (realistic tropospheric altitude 14..45 km)
+    // 4. Thin separated GPU 3D procedural cloud deck (realistic altitude separation from continents)
     if (params.cloudOpacity > 0.02) {
-      const clearance = Math.min(44_000, Math.max(12_000, params.radius * 0.0052));
+      const clearance = Math.min(64_000, Math.max(18_000, params.radius * 0.0085));
       this.cloudAltitude = params.heightScale * 1.2 + clearance;
       const cloudRadius = params.radius + this.cloudAltitude;
       const cloudGeo = new THREE.SphereGeometry(
@@ -744,12 +765,12 @@ export class ProceduralPlanet {
     this.atmosphereThickness = !hasAtmo
       ? 0
       : isGasGiant
-        ? params.radius * 0.048
+        ? params.radius * 0.032
         : isDesert
-          ? Math.max(28_000, params.radius * 0.018)
+          ? Math.max(20_000, params.radius * 0.012)
           : isIcyAtmo
-            ? Math.max(22_000, params.radius * 0.015)
-            : Math.max(42_000, params.radius * 0.028);
+            ? Math.max(16_000, params.radius * 0.010)
+            : Math.max(28_000, params.radius * 0.018);
 
     if (hasAtmo) {
       const outerScale = 1 + this.atmosphereThickness / Math.max(1, params.radius);
@@ -765,13 +786,13 @@ export class ProceduralPlanet {
               : 0xff8d4d,
       );
 
-      this.atmoBaseOuterIntensity = isGasGiant ? 0.28 : isDesert ? 0.26 : isIcyAtmo ? 0.22 : 0.50;
-      this.atmoBaseInnerIntensity = isGasGiant ? 0.14 : isDesert ? 0.14 : isIcyAtmo ? 0.12 : 0.28;
+      this.atmoBaseOuterIntensity = isGasGiant ? 0.24 : isDesert ? 0.22 : isIcyAtmo ? 0.16 : 0.42;
+      this.atmoBaseInnerIntensity = isGasGiant ? 0.12 : isDesert ? 0.11 : isIcyAtmo ? 0.09 : 0.22;
 
       const outerGeo = new THREE.SphereGeometry(
         params.radius * outerScale,
-        isMobile ? 24 : 48,
-        isMobile ? 16 : 32,
+        isMobile ? 48 : 64,
+        isMobile ? 32 : 44,
       );
       this.geometriesToDispose.push(outerGeo);
 
@@ -796,9 +817,9 @@ export class ProceduralPlanet {
       this.group.add(this.atmoOuterMesh);
 
       const innerGeo = new THREE.SphereGeometry(
-        params.radius * 1.0055,
-        isMobile ? 24 : 48,
-        isMobile ? 16 : 32,
+        params.radius * 1.0045,
+        isMobile ? 48 : 64,
+        isMobile ? 32 : 44,
       );
       this.geometriesToDispose.push(innerGeo);
 
@@ -826,7 +847,7 @@ export class ProceduralPlanet {
     if (params.hasRings) {
       const innerR = params.radius * params.ringInnerRatio;
       const outerR = params.radius * params.ringOuterRatio;
-      const ringGeo = makeRadialRingGeometry(innerR, outerR, isMobile ? 84 : 128);
+      const ringGeo = makeRadialRingGeometry(innerR, outerR, isMobile ? 96 : 160);
       this.geometriesToDispose.push(ringGeo);
       this.ringMat = new THREE.ShaderMaterial({
         vertexShader: RING_VERT,
@@ -835,7 +856,9 @@ export class ProceduralPlanet {
           uRingMap: { value: sharedTextures.rings },
           uSunDir: { value: new THREE.Vector3(0.68, 0.24, -0.69).normalize() },
           uPlanetRadius: { value: params.radius },
-          uOpacity: { value: 0.85 },
+          uInnerRadius: { value: innerR },
+          uOuterRadius: { value: outerR },
+          uOpacity: { value: 0.88 },
           uTime: { value: 0 },
         },
         transparent: true,

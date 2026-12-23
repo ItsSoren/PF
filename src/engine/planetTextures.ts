@@ -20,9 +20,10 @@ export interface BakedPlanetMaps {
 /** Generate shared reusable procedural cloud, ring, rock bump, halo, and point textures. */
 export function createPlanetTextures(seed: number, maxAnisotropy: number, isMobile = false): PlanetTextureSet {
 
-  // 2. High-resolution 2048px planetary ring radial strip (C, dense B, Cassini, A, Encke, Keeler, braided F)
+  // 2. High-resolution 2048px aperiodic planetary ring radial strip
+  // (many fine bands of varied widths & opacities separated by crisp dark empty gaps — zero repeating sine stripes!)
   const rw = 2048;
-  const rh = 16;
+  const rh = 4;
   const ringCanvas = document.createElement('canvas');
   ringCanvas.width = rw;
   ringCanvas.height = rh;
@@ -34,85 +35,124 @@ export function createPlanetTextures(seed: number, maxAnisotropy: number, isMobi
     return t * t * (3 - 2 * t);
   };
 
+  // Precompute smooth aperiodic 1D value-noise tables (eliminates all repeating sine periodicity)
+  const makeNoise1D = (n: number): Float32Array => {
+    const arr = new Float32Array(n);
+    for (let i = 0; i < n; i++) arr[i] = rRng.nextFloat();
+    return arr;
+  };
+  const sample1D = (arr: Float32Array, u: number): number => {
+    const pos = Math.max(0, Math.min(arr.length - 1.001, u * (arr.length - 1)));
+    const i = Math.floor(pos);
+    const f = pos - i;
+    const s = f * f * (3 - 2 * f);
+    return arr[i] + (arr[i + 1] - arr[i]) * s;
+  };
+  const nBroad = makeNoise1D(28);
+  const nMed = makeNoise1D(92);
+  const nFine = makeNoise1D(260);
+  const nColor = makeNoise1D(64);
+
+  // Discrete varied-width ringlet bands (width, peak opacity, warm/cool shift)
+  interface RingBand { start: number; end: number; opacity: number; tint: number; }
+  const bands: RingBand[] = [];
+  let cursor = 0.035;
+  while (cursor < 0.965) {
+    // Occasional dark empty gap of varied width
+    const gapRoll = rRng.nextFloat();
+    if (gapRoll < 0.24) {
+      cursor += rRng.range(0.004, 0.022);
+      if (cursor >= 0.965) break;
+    }
+    const width = gapRoll > 0.72 ? rRng.range(0.020, 0.055) : rRng.range(0.004, 0.018);
+    const end = Math.min(0.97, cursor + width);
+    bands.push({
+      start: cursor,
+      end,
+      opacity: rRng.range(0.18, 0.92),
+      tint: rRng.range(-1, 1),
+    });
+    cursor = end + rRng.range(0.001, 0.006);
+  }
+
+  // Major dark astronomical divisions (zero uniform walls)
+  const majorGaps: Array<{ c: number; halfW: number; depth: number }> = [
+    { c: 0.205, halfW: 0.016, depth: 0.94 }, // inner crepe gap
+    { c: 0.562, halfW: 0.032, depth: 0.985 }, // wide Cassini-like dark division
+    { c: 0.742, halfW: 0.009, depth: 0.92 }, // mid-A dark void
+    { c: 0.858, halfW: 0.007, depth: 0.95 }, // narrow Encke-like dark void
+    { c: 0.928, halfW: 0.011, depth: 0.92 }, // separation before outer tenuous ring
+  ];
+
+  const img = rctx.createImageData(rw, rh);
   for (let x = 0; x < rw; x++) {
     const t = x / (rw - 1);
 
-    // Zone optical depth envelope matching gap-aware 3D asteroid sampler
-    let env = 0;
-    if (t < 0.21) {
-      // C-ring (dusky translucent inner crepe band)
-      env = smooth(0.015, 0.09, t) * (0.16 + 0.12 * Math.sin(t * 210.0) + 0.06 * Math.sin(t * 640.0));
-    } else if (t < 0.565) {
-      // B-ring (dense, richly striated warm ivory & dusty silicate ice)
-      const rampIn = smooth(0.20, 0.25, t);
-      const rampOut = 1 - smooth(0.545, 0.568, t);
-      env = (0.70 + 0.30 * rampIn) * rampOut;
-    } else if (t < 0.662) {
-      // Cassini Division (crisp dark gap with whisper-thin inner dust strand)
-      const centerStrand = Math.exp(-Math.pow((t - 0.614) / 0.008, 2)) * 0.14;
-      env = 0.025 + centerStrand;
-    } else if (t < 0.915) {
-      // A-ring (structured ice lanes with sharp Encke & Keeler gaps)
-      const rampIn = smooth(0.658, 0.678, t);
-      const rampOut = 1 - smooth(0.90, 0.918, t);
-      const encke = 1 - 0.94 * Math.exp(-Math.pow((t - 0.808) / 0.007, 2));
-      const keeler = 1 - 0.88 * Math.exp(-Math.pow((t - 0.888) / 0.0032, 2));
-      env = 0.66 * rampIn * rampOut * encke * keeler;
-    } else {
-      // Delicate outer braided F-ring thread
-      const fBand = Math.exp(-Math.pow((t - 0.962) / 0.009, 2));
-      const fSub = Math.exp(-Math.pow((t - 0.944) / 0.004, 2)) * 0.35;
-      env = (fBand * 0.58 + fSub) * (1 - smooth(0.985, 1.0, t));
+    // Outer smooth taper envelope
+    const globalEnv = smooth(0.02, 0.09, t) * (1 - smooth(0.945, 0.992, t));
+    // Regional density profile: dusky C, dense rich B, structured A, tenuous outer strands
+    let zoneWeight = 0.28;
+    if (t < 0.205) zoneWeight = 0.24 + 0.18 * sample1D(nBroad, t);
+    else if (t < 0.562) zoneWeight = 0.72 + 0.28 * sample1D(nBroad, t);
+    else if (t < 0.928) zoneWeight = 0.44 + 0.34 * sample1D(nBroad, t);
+    else zoneWeight = 0.26 + 0.28 * sample1D(nFine, t);
+
+    // Sum discrete varied-width bands
+    let bandAlpha = 0.0;
+    let bandTint = 0.0;
+    for (let b = 0; b < bands.length; b++) {
+      const bd = bands[b];
+      if (t < bd.start || t > bd.end) continue;
+      const edge = Math.min(0.0035, (bd.end - bd.start) * 0.28);
+      const m = smooth(bd.start, bd.start + edge, t) * (1 - smooth(bd.end - edge, bd.end, t));
+      bandAlpha = Math.max(bandAlpha, m * bd.opacity);
+      bandTint = bd.tint;
     }
 
-    // Fine multi-frequency resonance ringlets (zero repetitive 3-sine banding)
-    const r1 = 0.62 + 0.20 * Math.sin(t * 142.0 + 0.4);
-    const r2 = 0.84 + 0.16 * Math.sin(t * 428.0 + 1.9);
-    const r3 = 0.88 + 0.12 * Math.cos(t * 1160.0 + 3.1);
-    const r4 = 0.92 + 0.08 * Math.sin(t * 2650.0 + rRng.range(-0.35, 0.35));
-    const grain = 0.93 + 0.07 * rRng.nextFloat();
+    // Smooth aperiodic sub-band density variation (safe Nyquist frequency for mipmaps)
+    const subMod = 0.56 + 0.24 * sample1D(nMed, t) + 0.20 * sample1D(nFine, t);
+    let alpha = globalEnv * zoneWeight * (bandAlpha * 0.82 + 0.18 * sample1D(nMed, t)) * subMod;
 
-    const alpha = Math.max(0, Math.min(0.94, env * r1 * r2 * r3 * r4 * grain));
-
-    // Realistic silicate/dirty-ice radial mineral shifts:
-    // C-ring cooler slate, B-ring warm cream-sand, A-ring paler blue-grey frost
-    let cr = 186;
-    let cg = 182;
-    let cb = 174;
-    if (t < 0.21) {
-      cr = 128 + rRng.range(-6, 6);
-      cg = 132 + rRng.range(-6, 6);
-      cb = 142 + rRng.range(-6, 6);
-    } else if (t < 0.565) {
-      const bandWarm = Math.sin(t * 88.0) * 14 + Math.sin(t * 310.0) * 9;
-      cr = 204 + bandWarm + rRng.range(-5, 5);
-      cg = 192 + bandWarm * 0.82 + rRng.range(-5, 5);
-      cb = 174 + bandWarm * 0.52 + rRng.range(-5, 5);
-    } else if (t < 0.915) {
-      const frostShift = Math.sin(t * 135.0) * 10;
-      cr = 172 + frostShift * 0.6 + rRng.range(-5, 5);
-      cg = 180 + frostShift * 0.8 + rRng.range(-5, 5);
-      cb = 194 + frostShift + rRng.range(-5, 5);
-    } else {
-      cr = 198 + rRng.range(-6, 6);
-      cg = 204 + rRng.range(-6, 6);
-      cb = 216 + rRng.range(-6, 6);
+    // Carve crisp dark empty divisions
+    for (let g = 0; g < majorGaps.length; g++) {
+      const mg = majorGaps[g];
+      const dist = Math.abs(t - mg.c);
+      if (dist < mg.halfW * 1.4) {
+        const cut = 1 - smooth(mg.halfW * 0.45, mg.halfW * 1.25, dist);
+        alpha *= 1 - cut * mg.depth;
+      }
     }
+    alpha = Math.max(0, Math.min(0.92, alpha));
 
-    const r = Math.min(255, Math.max(0, Math.round(cr)));
-    const g = Math.min(255, Math.max(0, Math.round(cg)));
-    const b = Math.min(255, Math.max(0, Math.round(cb)));
-    rctx.fillStyle = `rgba(${r},${g},${b},${alpha.toFixed(3)})`;
-    rctx.fillRect(x, 0, 1, rh);
+    // Subtle natural ice/silicate color variation across bands (warm cream/sand -> pale slate/frost)
+    const cShift = (sample1D(nColor, t) - 0.5) * 34 + bandTint * 16;
+    const baseR = t < 0.21 ? 128 : t < 0.56 ? 196 : t < 0.93 ? 174 : 184;
+    const baseG = t < 0.21 ? 132 : t < 0.56 ? 182 : t < 0.93 ? 178 : 190;
+    const baseB = t < 0.21 ? 144 : t < 0.56 ? 162 : t < 0.93 ? 188 : 202;
+
+    const r = Math.min(255, Math.max(0, Math.round(baseR + cShift)));
+    const g = Math.min(255, Math.max(0, Math.round(baseG + cShift * 0.86)));
+    const b = Math.min(255, Math.max(0, Math.round(baseB + cShift * 0.62)));
+    const aByte = Math.min(255, Math.max(0, Math.round(alpha * 255)));
+
+    for (let y = 0; y < rh; y++) {
+      const idx = (y * rw + x) * 4;
+      img.data[idx] = r;
+      img.data[idx + 1] = g;
+      img.data[idx + 2] = b;
+      img.data[idx + 3] = aByte;
+    }
   }
+  rctx.putImageData(img, 0, 0);
 
   const rings = new THREE.CanvasTexture(ringCanvas);
   rings.colorSpace = THREE.SRGBColorSpace;
   rings.wrapS = THREE.ClampToEdgeWrapping;
-  rings.wrapT = THREE.RepeatWrapping;
+  rings.wrapT = THREE.ClampToEdgeWrapping;
   rings.generateMipmaps = true;
   rings.minFilter = THREE.LinearMipmapLinearFilter;
-  rings.anisotropy = Math.min(8, maxAnisotropy);
+  rings.magFilter = THREE.LinearFilter;
+  rings.anisotropy = Math.min(16, maxAnisotropy);
 
   // 3. Soft radial atmospheric limb glow sprite texture
   const as = 256;
