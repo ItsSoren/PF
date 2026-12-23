@@ -78,12 +78,12 @@ void main() {
   float flicker = 0.95 + 0.05 * sin(uTime * 46.0 + vT * 5.0);
 
   vec3 baseHot = mix(uColor, vec3(0.95, 0.99, 1.0), coreMask * 0.62 + shockNodes * 0.38);
-  float energy = clamp(0.68 + uPower * 0.56 + uCruise * 0.44, 0.0, 1.85);
-  float intensity = energy * (0.95 + shockNodes * 0.52) * flow * flicker;
-  float alpha = entryFade * tailFade * softEdge * (uIsCore > 0.5 ? 0.96 : 0.72) * clamp(0.68 + uPower * 0.30 + uCruise * 0.24, 0.0, 1.0);
+  float energy = clamp(0.14 + uPower * 0.86 + uCruise * 0.65, 0.0, 1.95);
+  float intensity = energy * (0.92 + shockNodes * 0.48) * flow * flicker;
+  float alpha = entryFade * tailFade * softEdge * (uIsCore > 0.5 ? 0.94 : 0.68) * clamp(0.18 + uPower * 0.62 + uCruise * 0.30, 0.0, 1.0);
 
-  vec3 outCol = clamp(baseHot * intensity, vec3(0.0), vec3(1.85));
-  gl_FragColor = vec4(outCol, clamp(alpha, 0.0, 0.96));
+  vec3 outCol = clamp(baseHot * intensity, vec3(0.0), vec3(1.95));
+  gl_FragColor = vec4(outCol, clamp(alpha, 0.0, 0.95));
 }
 `;
 
@@ -240,10 +240,10 @@ export function buildSpacecraft(
       normalScale: new THREE.Vector2(0.84, 0.84),
       emissive: new THREE.Color(0xffffff),
       emissiveMap: pbr.compositeHull.emissive ?? null,
-      emissiveIntensity: config.lightsEnabled ? 1.15 : 0.0,
+      emissiveIntensity: config.lightsEnabled ? 0.72 : 0.0,
       metalness: 1.0,
       roughness: 1.0,
-      envMapIntensity: 0.92,
+      envMapIntensity: 0.58,
     }),
   );
 
@@ -254,9 +254,9 @@ export function buildSpacecraft(
       roughnessMap: pbr.compositeHull.roughness,
       normalMap: pbr.compositeHull.normal,
       normalScale: new THREE.Vector2(0.75, 0.75),
-      metalness: 0.56,
-      roughness: 0.76,
-      envMapIntensity: 0.88,
+      metalness: 0.66,
+      roughness: 0.66,
+      envMapIntensity: 0.52,
     }),
   );
 
@@ -270,7 +270,7 @@ export function buildSpacecraft(
       normalScale: new THREE.Vector2(0.92, 0.92),
       metalness: 1.0,
       roughness: 1.0,
-      envMapIntensity: 0.72,
+      envMapIntensity: 0.36,
     }),
   );
 
@@ -284,7 +284,7 @@ export function buildSpacecraft(
       normalScale: new THREE.Vector2(0.88, 0.88),
       metalness: 1.0,
       roughness: 1.0,
-      envMapIntensity: 1.08,
+      envMapIntensity: 0.78,
     }),
   );
 
@@ -292,9 +292,9 @@ export function buildSpacecraft(
   const amberTrimMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: 0xcf8426,
-      metalness: 0.22,
-      roughness: 0.34,
-      envMapIntensity: 0.90,
+      metalness: 0.36,
+      roughness: 0.32,
+      envMapIntensity: 0.55,
     }),
   );
 
@@ -302,9 +302,9 @@ export function buildSpacecraft(
   const heatShieldMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: 0x1b212b,
-      metalness: 0.48,
-      roughness: 0.58,
-      envMapIntensity: 0.65,
+      metalness: 0.52,
+      roughness: 0.54,
+      envMapIntensity: 0.38,
     }),
   );
 
@@ -312,33 +312,33 @@ export function buildSpacecraft(
   const canopyMat = trackMat(
     new THREE.MeshPhysicalMaterial({
       color: 0x0a1626,
-      metalness: 0.12,
-      roughness: 0.04,
+      metalness: 0.14,
+      roughness: 0.05,
       clearcoat: 1.0,
-      clearcoatRoughness: 0.03,
+      clearcoatRoughness: 0.04,
       reflectivity: 1.0,
       ior: 1.52,
       transparent: true,
-      opacity: 0.84,
-      envMapIntensity: 2.0,
+      opacity: 0.86,
+      envMapIntensity: 1.35,
     }),
   );
 
   const navPortMat = trackMat(
     new THREE.MeshBasicMaterial({
-      color: config.lightsEnabled ? new THREE.Color(2.0, 0.26, 0.24) : 0x331111,
+      color: config.lightsEnabled ? new THREE.Color(1.38, 0.20, 0.18) : 0x331111,
       toneMapped: false,
     }),
   );
   const navStarboardMat = trackMat(
     new THREE.MeshBasicMaterial({
-      color: config.lightsEnabled ? new THREE.Color(0.24, 1.95, 0.72) : 0x113322,
+      color: config.lightsEnabled ? new THREE.Color(0.18, 1.36, 0.52) : 0x113322,
       toneMapped: false,
     }),
   );
   const navWhiteMat = trackMat(
     new THREE.MeshBasicMaterial({
-      color: config.lightsEnabled ? new THREE.Color(1.8, 2.0, 2.25) : 0x333840,
+      color: config.lightsEnabled ? new THREE.Color(1.28, 1.36, 1.42) : 0x333840,
       toneMapped: false,
     }),
   );
@@ -2032,8 +2032,8 @@ export function buildSpacecraft(
     relMat.multiplyMatrices(invRoot, obj.matrixWorld);
     g.applyMatrix4(relMat);
 
-    const cast = !isMobile && obj.castShadow;
-    const recv = !isMobile && obj.receiveShadow;
+    const cast = obj.castShadow;
+    const recv = obj.receiveShadow;
     const key = `${mat.uuid}|${cast ? 1 : 0}|${recv ? 1 : 0}|${obj.renderOrder}`;
     let bucket = buckets.get(key);
     if (!bucket) {
@@ -2094,52 +2094,54 @@ export function buildSpacecraft(
       0.045 * Math.sin(elapsed * 46.0) +
       0.025 * Math.sin(elapsed * 104.7 + 1.4);
 
-    const power = Math.min(1.85, Math.max(0.16, throttle + cruiseFactor * 1.15));
+    const thrustT = Math.min(1, Math.max(0, throttle));
+    const cruiseT = Math.min(1, Math.max(0, cruiseFactor));
+    const power = Math.min(1.85, thrustT * 1.15 + cruiseT * 1.1);
 
     _colorA.copy(baseThruster);
     _colorB.copy(cruiseThruster);
-    _tmpColor.copy(_colorA).lerp(_colorB, Math.min(1, Math.max(0, cruiseFactor)));
+    _tmpColor.copy(_colorA).lerp(_colorB, cruiseT);
 
     const bendX = angVel ? THREE.MathUtils.clamp(angVel.y * 0.42, -0.55, 0.55) : 0;
     const bendY = angVel ? THREE.MathUtils.clamp(-angVel.x * 0.42, -0.55, 0.55) : 0;
 
     innerCoreMat.uniforms.uTime.value = elapsed;
     innerCoreMat.uniforms.uPower.value = power;
-    innerCoreMat.uniforms.uCruise.value = cruiseFactor;
+    innerCoreMat.uniforms.uCruise.value = cruiseT;
     innerCoreMat.uniforms.uColor.value.copy(_tmpColor);
     innerCoreMat.uniforms.uTurnBend.value.set(bendX * 0.72, bendY * 0.72);
 
     outerPlumeMat.uniforms.uTime.value = elapsed;
     outerPlumeMat.uniforms.uPower.value = power;
-    outerPlumeMat.uniforms.uCruise.value = cruiseFactor;
+    outerPlumeMat.uniforms.uCruise.value = cruiseT;
     outerPlumeMat.uniforms.uColor.value.copy(_tmpColor);
     outerPlumeMat.uniforms.uTurnBend.value.set(bendX, bendY);
 
-    engineGlowMat.color.copy(_tmpColor).multiplyScalar(0.95 + cruiseFactor * 0.3);
-    auxGlowMat.color.copy(_tmpColor).multiplyScalar(1.0 + cruiseFactor * 0.45 + power * 0.2);
-    thermalRingMat.color.copy(_tmpColor).multiplyScalar(1.25 + power * 0.35 + cruiseFactor * 0.35);
-    thermalRingMat.opacity = Math.min(0.98, 0.58 + power * 0.25);
+    engineGlowMat.color.copy(_tmpColor).multiplyScalar(0.32 + power * 0.72 + cruiseT * 0.35);
+    auxGlowMat.color.copy(_tmpColor).multiplyScalar(0.38 + power * 0.65 + cruiseT * 0.38);
+    thermalRingMat.color.copy(_tmpColor).multiplyScalar(0.42 + power * 0.72 + cruiseT * 0.38);
+    thermalRingMat.opacity = Math.min(0.92, 0.16 + power * 0.46 + cruiseT * 0.22);
     engineLight.color.copy(_tmpColor);
 
-    const coreLen = (1.65 + power * 2.55 + cruiseFactor * 3.45) * flicker;
-    const outerLen = (2.30 + power * 3.65 + cruiseFactor * 5.20) * flicker;
-    const coreRad = 0.90 + Math.min(0.20, power * 0.09 + cruiseFactor * 0.10);
-    const outerRad = 0.96 + Math.min(0.26, power * 0.12 + cruiseFactor * 0.12);
+    const coreLen = (0.55 + power * 2.45 + cruiseT * 2.85) * flicker;
+    const outerLen = (0.78 + power * 3.45 + cruiseT * 4.20) * flicker;
+    const coreRad = 0.72 + Math.min(0.32, power * 0.15 + cruiseT * 0.10);
+    const outerRad = 0.78 + Math.min(0.38, power * 0.18 + cruiseT * 0.12);
 
     for (let i = 0; i < plumesCore.length; i++) {
       plumesCore[i].scale.set(coreRad, coreRad, coreLen);
       plumesOuter[i].scale.set(outerRad, outerRad, outerLen);
     }
 
-    engineGlowMat.opacity = Math.min(0.96, 0.56 + power * 0.24 + cruiseFactor * 0.16);
+    engineGlowMat.opacity = Math.min(0.92, 0.14 + power * 0.48 + cruiseT * 0.20);
 
-    nozzleGlowSpriteMat.color.copy(_tmpColor).multiplyScalar(1.15 + cruiseFactor * 0.38);
-    nozzleGlowSpriteMat.opacity = Math.min(0.86, 0.40 + power * 0.22 + cruiseFactor * 0.22) * flicker;
-    const spriteScale = (1.12 + power * 0.36 + cruiseFactor * 0.56) * flicker;
+    nozzleGlowSpriteMat.color.copy(_tmpColor).multiplyScalar(0.55 + power * 0.68 + cruiseT * 0.38);
+    nozzleGlowSpriteMat.opacity = Math.min(0.80, 0.08 + power * 0.36 + cruiseT * 0.22) * flicker;
+    const spriteScale = (0.68 + power * 0.46 + cruiseT * 0.48) * flicker;
     for (let i = 0; i < nozzleSprites.length; i++) {
       nozzleSprites[i].scale.setScalar(spriteScale);
     }
-    engineLight.intensity = 1.2 + power * 2.1 + cruiseFactor * 2.8;
+    engineLight.intensity = 0.25 + power * 2.2 + cruiseT * 2.6;
 
     // Rhythmic aviation double-blink dorsal anti-collision strobe beacon
     if (config.lightsEnabled) {

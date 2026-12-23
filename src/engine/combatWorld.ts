@@ -2846,16 +2846,17 @@ export class CombatWorld {
         this.boltInst.setMatrixAt(i, _mat);
         _color.copy(b.color).lerp(_v1.set(1, 1, 1) as unknown as THREE.Color, 0);
         _color.setRGB(
-          Math.min(1.6, b.color.r * 0.55 + 0.65),
-          Math.min(1.6, b.color.g * 0.55 + 0.65),
-          Math.min(1.6, b.color.b * 0.55 + 0.65),
+          b.color.r * 0.85 + 1.05,
+          b.color.g * 0.85 + 1.05,
+          b.color.b * 0.85 + 1.05,
         );
         this.boltInst.setColorAt(i, _color);
 
         _scale.set(c * 1.12, c * 1.12, 0.92 + c * 0.42);
         _mat.compose(b.pos, _quat, _scale);
         this.boltHaloInst.setMatrixAt(i, _mat);
-        this.boltHaloInst.setColorAt(i, b.color);
+        _color.copy(b.color).multiplyScalar(1.35);
+        this.boltHaloInst.setColorAt(i, _color);
       }
     }
     this.boltInst.instanceMatrix.needsUpdate = true;
@@ -2876,7 +2877,7 @@ export class CombatWorld {
         _scale.set(sc, sc, sc * 1.35);
         _mat.compose(mf.pos, _quat, _scale);
         this.muzzleInst.setMatrixAt(i, _mat);
-        _color.copy(mf.color).multiplyScalar(1.4 * (1 - t));
+        _color.copy(mf.color).multiplyScalar(2.1 * (1 - t));
         this.muzzleInst.setColorAt(i, _color);
       }
     }
@@ -2905,7 +2906,7 @@ export class CombatWorld {
         _scale.set(pulse, pulse, pulse * 1.9);
         _mat.compose(_v2, _quat, _scale);
         this.missileGlowInst.setMatrixAt(i, _mat);
-        _color.setHex(m.fromPlayer ? 0xfbbf24 : 0xf43f5e);
+        _color.setHex(m.fromPlayer ? 0xfbbf24 : 0xf43f5e).multiplyScalar(1.85);
         this.missileGlowInst.setColorAt(i, _color);
       }
     }

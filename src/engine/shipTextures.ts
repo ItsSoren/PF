@@ -161,7 +161,7 @@ function drawFastenerRow(
     rctx.arc(x, y, radius + 0.5, 0, Math.PI * 2);
     rctx.fill();
 
-    mctx.fillStyle = gray(0.88);
+    mctx.fillStyle = gray(0.94);
     mctx.beginPath();
     mctx.arc(x, y, radius + 0.5, 0, Math.PI * 2);
     mctx.fill();
@@ -207,9 +207,9 @@ function buildCompositeHullMaps(
   // Balanced satin titanium-composite base (rich mid-light tone so highlights & bevels never clip white)
   actx.fillStyle = '#aeb9c7';
   actx.fillRect(0, 0, size, size);
-  rctx.fillStyle = gray(0.38); // sleek satin painted composite
+  rctx.fillStyle = gray(0.32); // sleek satin metallic hull
   rctx.fillRect(0, 0, size, size);
-  mctx.fillStyle = gray(0.28); // composite paint over metal frame
+  mctx.fillStyle = gray(0.46); // brushed alloy composite
   mctx.fillRect(0, 0, size, size);
   ectx.fillStyle = '#000000';
   ectx.fillRect(0, 0, size, size);
@@ -218,13 +218,13 @@ function buildCompositeHullMaps(
 
   // Large clean architectural armor plates (clear harmonized light/mid titanium separation)
   const plates: Array<[number, number, number, number, string, number, number, number]> = [
-    [0, 0, 512, 340, '#b5c1cf', 0.35, 0.24, 0.51],
-    [512, 0, 512, 340, '#9eacbd', 0.41, 0.34, 0.49],
-    [0, 340, 316, 412, '#a7b4c4', 0.38, 0.28, 0.50],
-    [316, 340, 428, 412, '#bcc7d4', 0.32, 0.22, 0.52],
-    [744, 340, 280, 412, '#98a6b8', 0.44, 0.36, 0.48],
-    [0, 752, 620, 272, '#b0bccb', 0.36, 0.26, 0.51],
-    [620, 752, 404, 272, '#a2b0c1', 0.41, 0.32, 0.49],
+    [0, 0, 512, 340, '#b5c1cf', 0.30, 0.44, 0.51],
+    [512, 0, 512, 340, '#9eacbd', 0.36, 0.54, 0.49],
+    [0, 340, 316, 412, '#a7b4c4', 0.33, 0.48, 0.50],
+    [316, 340, 428, 412, '#bcc7d4', 0.27, 0.42, 0.52],
+    [744, 340, 280, 412, '#98a6b8', 0.38, 0.58, 0.48],
+    [0, 752, 620, 272, '#b0bccb', 0.31, 0.46, 0.51],
+    [620, 752, 404, 272, '#a2b0c1', 0.35, 0.52, 0.49],
   ];
 
   for (const [px, py, pw, ph, col, rVal, mVal, hVal] of plates) {
@@ -266,7 +266,7 @@ function buildCompositeHullMaps(
   actx.fillRect(24, tiStripY, 692, tiStripH);
   rctx.fillStyle = gray(0.24);
   rctx.fillRect(24, tiStripY, 692, tiStripH);
-  mctx.fillStyle = gray(0.84);
+  mctx.fillStyle = gray(0.92);
   mctx.fillRect(24, tiStripY, 692, tiStripH);
   hctx.fillStyle = gray(0.60);
   hctx.fillRect(24, tiStripY, 692, tiStripH);

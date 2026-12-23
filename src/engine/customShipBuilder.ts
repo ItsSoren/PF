@@ -13,7 +13,7 @@ import { createShipPbrSuite, type ShipPbrSuite } from './shipTextures';
 import type { RcsInput } from './types';
 
 /**
- * Pulsar Frontiers 24×24×24 strictly isotropic 1:1:1 spacecraft sculptor & seed-driven detailer.
+ * AiSpaceSlop 24×24×24 strictly isotropic 1:1:1 spacecraft sculptor & seed-driven detailer.
  *
  * - Equal X/Y/Z voxel scale (12.6m × 12.6m × 12.6m base cube => DX = DY = DZ = 0.525m):
  *   filling all 3 axes to 100% sculpts a true square armored cube!
@@ -88,12 +88,12 @@ void main() {
   float flicker = 0.95 + 0.05 * sin(uTime * 46.0 + vT * 5.0);
 
   vec3 baseHot = mix(uColor, vec3(0.95, 0.99, 1.0), coreMask * 0.62 + shockNodes * 0.38);
-  float energy = clamp(0.68 + uPower * 0.56 + uCruise * 0.44, 0.0, 1.85);
-  float intensity = energy * (0.95 + shockNodes * 0.52) * flow * flicker;
-  float alpha = entryFade * tailFade * softEdge * (uIsCore > 0.5 ? 0.96 : 0.72) * clamp(0.66 + uPower * 0.30 + uCruise * 0.24, 0.0, 1.0);
+  float energy = clamp(0.12 + uPower * 0.85 + uCruise * 0.65, 0.0, 1.92);
+  float intensity = energy * (0.92 + shockNodes * 0.48) * flow * flicker;
+  float alpha = entryFade * tailFade * softEdge * (uIsCore > 0.5 ? 0.94 : 0.68) * clamp(0.18 + uPower * 0.58 + uCruise * 0.30, 0.0, 1.0);
 
-  vec3 outCol = clamp(baseHot * intensity, vec3(0.0), vec3(1.85));
-  gl_FragColor = vec4(outCol, clamp(alpha, 0.0, 0.96));
+  vec3 outCol = clamp(baseHot * intensity, vec3(0.0), vec3(1.92));
+  gl_FragColor = vec4(outCol, clamp(alpha, 0.0, 0.95));
 }
 `;
 
@@ -829,10 +829,10 @@ export function buildCustomSpacecraft(
       normalScale: new THREE.Vector2(normalStrength, normalStrength),
       emissive: new THREE.Color(0xffffff),
       emissiveMap: pbr && lightLvl >= 5 ? (pbr.compositeHull.emissive ?? null) : null,
-      emissiveIntensity: lightLvl >= 12 ? 1.25 : lightLvl >= 8 ? 0.92 : lightLvl >= 5 ? 0.52 : 0.0,
-      metalness: pbr ? Math.min(1.0, finishMetal + 0.14) : finishMetal,
-      roughness: pbr ? Math.min(1.0, finishRough + 0.34) : finishRough,
-      envMapIntensity: isMobile ? 0.88 : 1.05,
+      emissiveIntensity: lightLvl >= 12 ? 0.75 : lightLvl >= 8 ? 0.58 : lightLvl >= 5 ? 0.38 : 0.0,
+      metalness: pbr ? Math.min(1.0, finishMetal + 0.16) : finishMetal,
+      roughness: pbr ? Math.min(1.0, finishRough + 0.30) : finishRough,
+      envMapIntensity: 0.58,
     }),
   );
 
@@ -843,9 +843,9 @@ export function buildCustomSpacecraft(
       roughnessMap: pbr ? pbr.compositeHull.roughness : null,
       normalMap: pbr ? pbr.compositeHull.normal : null,
       normalScale: new THREE.Vector2(normalStrength * 0.85, normalStrength * 0.85),
-      metalness: Math.min(0.92, finishMetal * 0.85 + 0.14),
-      roughness: Math.max(0.30, finishRough + 0.14),
-      envMapIntensity: isMobile ? 0.85 : 0.96,
+      metalness: Math.min(0.92, finishMetal * 0.85 + 0.18),
+      roughness: Math.max(0.28, finishRough + 0.12),
+      envMapIntensity: 0.52,
     }),
   );
 
@@ -859,7 +859,7 @@ export function buildCustomSpacecraft(
       normalScale: new THREE.Vector2(normalStrength * 1.05, normalStrength * 1.05),
       metalness: pbr ? 1.0 : 0.42,
       roughness: pbr ? 1.0 : 0.62,
-      envMapIntensity: isMobile ? 0.72 : 0.82,
+      envMapIntensity: 0.36,
     }),
   );
 
@@ -873,7 +873,7 @@ export function buildCustomSpacecraft(
       normalScale: new THREE.Vector2(0.88, 0.88),
       metalness: pbr ? 1.0 : 0.88,
       roughness: pbr ? 1.0 : 0.30,
-      envMapIntensity: isMobile ? 0.95 : 1.15,
+      envMapIntensity: 0.78,
     }),
   );
 
@@ -883,18 +883,18 @@ export function buildCustomSpacecraft(
       color: accentBase,
       normalMap: pbr ? pbr.compositeHull.normal : null,
       normalScale: new THREE.Vector2(normalStrength * 0.45, normalStrength * 0.45),
-      metalness: Math.min(0.85, finishMetal * 0.55 + 0.12),
+      metalness: Math.min(0.85, finishMetal * 0.60 + 0.14),
       roughness: Math.max(0.24, finishRough * 0.75),
-      envMapIntensity: isMobile ? 0.86 : 0.98,
+      envMapIntensity: 0.55,
     }),
   );
 
   const heatShieldMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: 0x1b212b,
-      metalness: 0.48,
-      roughness: 0.58,
-      envMapIntensity: 0.68,
+      metalness: 0.52,
+      roughness: 0.54,
+      envMapIntensity: 0.38,
     }),
   );
 
@@ -902,32 +902,32 @@ export function buildCustomSpacecraft(
     new THREE.MeshPhysicalMaterial({
       color: 0x0a1626,
       metalness: 0.14,
-      roughness: 0.04,
+      roughness: 0.05,
       clearcoat: 1.0,
-      clearcoatRoughness: 0.03,
+      clearcoatRoughness: 0.04,
       reflectivity: 1.0,
       ior: 1.52,
       transparent: true,
-      opacity: 0.85,
-      envMapIntensity: 2.0,
+      opacity: 0.86,
+      envMapIntensity: 1.35,
     }),
   );
 
   const navPortMat = trackMat(
     new THREE.MeshBasicMaterial({
-      color: lightsOn ? new THREE.Color(2.0, 0.26, 0.24) : 0x331111,
+      color: lightsOn ? new THREE.Color(1.38, 0.20, 0.18) : 0x331111,
       toneMapped: false,
     }),
   );
   const navStbdMat = trackMat(
     new THREE.MeshBasicMaterial({
-      color: lightsOn ? new THREE.Color(0.24, 1.95, 0.72) : 0x113322,
+      color: lightsOn ? new THREE.Color(0.18, 1.36, 0.52) : 0x113322,
       toneMapped: false,
     }),
   );
   const navWhiteMat = trackMat(
     new THREE.MeshBasicMaterial({
-      color: lightsOn ? new THREE.Color(1.85, 2.0, 2.25) : 0x333840,
+      color: lightsOn ? new THREE.Color(1.28, 1.36, 1.42) : 0x333840,
       toneMapped: false,
     }),
   );
@@ -972,8 +972,8 @@ export function buildCustomSpacecraft(
   const hull = buildSculptedAerospaceHull(bp, occ, uSeed);
   const addHullMesh = (geo: THREE.BufferGeometry, mat: THREE.Material) => {
     const m = new THREE.Mesh(geo, mat);
-    m.castShadow = !isMobile;
-    m.receiveShadow = !isMobile;
+    m.castShadow = true;
+    m.receiveShadow = true;
     bodyRoot.add(m);
   };
   addHullMesh(hull.primary, primaryMat);
@@ -2092,8 +2092,9 @@ export function buildCustomSpacecraft(
     if (merged) {
       mergedGeos.push(merged);
       const mesh = new THREE.Mesh(merged, mat);
-      mesh.castShadow = !isMobile && order === 0;
-      mesh.receiveShadow = !isMobile && order === 0;
+      const isStructural = order === 0;
+      mesh.castShadow = isStructural;
+      mesh.receiveShadow = isStructural;
       mesh.renderOrder = order;
       bodyRoot.add(mesh);
     }
@@ -2126,20 +2127,26 @@ export function buildCustomSpacecraft(
       elapsed: number,
       angVel?: { x: number; y: number },
     ) {
+      const thrustT = Math.min(1, Math.max(0, throttle));
+      const cruiseT = Math.min(1, Math.max(0, cruiseFactor));
       plumeOuterMat.uniforms.uTime.value = elapsed;
-      plumeOuterMat.uniforms.uPower.value = throttle;
-      plumeOuterMat.uniforms.uCruise.value = cruiseFactor;
+      plumeOuterMat.uniforms.uPower.value = thrustT;
+      plumeOuterMat.uniforms.uCruise.value = cruiseT;
       plumeCoreMat.uniforms.uTime.value = elapsed;
-      plumeCoreMat.uniforms.uPower.value = throttle;
-      plumeCoreMat.uniforms.uCruise.value = cruiseFactor;
+      plumeCoreMat.uniforms.uPower.value = thrustT;
+      plumeCoreMat.uniforms.uCruise.value = cruiseT;
+
+      thermalRingMat.color.copy(thrusterColor).multiplyScalar(0.36 + thrustT * 0.78 + cruiseT * 0.42);
+      thermalRingMat.opacity = Math.min(0.90, 0.14 + thrustT * 0.46 + cruiseT * 0.24);
+      auxGlowMat.color.copy(thrusterColor).multiplyScalar(0.34 + thrustT * 0.68 + cruiseT * 0.40);
 
       const bendX = Math.max(-0.42, Math.min(0.42, (angVel?.y ?? 0) * 0.45));
       const bendY = Math.max(-0.34, Math.min(0.34, -(angVel?.x ?? 0) * 0.4));
       plumeOuterMat.uniforms.uTurnBend.value.set(bendX, bendY);
       plumeCoreMat.uniforms.uTurnBend.value.set(bendX * 0.72, bendY * 0.72);
 
-      const powerLen = Math.max(0.28, 0.56 + throttle * 0.96 + cruiseFactor * 1.48 - brakeFactor * 0.36);
-      const flare = 1 + cruiseFactor * 0.28;
+      const powerLen = Math.max(0.24, 0.26 + thrustT * 1.18 + cruiseT * 1.38 - brakeFactor * 0.24);
+      const flare = 0.84 + thrustT * 0.18 + cruiseT * 0.24;
       for (let i = 0; i < plumeGroups.length; i++) {
         plumeGroups[i].scale.set(flare, flare, powerLen);
       }

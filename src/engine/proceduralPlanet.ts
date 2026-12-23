@@ -735,37 +735,38 @@ export class ProceduralPlanet {
       this.group.add(this.cloudMesh);
     }
 
-    // 5. Continuous Rayleigh Fresnel atmospheric scattering tailored realistically per biome
-    const hasAtmo = params.biome !== 'rocky-arid' || !params.isMoon;
-    this.hasAtmosphere = hasAtmo;
-    const isThinAtmo = params.biome === 'rocky-arid';
+    // 5. Thin Rayleigh Fresnel atmospheric scattering strictly on planets that actually have an atmosphere
     const isGasGiant = params.biome === 'gas-giant';
+    const isDesert = params.biome === 'desert-world';
+    const isIcyAtmo = params.biome === 'icy-world' && !params.isMoon && params.cloudOpacity > 0.05;
+    const hasAtmo = params.biome === 'temperate-ocean' || isGasGiant || isDesert || isIcyAtmo;
+    this.hasAtmosphere = hasAtmo;
     this.atmosphereThickness = !hasAtmo
       ? 0
       : isGasGiant
-        ? params.radius * 0.09
-        : isThinAtmo
-          ? Math.max(36_000, params.radius * 0.028)
-          : Math.max(95_000, params.radius * 0.055);
+        ? params.radius * 0.048
+        : isDesert
+          ? Math.max(28_000, params.radius * 0.018)
+          : isIcyAtmo
+            ? Math.max(22_000, params.radius * 0.015)
+            : Math.max(42_000, params.radius * 0.028);
 
     if (hasAtmo) {
       const outerScale = 1 + this.atmosphereThickness / Math.max(1, params.radius);
       const limbEdge = Math.sqrt(Math.max(0.02, 1 - 1 / (outerScale * outerScale)));
       const atmoColor = new THREE.Color(params.atmosphereColor);
       const sunsetColor = new THREE.Color(
-        params.biome === 'desert-world'
+        isDesert
           ? 0xf29a58
-          : params.biome === 'icy-world'
+          : isIcyAtmo
             ? 0xa4dcff
             : isGasGiant
               ? params.atmosphereColor
-              : isThinAtmo
-                ? 0xc4b5a2
-                : 0xff8d4d,
+              : 0xff8d4d,
       );
 
-      this.atmoBaseOuterIntensity = isThinAtmo ? 0.22 : isGasGiant ? 0.40 : 0.78;
-      this.atmoBaseInnerIntensity = isThinAtmo ? 0.12 : isGasGiant ? 0.20 : 0.42;
+      this.atmoBaseOuterIntensity = isGasGiant ? 0.28 : isDesert ? 0.26 : isIcyAtmo ? 0.22 : 0.50;
+      this.atmoBaseInnerIntensity = isGasGiant ? 0.14 : isDesert ? 0.14 : isIcyAtmo ? 0.12 : 0.28;
 
       const outerGeo = new THREE.SphereGeometry(
         params.radius * outerScale,

@@ -212,9 +212,9 @@ void main() {
   vColor = color;
   float phase = fract(dot(position.xyz, vec3(0.00017, 0.00031, 0.00023))) * 6.283185;
   vTwinkle = 0.86 + 0.14 * sin(uTime * (1.2 + fract(phase) * 2.1) + phase);
-  vBright = smoothstep(2.6, 4.1, aSize);
+  vBright = smoothstep(3.1, 5.2, aSize);
   vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
-  gl_PointSize = clamp(aSize * uPixelRatio * (1.0 + vBright * 0.45), 1.5, 13.5);
+  gl_PointSize = clamp(aSize * uPixelRatio * (1.0 + vBright * 0.42), 1.4, 14.0);
   gl_Position = projectionMatrix * mvPosition;
   #include <logdepthbuf_vertex>
 }
@@ -234,15 +234,16 @@ void main() {
   float r2 = dot(uv, uv) * 4.0;
   if (r2 > 1.0) discard;
 
-  float halo = exp(-r2 * 4.4);
-  float core = exp(-r2 * 18.0);
-  // Subtle telescopic cross diffraction spikes strictly on the brightest neighbor stars
-  float spikeX = exp(-abs(uv.y) * 28.0) * exp(-abs(uv.x) * 4.8);
-  float spikeY = exp(-abs(uv.x) * 28.0) * exp(-abs(uv.y) * 4.8);
-  float spikes = (spikeX + spikeY) * vBright * 0.55;
+  float halo = exp(-r2 * 5.2);
+  float core = exp(-r2 * 22.0);
+  // Subtle diffraction spikes strictly on the brightest hero stars
+  float spikeX = exp(-abs(uv.y) * 30.0) * exp(-abs(uv.x) * 5.2);
+  float spikeY = exp(-abs(uv.x) * 30.0) * exp(-abs(uv.y) * 5.2);
+  float spikes = (spikeX + spikeY) * vBright * 0.42;
 
-  vec3 col = vColor * (halo * 0.86 + spikes) + vec3(1.0) * core * 0.78;
-  float alpha = clamp((halo * 0.92 + core * 0.52 + spikes * 0.85) * vTwinkle, 0.0, 1.0);
+  float hdrBoost = 1.0 + vBright * 0.72;
+  vec3 col = (vColor * (halo * 0.80 + spikes) + vec3(1.0) * core * 0.86) * hdrBoost;
+  float alpha = clamp((halo * 0.88 + core * 0.56 + spikes * 0.78) * vTwinkle, 0.0, 1.0);
   gl_FragColor = vec4(col * alpha, alpha);
 }
 `;
@@ -740,8 +741,8 @@ export class StarSystemManager {
       this.systemContainer.add(body.group);
     }
 
-    // 3. Build complete galactic catalog so EVERY visible star point in the sky is targetable & reachable!
-    const starBudget = this.isMobile ? 1850 : 2550;
+    // 3. Build complete galactic catalog so visible stars are crisp, varied in size, and targetable
+    const starBudget = this.isMobile ? 850 : 1350;
     this.neighbors = generateGalacticStars(this.universeSeed, spec.star.coords, starBudget);
 
     const nCount = this.neighbors.length;
@@ -755,18 +756,19 @@ export class StarSystemManager {
       diffMeters(nSpec.coords, spec.star.coords, _diff);
       const dist = Math.hypot(_diff.x, _diff.y, _diff.z) || 1;
       const dir = new THREE.Vector3(_diff.x / dist, _diff.y / dist, _diff.z / dist);
-      const mag = nSpec.apparentMag ?? 0.6;
+      const mag = Math.min(1, Math.max(0, nSpec.apparentMag ?? 0.6));
+      const p = Math.pow(mag, 1.85);
 
       starPos[i * 3] = dir.x * NEIGHBOR_STAR_SHELL;
       starPos[i * 3 + 1] = dir.y * NEIGHBOR_STAR_SHELL;
       starPos[i * 3 + 2] = dir.z * NEIGHBOR_STAR_SHELL;
 
       tmpColor.setHex(nSpec.colorHex);
-      const lum = 0.48 + mag * 0.62;
+      const lum = 0.34 + p * 0.92;
       starCol[i * 3] = tmpColor.r * lum;
       starCol[i * 3 + 1] = tmpColor.g * lum;
       starCol[i * 3 + 2] = tmpColor.b * lum;
-      starSizes[i] = 1.65 + mag * 2.55;
+      starSizes[i] = 1.2 + p * 4.6;
 
       this.neighborEntries.push({
         spec: nSpec,

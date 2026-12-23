@@ -690,11 +690,12 @@ export class SpaceEngine {
     this.atmoSkyMesh.visible = false;
     this.scene.add(this.atmoSkyMesh);
 
-    // Physically calibrated host-star directional key light + deep-space ambient + cool ship rim light
-    const keyLight = new THREE.DirectionalLight(0xfff3dd, 2.1);
+    // Physically calibrated host-star directional key light + restrained deep-space fill & rim
+    const keyLight = new THREE.DirectionalLight(0xfff3dd, 2.25);
     keyLight.position.set(100, 40, -100);
     keyLight.castShadow = this.shouldEnableShadows();
-    keyLight.shadow.mapSize.set(1024, 1024);
+    const shadowSize = this.isMobile ? 512 : 1024;
+    keyLight.shadow.mapSize.set(shadowSize, shadowSize);
     keyLight.shadow.camera.near = 20;
     keyLight.shadow.camera.far = 260;
     const sBound = 16;
@@ -708,10 +709,10 @@ export class SpaceEngine {
     this.scene.add(keyLight);
     this.scene.add(keyLight.target);
 
-    this.hemiFill = new THREE.HemisphereLight(0x4d73a1, 0x101828, 0.34);
+    this.hemiFill = new THREE.HemisphereLight(0x4d73a1, 0x101828, 0.22);
     this.scene.add(this.hemiFill);
 
-    this.rimLight = new THREE.DirectionalLight(0x7ca2d6, 0.48);
+    this.rimLight = new THREE.DirectionalLight(0x7ca2d6, 0.30);
     this.rimLight.position.set(-90, 42, 85);
     this.scene.add(this.rimLight);
     this.scene.add(this.rimLight.target);
@@ -891,23 +892,23 @@ export class SpaceEngine {
     if (sc === 'O' || sc === 'B') {
       _hemiBaseSky.setHex(0x4a78c2);
       _rimSpectralColor.setHex(0x9bc4ff);
-      this.rimLight.intensity = 0.58;
+      this.rimLight.intensity = 0.36;
     } else if (sc === 'A') {
       _hemiBaseSky.setHex(0x5276a8);
       _rimSpectralColor.setHex(0xb8d4f8);
-      this.rimLight.intensity = 0.54;
+      this.rimLight.intensity = 0.34;
     } else if (sc === 'K') {
       _hemiBaseSky.setHex(0x5a5068);
       _rimSpectralColor.setHex(0xe8a878);
-      this.rimLight.intensity = 0.44;
+      this.rimLight.intensity = 0.28;
     } else if (sc === 'M') {
       _hemiBaseSky.setHex(0x543a44);
       _rimSpectralColor.setHex(0xd87a5c);
-      this.rimLight.intensity = 0.38;
+      this.rimLight.intensity = 0.26;
     } else {
       _hemiBaseSky.setHex(0x45668f);
       _rimSpectralColor.setHex(0x7ca2d6);
-      this.rimLight.intensity = 0.48;
+      this.rimLight.intensity = 0.30;
     }
     this.hemiFill.color.copy(_hemiBaseSky);
     this.rimLight.color.copy(_rimSpectralColor);
@@ -1118,7 +1119,7 @@ export class SpaceEngine {
     this.basePixelRatio = pixelRatio;
     const appliedRatio =
       this.qualityMode === 'auto'
-        ? Math.max(this.isMobile ? 0.80 : 0.90, pixelRatio * this.drsScale)
+        ? Math.max(this.isMobile ? 1.25 : 1.0, pixelRatio * this.drsScale)
         : pixelRatio;
     this.camera.aspect = width / Math.max(1, height);
     this.camera.updateProjectionMatrix();
@@ -1453,56 +1454,60 @@ export class SpaceEngine {
 
   private computeBasePixelRatio(dpr: number): number {
     if (this.isSoftwareGl) return 1;
-    if (this.qualityMode === 'high') return Math.min(dpr, 2);
-    if (this.qualityMode === 'eco') return Math.min(dpr, 1.0);
-    return this.isMobile ? Math.min(dpr, 1.5) : Math.min(dpr, 2);
+    if (this.qualityMode === 'high') return Math.min(dpr, 2.25);
+    if (this.qualityMode === 'eco') return Math.min(dpr, 1.25);
+    return Math.min(dpr, 2.0);
   }
 
   private shouldEnableShadows(): boolean {
     if (this.isSoftwareGl) return false;
-    if (this.qualityMode === 'high') return true;
-    if (this.qualityMode === 'eco') return false;
-    return !this.isMobile;
+    return this.qualityMode !== 'eco';
   }
 
   private shouldEnableComposer(): boolean {
     if (this.isSoftwareGl || !(this.renderer instanceof THREE.WebGLRenderer)) return false;
-    if (this.qualityMode === 'high') return true;
-    if (this.qualityMode === 'eco') return false;
-    return !this.isMobile;
+    return this.qualityMode !== 'eco';
   }
 
   private ensureComposer(width: number, height: number, pixelRatio: number): void {
     if (this.composer || !(this.renderer instanceof THREE.WebGLRenderer)) return;
-    try {
-      const rt = new THREE.WebGLRenderTarget(
-        Math.max(1, Math.floor(width * pixelRatio)),
-        Math.max(1, Math.floor(height * pixelRatio)),
-        {
-          type: THREE.HalfFloatType,
-          samples: 4,
-        },
-      );
-      const composer = new EffectComposer(this.renderer, rt);
+    const rtW = Math.max(1, Math.floor(width * pixelRatio));
+    const rtH = Math.max(1, Math.floor(height * pixelRatio));
+    const makeComposer = (samples: number) => {
+      const rt = new THREE.WebGLRenderTarget(rtW, rtH, {
+        type: THREE.HalfFloatType,
+        samples,
+      });
+      const composer = new EffectComposer(this.renderer as THREE.WebGLRenderer, rt);
       composer.setPixelRatio(pixelRatio);
       composer.setSize(width, height);
       composer.addPass(new RenderPass(this.scene, this.camera));
 
       const bloom = new UnrealBloomPass(
         new THREE.Vector2(Math.max(1, width >> 1), Math.max(1, height >> 1)),
-        0.14,
-        0.28,
+        0.16,
+        0.22,
         1.45,
       );
       composer.addPass(bloom);
       composer.addPass(new OutputPass());
-
-      this.composerTarget = rt;
-      this.bloomPass = bloom;
-      this.composer = composer;
+      return { rt, bloom, composer };
+    };
+    try {
+      const built = makeComposer(this.isMobile ? 2 : 4);
+      this.composerTarget = built.rt;
+      this.bloomPass = built.bloom;
+      this.composer = built.composer;
     } catch {
-      this.composer = null;
-      this.useComposer = false;
+      try {
+        const built = makeComposer(0);
+        this.composerTarget = built.rt;
+        this.bloomPass = built.bloom;
+        this.composer = built.composer;
+      } catch {
+        this.composer = null;
+        this.useComposer = false;
+      }
     }
   }
 
@@ -2175,7 +2180,7 @@ export class SpaceEngine {
       this.hemiFill.groundColor.lerp(_reentryWarmColor, this.reentryHeatLevel * 0.65);
     }
     this.hemiFill.intensity =
-      0.34 + planetshineStrength * 0.36 + this.reentryHeatLevel * 0.46;
+      0.22 + planetshineStrength * 0.28 + this.reentryHeatLevel * 0.42;
   }
 
   private stepHyperspace(dt: number): void {
@@ -2415,16 +2420,16 @@ export class SpaceEngine {
       this.emaFrameMs = this.emaFrameMs * 0.90 + rawMs * 0.10;
       if (now - this.lastDrsAdjustTime > 800) {
         let nextScale = this.drsScale;
-        const minScale = this.isMobile ? 0.58 : 0.72;
-        if (this.emaFrameMs > 22.0 && this.drsScale > minScale) {
-          nextScale = Math.max(minScale, this.drsScale - 0.10);
+        const minScale = 0.78;
+        if (this.emaFrameMs > 24.0 && this.drsScale > minScale) {
+          nextScale = Math.max(minScale, this.drsScale - 0.08);
         } else if (this.emaFrameMs < 15.5 && this.drsScale < 1.0) {
           nextScale = Math.min(1.0, this.drsScale + 0.05);
         }
         if (Math.abs(nextScale - this.drsScale) >= 0.045) {
           this.drsScale = nextScale;
           this.lastDrsAdjustTime = now;
-          const applied = Math.max(this.isMobile ? 0.80 : 0.90, this.basePixelRatio * this.drsScale);
+          const applied = Math.max(this.isMobile ? 1.25 : 1.0, this.basePixelRatio * this.drsScale);
           const w = this.mount.clientWidth || window.innerWidth;
           const h = this.mount.clientHeight || window.innerHeight;
           this.renderer.setPixelRatio(applied);
@@ -2479,11 +2484,11 @@ export class SpaceEngine {
       if (this.bloomPass) {
         const targetStrength =
           this.hyperspacePhase === 'tunnel'
-            ? 0.34
+            ? 0.30
             : this.hyperspacePhase === 'charge'
-              ? 0.24
-              : (0.16 + this.currentCruiseBlend * 0.04) * (0.72 + 0.28 * this.currentEclipseFactor) +
-                this.reentryHeatLevel * 0.09;
+              ? 0.22
+              : (0.14 + this.currentCruiseBlend * 0.04) * (0.76 + 0.24 * this.currentEclipseFactor) +
+                this.reentryHeatLevel * 0.08;
         this.bloomPass.strength = THREE.MathUtils.damp(this.bloomPass.strength, targetStrength, 6, dt);
       }
       this.composer.render();

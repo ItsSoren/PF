@@ -124,76 +124,69 @@ void main() {
   float bandMid = exp(-lat * lat * 16.0);
   float bandSoft = exp(-lat * lat * 4.5);
 
-  // Fine curl-like multi-scale warp (smaller amplitude so structure stays crisp, never smeared)
+  // Smooth large-scale warp so galactic clouds and nebulae flow organically without grain
   vec3 warp = vec3(
-    fbm4(gDir * 3.8 + uSeedOff),
-    fbm4(gDir * 3.8 + uSeedOff + vec3(4.1, -2.7, 3.3)),
-    fbm4(gDir * 3.8 + uSeedOff + vec3(-3.2, 5.1, -1.9))
-  ) * 0.16;
+    fbm4(gDir * 2.8 + uSeedOff),
+    fbm4(gDir * 2.8 + uSeedOff + vec3(4.1, -2.7, 3.3)),
+    fbm4(gDir * 2.8 + uSeedOff + vec3(-3.2, 5.1, -1.9))
+  ) * 0.22;
 
-  float macroCloud = fbm5(gDir * 4.2 + warp + uSeedOff);
-  float fineFilaments = ridgedFilament(gDir * 10.5 - warp * 1.9 + uSeedOff * 1.4);
-  float ultraWisps = ridgedFilament(gDir * 24.0 + warp * 2.6 - uSeedOff * 0.9);
-  float lacyDust = fbm5(gDir * 14.0 + warp * 2.2 + uSeedOff * 1.7);
+  float macroCloud = fbm5(gDir * 3.2 + warp + uSeedOff);
+  float midCloud = fbm5(gDir * 6.2 - warp * 1.1 + uSeedOff * 1.4);
+  float softWisps = fbm4(gDir * 9.5 + warp * 1.4 - uSeedOff * 0.8) * 0.5 + 0.5;
+  float dustNoise = fbm5(gDir * 7.8 + warp * 1.3 + uSeedOff * 1.7);
 
-  // Subtle lacy dark dust lanes (NO heavy muddy black blotches!)
-  float riftMask = smoothstep(0.46, 0.86, lacyDust * 0.62 + ultraWisps * 0.38);
-  float dustExtinction = 1.0 - clamp(exp(-lat * lat * 155.0) * riftMask * 0.46, 0.0, 0.48);
+  // Gentle translucent dust lanes along the galactic plane (no noisy blotches or harsh rifts)
+  float riftMask = smoothstep(0.44, 0.84, dustNoise * 0.72 + softWisps * 0.28);
+  float dustExtinction = 1.0 - clamp(exp(-lat * lat * 120.0) * riftMask * 0.42, 0.0, 0.44);
 
-  // Crisp pinpoint unresolved starlight dust baked into the Milky Way band
-  float starDustA = pow(clamp(vnoise(gDir * 185.0 + warp * 2.5), 0.0, 1.0), 4.6);
-  float starDustB = pow(clamp(vnoise(gDir * 390.0 - warp * 1.8), 0.0, 1.0), 6.2);
-  float starDustC = pow(clamp(vnoise(gDir * 680.0 + uSeedOff * 3.1), 0.0, 1.0), 9.0);
-  float microStars = (starDustA * 0.42 + starDustB * 0.68 + starDustC * 1.15) * (0.28 + 0.72 * bandMid);
+  float bulge = pow(max(0.0, gDir.z), 4.6) * exp(-lat * lat * 16.0);
+  float bulgeWide = pow(max(0.0, gDir.z), 2.1) * bandMid;
 
-  // Subtle crisp background deep-space stars outside the galactic plane
-  float bgStars = pow(clamp(vnoise(dir * 420.0 + uSeedOff * 1.7), 0.0, 1.0), 16.0) * 0.72
-                + pow(clamp(vnoise(dir * 690.0 - uSeedOff * 2.3), 0.0, 1.0), 22.0) * 0.95;
+  // Deep clean indigo-obsidian cosmic background (zero noise grain, zero banding)
+  vec3 col = vec3(0.0028, 0.0046, 0.0102);
 
-  float bulge = pow(max(0.0, gDir.z), 5.0) * exp(-lat * lat * 20.0);
-  float bulgeWide = pow(max(0.0, gDir.z), 2.3) * bandMid;
+  // Soft layered Milky Way glow (smooth misty clouds, zero speckled noise)
+  float cloudEnv = smoothstep(0.28, 0.86, macroCloud);
+  float midEnv = smoothstep(0.30, 0.84, midCloud);
+  vec3 armMist = vec3(0.032, 0.060, 0.132) * bandMid * (0.34 + 0.66 * cloudEnv);
+  vec3 softVeil = vec3(0.015, 0.025, 0.056) * bandSoft * (0.28 + 0.72 * midEnv);
+  vec3 coreGlow = vec3(0.28, 0.19, 0.105) * bulge + vec3(0.082, 0.078, 0.128) * bulgeWide;
+  vec3 mistRibbon = mix(vec3(0.062, 0.118, 0.22), vec3(0.22, 0.155, 0.10), bulge * 0.75)
+                  * bandNarrow * (0.45 * midEnv + 0.55 * softWisps * cloudEnv);
+  vec3 starMist = mix(vec3(0.095, 0.142, 0.235), vec3(0.29, 0.22, 0.165), bulge * 0.72)
+                * bandNarrow * (0.18 + 0.42 * cloudEnv);
 
-  // Deep clean indigo-obsidian cosmic background (zero flat grey haze, zero banding)
-  vec3 col = vec3(0.0032, 0.0052, 0.0110);
+  col += (armMist + softVeil + coreGlow + starMist + mistRibbon) * dustExtinction;
 
-  // Refined layered galactic arm mist + crisp gossamer filament highlights
-  vec3 armMist = vec3(0.036, 0.068, 0.145) * bandMid * (0.35 + 0.65 * smoothstep(0.32, 0.85, macroCloud));
-  vec3 softVeil = vec3(0.014, 0.024, 0.056) * bandSoft * smoothstep(0.30, 0.82, fineFilaments);
-  vec3 coreGlow = vec3(0.30, 0.20, 0.11) * bulge + vec3(0.09, 0.085, 0.14) * bulgeWide;
-  vec3 silkThreads = mix(vec3(0.075, 0.145, 0.26), vec3(0.24, 0.17, 0.11), bulge * 0.8)
-                   * bandNarrow * (fineFilaments * 0.65 + ultraWisps * 0.55);
-  vec3 starMist = mix(vec3(0.11, 0.16, 0.26), vec3(0.32, 0.25, 0.19), bulge * 0.72)
-                * bandNarrow * (0.20 + 0.45 * macroCloud);
+  // Soft, broad, dreamy emission nebulae (smooth fbm clouds + wide Gaussian envelopes)
+  float veil1Dot = dot(dir, normalize(vec3(-0.56, 0.24, -0.79)));
+  float veil1Env = exp(-(1.0 - max(veil1Dot, 0.0)) * 26.0) * smoothstep(0.76, 0.94, veil1Dot);
+  float veil1Cloud = smoothstep(0.28, 0.88, macroCloud * 0.52 + midCloud * 0.48);
+  col += mix(vec3(0.11, 0.038, 0.095), vec3(0.20, 0.10, 0.062), veil1Cloud) * veil1Env * (0.35 + 0.65 * veil1Cloud) * 0.62;
 
-  col += (armMist + softVeil + coreGlow + starMist + silkThreads) * dustExtinction;
-  col += vec3(0.76, 0.84, 0.98) * microStars * (0.72 + 0.28 * dustExtinction);
-  col += vec3(0.82, 0.89, 1.0) * bgStars * (0.6 + 0.4 * hash31(dir * 920.0));
+  float veil2Dot = dot(dir, normalize(vec3(0.68, -0.18, 0.71)));
+  float veil2Env = exp(-(1.0 - max(veil2Dot, 0.0)) * 28.0) * smoothstep(0.78, 0.95, veil2Dot);
+  float veil2Cloud = smoothstep(0.26, 0.88, midCloud * 0.58 + softWisps * 0.42);
+  col += mix(vec3(0.022, 0.092, 0.165), vec3(0.065, 0.175, 0.23), veil2Cloud) * veil2Env * (0.35 + 0.65 * veil2Cloud) * 0.58;
 
-  // Fine filamentary gossamer emission veils (subtle, razor-detailed, NEVER big blurry blobs!)
-  float veil1Env = smoothstep(0.88, 0.992, dot(dir, normalize(vec3(-0.56, 0.24, -0.79))));
-  float veil1Thread = smoothstep(0.42, 0.92, ultraWisps * 0.62 + fineFilaments * 0.38);
-  col += mix(vec3(0.14, 0.045, 0.11), vec3(0.26, 0.13, 0.075), veil1Thread) * veil1Env * veil1Thread * 0.72;
-
-  float veil2Env = smoothstep(0.89, 0.994, dot(dir, normalize(vec3(0.68, -0.18, 0.71))));
-  float veil2Thread = smoothstep(0.44, 0.92, fineFilaments * 0.55 + ultraWisps * 0.45);
-  col += mix(vec3(0.025, 0.115, 0.195), vec3(0.085, 0.22, 0.28), veil2Thread) * veil2Env * veil2Thread * 0.68;
-
-  float veil3Env = smoothstep(0.91, 0.995, dot(dir, normalize(vec3(0.22, 0.64, -0.73))));
-  float veil3Thread = smoothstep(0.48, 0.93, ultraWisps * 0.70 + fineFilaments * 0.30);
-  col += mix(vec3(0.085, 0.045, 0.165), vec3(0.19, 0.085, 0.155), veil3Thread) * veil3Env * veil3Thread * 0.62;
+  float veil3Dot = dot(dir, normalize(vec3(0.22, 0.64, -0.73)));
+  float veil3Env = exp(-(1.0 - max(veil3Dot, 0.0)) * 32.0) * smoothstep(0.80, 0.95, veil3Dot);
+  float veil3Cloud = smoothstep(0.30, 0.88, macroCloud * 0.46 + softWisps * 0.54);
+  col += mix(vec3(0.068, 0.036, 0.135), vec3(0.145, 0.068, 0.125), veil3Cloud) * veil3Env * (0.35 + 0.65 * veil3Cloud) * 0.54;
 
   // Distant spiral & edge-on galaxies (deep-field cosmic depth)
-  col += evalDistantGalaxy(dir, normalize(vec3(0.42, 0.72, 0.55)), vec3(1.0, 0.0, 0.0), 0.056, 2.35, 0.48, vec3(0.95, 0.80, 0.58), vec3(0.42, 0.64, 0.96), fineFilaments);
+  col += evalDistantGalaxy(dir, normalize(vec3(0.42, 0.72, 0.55)), vec3(1.0, 0.0, 0.0), 0.056, 2.35, 0.48, vec3(0.95, 0.80, 0.58), vec3(0.42, 0.64, 0.96), midCloud);
   col += evalDistantGalaxy(dir, normalize(vec3(-0.74, -0.52, 0.42)), vec3(0.0, 1.0, 0.0), 0.040, 1.75, -0.62, vec3(0.92, 0.76, 0.52), vec3(0.55, 0.72, 0.98), macroCloud);
-  col += evalDistantGalaxy(dir, normalize(vec3(-0.28, -0.78, -0.56)), vec3(0.0, 0.0, 1.0), 0.032, 2.90, 1.05, vec3(0.95, 0.84, 0.68), vec3(0.68, 0.56, 0.90), fineFilaments);
+  col += evalDistantGalaxy(dir, normalize(vec3(-0.28, -0.78, -0.56)), vec3(0.0, 0.0, 1.0), 0.032, 2.90, 1.05, vec3(0.95, 0.84, 0.68), vec3(0.68, 0.56, 0.90), midCloud);
   col += evalDistantGalaxy(dir, normalize(vec3(0.84, 0.36, -0.40)), vec3(0.0, 1.0, 0.0), 0.028, 1.35, 0.15, vec3(0.96, 0.86, 0.72), vec3(0.75, 0.82, 0.95), macroCloud);
-  col += evalDistantGalaxy(dir, normalize(vec3(-0.46, 0.68, 0.56)), vec3(1.0, 0.0, 0.0), 0.026, 2.15, -1.12, vec3(0.90, 0.74, 0.56), vec3(0.46, 0.68, 0.94), ultraWisps);
-  col += evalDistantGalaxy(dir, normalize(vec3(0.18, -0.44, 0.88)), vec3(1.0, 0.0, 0.0), 0.036, 3.80, 0.32, vec3(0.98, 0.84, 0.60), vec3(0.58, 0.74, 0.96), fineFilaments);
+  col += evalDistantGalaxy(dir, normalize(vec3(-0.46, 0.68, 0.56)), vec3(1.0, 0.0, 0.0), 0.026, 2.15, -1.12, vec3(0.90, 0.74, 0.56), vec3(0.46, 0.68, 0.94), softWisps);
+  col += evalDistantGalaxy(dir, normalize(vec3(0.18, -0.44, 0.88)), vec3(1.0, 0.0, 0.0), 0.036, 3.80, 0.32, vec3(0.98, 0.84, 0.60), vec3(0.58, 0.74, 0.96), midCloud);
   col += evalDistantGalaxy(dir, normalize(vec3(-0.90, 0.28, -0.34)), vec3(0.0, 1.0, 0.0), 0.024, 1.65, 0.86, vec3(0.94, 0.78, 0.54), vec3(0.72, 0.54, 0.92), macroCloud);
-  col += evalDistantGalaxy(dir, normalize(vec3(0.58, -0.70, -0.42)), vec3(0.0, 0.0, 1.0), 0.027, 3.10, -0.45, vec3(0.96, 0.88, 0.72), vec3(0.44, 0.78, 0.92), ultraWisps);
+  col += evalDistantGalaxy(dir, normalize(vec3(0.58, -0.70, -0.42)), vec3(0.0, 0.0, 1.0), 0.027, 3.10, -0.45, vec3(0.96, 0.88, 0.72), vec3(0.44, 0.78, 0.92), softWisps);
 
-  // Subtle 8-bit dither eliminates gradient banding in dark space voids
-  col += (hash31(dir * 513.7 + uSeedOff) - 0.5) * (1.2 / 255.0);
+  // Ultra-subtle 8-bit dither eliminates gradient banding without introducing visible grain
+  col += (hash31(dir * 513.7 + uSeedOff) - 0.5) * (0.45 / 255.0);
 
   gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
 }

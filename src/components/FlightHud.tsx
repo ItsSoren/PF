@@ -461,7 +461,7 @@ export function FlightHud({
           <div className="flex items-center justify-between gap-2">
             <div className="pl-2 border-l border-sky-300/45 min-w-0">
               <div className="font-display text-[11px] font-semibold tracking-[0.15em] text-sky-50 holo-glow-cyan whitespace-nowrap">
-                PULSAR FRONTIERS
+                AiSpaceSlop
               </div>
               <div className="flex items-center gap-1.5 font-telemetry text-[9.5px] text-sky-200/85 holo-text whitespace-nowrap">
                 <span>{telemetry.systemName}</span>
@@ -591,7 +591,7 @@ export function FlightHud({
           <div className="min-w-0 shrink-0 pl-2.5 border-l border-sky-300/45">
             <div className="flex items-center gap-2 whitespace-nowrap holo-text">
               <span className="font-display text-[13.5px] sm:text-[14.5px] font-semibold tracking-[0.24em] text-sky-50 holo-glow-cyan">
-                PULSAR FRONTIERS
+                AiSpaceSlop
               </span>
               <span aria-hidden="true" className="text-sky-300/40">/</span>
               <span className="text-[12px] font-medium text-sky-100/95">{telemetry.systemName}</span>

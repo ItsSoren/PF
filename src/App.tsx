@@ -112,7 +112,7 @@ class CloudErrorBoundary extends Component<{ children: ReactNode }, { hasError: 
     return { hasError: true };
   }
   componentDidCatch(err: Error, info: ErrorInfo) {
-    console.error('PULSAR FRONTIERS UI Error:', err, info);
+    console.error('AiSpaceSlop UI Error:', err, info);
   }
   render() {
     if (this.state.hasError) {

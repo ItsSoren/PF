@@ -124,6 +124,7 @@ uniform float uRadius;
 uniform float uCloudOpacity;
 uniform float uGasDiveFade; // 1.0 outside gas giant -> 0.0 once deeply immersed inside volumetric gas fog
 uniform float uIsMobile;
+uniform float uHasAtmo; // 0.0 for airless worlds/moons, 0.42-1.0 for planets with atmospheres
 
 varying vec3 vUnitDir;
 varying vec3 vWorldNormal;
@@ -231,19 +232,19 @@ float evalSubdivGrain(vec3 dir, vec3 seedOff, float closeMix, float nearMix, flo
 float evalFastRelief(vec3 dir, vec3 seedOff, float biome, float massifMask, float fineMix, float isMob) {
   if (isMob > 0.5) {
     float rollM = fbm2(dir * 4.8 + seedOff * 1.25);
-    float midM = vnoise(dir * 13.5 + seedOff * 1.7) * 2.0 - 1.0;
-    float fineM = fineMix > 0.16 ? (vnoise(dir * 36.0 - seedOff) * 2.0 - 1.0) * 0.22 * fineMix : 0.0;
+    float midM = fbm2(dir * 13.5 + seedOff * 1.7) * (0.5 + 0.5 * massifMask);
+    float fineM = fineMix > 0.10 ? (vnoise(dir * 38.0 - seedOff) * 2.0 - 1.0) * 0.24 * fineMix : 0.0;
     if (biome > 1.5 && biome < 2.5) {
       float riftM = smoothstep(0.24, 0.03, 1.0 - abs(vnoise(dir * 4.9 + seedOff * 1.3) * 2.0 - 1.0));
       return 0.5 + rollM * 0.24 * massifMask - riftM * 0.36 + fineM;
     }
     float ridgeM = 1.0 - abs(vnoise(dir * 4.9 + seedOff * 1.3) * 2.0 - 1.0);
-    float softM = mix(rollM * 0.52 + 0.32, ridgeM * ridgeM * 0.72 + rollM * 0.36, 0.34) * massifMask;
+    float softM = mix(rollM * 0.52 + 0.32, ridgeM * ridgeM * 0.76 + rollM * 0.36, 0.38) * massifMask;
     if (biome > 2.5) {
       float mesaM = smoothstep(-0.18, 0.48, rollM * 0.72 + midM * 0.28) * massifMask;
-      return mesaM * 0.62 + softM * 0.42 + midM * 0.22 + fineM;
+      return mesaM * 0.64 + softM * 0.44 + midM * 0.26 + fineM;
     }
-    return softM * 0.72 + midM * 0.24 + fineM;
+    return softM * 0.74 + midM * 0.28 + fineM;
   }
 
   float roll = fbm3(dir * 4.8 + seedOff * 1.25);
@@ -368,10 +369,10 @@ void main() {
     float cont = uIsMobile > 0.5 ? fbm4(w * 2.15 + seedOff) : fbm6(w * 2.15 + seedOff);
     float hills = uIsMobile > 0.5 ? fbm2(w * 6.4 + seedOff) : fbm3(w * 6.4 + seedOff);
     float ridges = ridged4(w * 5.2 + seedOff * 1.3);
-    float macroTex = (uIsMobile > 0.5 ? distRatio < 5.2 : distRatio < 9.0)
+    float macroTex = (uIsMobile > 0.5 ? distRatio < 8.0 : distRatio < 9.5)
       ? fbm2(dir * 12.5 + seedOff * 1.4)
       : 0.0;
-    float midTex = (uIsMobile > 0.5 ? distRatio < 3.0 : distRatio < 4.8)
+    float midTex = (uIsMobile > 0.5 ? distRatio < 4.4 : distRatio < 5.2)
       ? fbm2(dir * 26.0 + seedOff * 1.9)
       : 0.0;
     // Crisp fjords, bays, islands & fine relief at orbital viewing distances on both mobile and desktop
@@ -471,7 +472,7 @@ void main() {
         cr3.yzw *= 0.38 * cFreq3;
       }
       vec4 cr4 = vec4(0.0);
-      if (uIsMobile < 0.5 && ultraDetail > 0.06) {
+      if (ultraDetail > 0.06) {
         float cFreq4 = 128.0;
         cr4 = evalCraters(dir * cFreq4 + seedOff * 2.9, 0.46, 0.28, 0.55) * ultraDetail;
         cr4.x *= 0.26;
@@ -645,16 +646,16 @@ void main() {
       float h0 = evalFastRelief(warpedDir, seedOff, uBiome, massifMask, detailMix, uIsMobile);
       float hx = evalFastRelief(normalize(warpedDir + T * eps), seedOff, uBiome, massifMask, detailMix, uIsMobile);
       float hy = evalFastRelief(normalize(warpedDir + B * eps), seedOff, uBiome, massifMask, detailMix, uIsMobile);
-      float slopeScale = bumpStrength * (0.58 + 0.56 * closeDetail);
-      vec2 grad = vec2(hx - h0, hy - h0) * (2.6 * slopeScale);
+      float slopeScale = bumpStrength * (0.64 + 0.60 * closeDetail);
+      vec2 grad = vec2(hx - h0, hy - h0) * (2.75 * slopeScale);
 
       // High-frequency subdivided rock/soil/regolith micro-normals with adaptive ultra-close step
-      if (uIsMobile > 0.5 ? closeDetail > 0.20 : closeDetail > 0.06) {
-        float mEps = superClose > 0.3 ? 0.00018 : ultraDetail > 0.25 ? 0.00032 : 0.00052;
+      if (uIsMobile > 0.5 ? closeDetail > 0.14 : closeDetail > 0.05) {
+        float mEps = superClose > 0.3 ? 0.00022 : ultraDetail > 0.25 ? 0.00038 : 0.00058;
         float m0 = fineGrain;
         float mx = evalSubdivGrain(normalize(dir + T * mEps), seedOff, closeDetail, nearDetail, ultraDetail, superClose);
         float my = evalSubdivGrain(normalize(dir + B * mEps), seedOff, closeDetail, nearDetail, ultraDetail, superClose);
-        float microAmp = (1.15 + 0.95 * nearDetail + 1.05 * ultraDetail + 0.85 * superClose) * (uBiome > 1.5 && uBiome < 2.5 ? 0.65 : 1.0);
+        float microAmp = (1.18 + 0.96 * nearDetail + 1.05 * ultraDetail + 0.85 * superClose) * (uBiome > 1.5 && uBiome < 2.5 ? 0.68 : 1.0);
         grad += vec2(mx - m0, my - m0) * microAmp;
       }
 
@@ -675,19 +676,17 @@ void main() {
   }
   albedo *= reliefAO;
 
-  // Softened solar illumination with velvety wrap-diffuse & indirect sky/regolith shadow bounce
+  // Dominant host-star lighting with progressive smooth terminator & dark-but-readable night side
   float ndl = dot(shadeN, L);
   float geomNdl = dot(N, L);
-  float dayShadow = smoothstep(-0.22, 0.20, geomNdl);
+  float dayShadow = smoothstep(-0.18, 0.24, geomNdl);
   float lambert = max(0.0, ndl);
-  float wrapped = clamp((ndl + 0.30) / 1.30, 0.0, 1.0);
-  float diff = mix(wrapped * wrapped * 0.88, lambert, 0.52) * dayShadow;
+  float wrapped = clamp((ndl + 0.22) / 1.22, 0.0, 1.0);
+  float diff = mix(wrapped * wrapped * 0.85, lambert, 0.62) * dayShadow;
 
-  float hasAtmo = (uBiome > 0.5 && uBiome < 1.5)
-    ? (uPaletteVariant < 0.5 ? 0.18 : uPaletteVariant < 1.5 ? 0.52 : uPaletteVariant < 2.5 ? 0.16 : uPaletteVariant < 3.5 ? 0.58 : uPaletteVariant < 4.5 ? 0.36 : 0.14)
-    : 1.0;
-  float twilight = exp(-pow((geomNdl + 0.03) * 4.4, 2.0)) * hasAtmo;
-  vec3 sunsetTint = mix(vec3(1.0, 0.44, 0.20), vec3(1.0, 0.64, 0.30), smoothstep(-0.12, 0.10, geomNdl)) * twilight * 0.32;
+  float hasAtmo = clamp(uHasAtmo, 0.0, 1.0);
+  float twilight = exp(-pow((geomNdl + 0.02) * 4.2, 2.0)) * hasAtmo;
+  vec3 sunsetTint = mix(vec3(1.0, 0.44, 0.20), vec3(1.0, 0.64, 0.30), smoothstep(-0.12, 0.12, geomNdl)) * twilight * 0.28;
 
   vec3 H = normalize(L + V);
   float ndh = max(0.0, dot(shadeN, H));
@@ -721,19 +720,19 @@ void main() {
     cloudShadow = 1.0 - cMask * 0.30;
   }
 
-  // Multi-bounce indirect sky & sunlit regolith fill keeps shadowed slopes readable and velvety
-  float dayBounce = (1.0 - clamp(ndl, 0.0, 1.0)) * dayShadow * 0.15;
-  vec3 nightSkyFill = mix(vec3(0.072, 0.098, 0.145), uAtmoColor * 0.18 + vec3(0.045, 0.062, 0.095), hasAtmo * 0.55);
+  // Dark but legible night side (starlight + subtle sky bounce only where atmosphere exists)
+  float dayBounce = (1.0 - clamp(ndl, 0.0, 1.0)) * dayShadow * 0.11;
+  vec3 nightSkyFill = mix(vec3(0.028, 0.038, 0.062), uAtmoColor * 0.08 + vec3(0.022, 0.030, 0.052), hasAtmo);
   vec3 ambient = albedo * (nightSkyFill + uSunColor * dayBounce);
-  vec3 direct = (albedo * uSunColor * (diff * 1.16) + uSunColor * spec + sunsetTint * albedo) * cloudShadow;
+  vec3 direct = (albedo * uSunColor * (diff * 1.38) + uSunColor * spec + sunsetTint * albedo) * cloudShadow;
 
-  float fresnel = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 4.2);
-  vec3 skyReflect = isOcean > 0.5 ? uAtmoColor * fresnel * (0.28 + 0.42 * dayShadow * cloudShadow) : vec3(0.0);
+  float fresnel = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 4.6);
+  vec3 skyReflect = isOcean > 0.5 ? uAtmoColor * fresnel * (0.24 + 0.38 * dayShadow * cloudShadow) : vec3(0.0);
   // Cold cyan-diamond subsurface sheen on icy worlds
   vec3 iceSheen = (uBiome > 1.5 && uBiome < 2.5)
-    ? vec3(0.42, 0.80, 1.0) * pow(1.0 - clamp(dot(shadeN, V), 0.0, 1.0), 3.0) * (0.12 + 0.28 * diff)
+    ? vec3(0.42, 0.80, 1.0) * pow(1.0 - clamp(dot(shadeN, V), 0.0, 1.0), 3.0) * (0.08 + 0.26 * diff)
     : vec3(0.0);
-  vec3 limbHaze = uAtmoColor * fresnel * smoothstep(-0.22, 0.45, geomNdl) * (0.48 * hasAtmo);
+  vec3 limbHaze = uAtmoColor * fresnel * smoothstep(-0.18, 0.45, geomNdl) * (0.34 * hasAtmo);
 
   vec3 col = ambient + direct + skyReflect + iceSheen + limbHaze + emissiveLava;
   col = col / (1.0 + col * 0.20);
@@ -906,6 +905,17 @@ function computeSeedOffset(seed: number): THREE.Vector3 {
 }
 
 /**
+ * Shared physical atmosphere density factor:
+ * 0.0 on airless rocky worlds & airless moons; thin tailored halo only on worlds with an atmosphere.
+ */
+export function computePlanetAtmosphereFactor(params: PlanetParams): number {
+  if (params.biome === 'temperate-ocean' || params.biome === 'gas-giant') return 1.0;
+  if (params.biome === 'desert-world') return 0.55;
+  if (params.biome === 'icy-world' && !params.isMoon && params.cloudOpacity > 0.05) return 0.42;
+  return 0.0;
+}
+
+/**
  * Pure GPU 3D procedural orbital planetary shader:
  * - Zero CPU canvas baking, zero VRAM texture bloat, instant star-system loading
  * - Infinite fractal resolution with analytic 3D normal-mapped relief & ocean sun glint
@@ -932,6 +942,7 @@ export function createOrbitalPlanetMaterial(
       uCloudOpacity: { value: params.cloudOpacity },
       uGasDiveFade: { value: 1.0 },
       uIsMobile: { value: isMobile ? 1.0 : 0.0 },
+      uHasAtmo: { value: computePlanetAtmosphereFactor(params) },
     },
     transparent: params.biome === 'gas-giant',
     fog: false,
@@ -967,6 +978,7 @@ export function createTerrainPatchMaterial(
       uCloudOpacity: { value: params.cloudOpacity },
       uGasDiveFade: { value: 1.0 },
       uIsMobile: { value: isMobile ? 1.0 : 0.0 },
+      uHasAtmo: { value: computePlanetAtmosphereFactor(params) },
     },
     fog: false,
   });
