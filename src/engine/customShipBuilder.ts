@@ -6,6 +6,7 @@ import {
   DETAIL_MAX,
   getBlueprintGridSize,
   getBlueprintStyles,
+  getShipAxisScales,
   SHIP_CUBE_METERS,
   THRUSTER_TINTS,
 } from './shipBlueprint';
@@ -784,9 +785,10 @@ export function buildCustomSpacecraft(
   const root = new THREE.Group();
   root.name = 'CustomSpacecraftRoot';
 
+  const axisScale = getShipAxisScales(bp.scale);
   const bodyRoot = new THREE.Group();
   bodyRoot.name = 'CustomSpacecraftBody';
-  bodyRoot.scale.setScalar(bp.scale);
+  bodyRoot.scale.set(axisScale.sx, axisScale.sy, axisScale.sz);
   root.add(bodyRoot);
 
   // Master procedural seed combining user's editable `detailSeed` with engine seed
@@ -2506,7 +2508,7 @@ export function buildCustomSpacecraft(
       }
       stamp(buckets.auxGlow, bevelPlateGeo, x, y, z - 0.78 * c, 0, 0, 0, 0.05 * c, 0.04 * c, 1.9 * c);
       stamp(buckets.accent, bevelPlateGeo, x, y, z - 1.55 * c, 0, 0, 0, 0.30 * c, 0.18 * c, 0.14 * c);
-      weaponHardpoints.push(new THREE.Vector3(x * bp.scale, y * bp.scale, (z - 1.95 * c) * bp.scale));
+      weaponHardpoints.push(new THREE.Vector3(x * axisScale.sx, y * axisScale.sy, (z - 1.95 * c) * axisScale.sz));
     } else if (weaponStyle === 2) {
       // Gatling: rotary tri-barrel cluster + stabilizer rings
       for (let k = 0; k < 3; k++) {
@@ -2522,7 +2524,7 @@ export function buildCustomSpacecraft(
       }
       stamp(buckets.accent, gatlingCollarGeo, x, y, z - 0.92 * c, 0, 0, 0, c, c, c);
       stamp(buckets.heatShield, gatlingCollarGeo, x, y, z - 1.38 * c, 0, 0, 0, c, c, c);
-      weaponHardpoints.push(new THREE.Vector3(x * bp.scale, y * bp.scale, (z - 1.66 * c) * bp.scale));
+      weaponHardpoints.push(new THREE.Vector3(x * axisScale.sx, y * axisScale.sy, (z - 1.66 * c) * axisScale.sz));
     } else if (weaponStyle === 3) {
       // Double: side-by-side twin rapid blaster barrels
       for (const s of [-1, 1]) {
@@ -2530,13 +2532,13 @@ export function buildCustomSpacecraft(
         stamp(buckets.engineMetal, twinBarrelGeo, bx, y, z - 0.56 * c, 0, 0, 0, c, c, c);
         stamp(buckets.auxGlow, blasterMuzzleRingGeo, bx, y, z - 1.34 * c, 0, 0, 0, c * 0.62, c * 0.62, c * 0.62);
       }
-      weaponHardpoints.push(new THREE.Vector3(x * bp.scale, y * bp.scale, (z - 1.48 * c) * bp.scale));
+      weaponHardpoints.push(new THREE.Vector3(x * axisScale.sx, y * axisScale.sy, (z - 1.48 * c) * axisScale.sz));
     } else {
       // Plasma (default): heavy cylindrical rail barrel + dual accelerator rings
       stamp(buckets.engineMetal, blasterBarrelGeo, x, y, z - 0.58 * c, 0, 0, 0, c, c, c);
       stamp(buckets.accent, blasterMuzzleRingGeo, x, y, z - 1.12 * c, 0, 0, 0, c, c, c);
       stamp(buckets.auxGlow, blasterMuzzleRingGeo, x, y, z - 1.42 * c, 0, 0, 0, c * 0.86, c * 0.86, c * 0.86);
-      weaponHardpoints.push(new THREE.Vector3(x * bp.scale, y * bp.scale, (z - 1.56 * c) * bp.scale));
+      weaponHardpoints.push(new THREE.Vector3(x * axisScale.sx, y * axisScale.sy, (z - 1.56 * c) * axisScale.sz));
     }
   };
 
@@ -2609,17 +2611,18 @@ export function buildCustomSpacecraft(
     mountBlasterPod(mountX, mountY, mountZ, cal);
   }
   if (weaponHardpoints.length === 0) {
-    const fx = Math.max(0.75, halfSpanX * 0.45) * bp.scale;
-    const fy = midHullY * bp.scale;
-    const fz = frontHullZ * bp.scale;
+    const fx = Math.max(0.75, halfSpanX * 0.45) * axisScale.sx;
+    const fy = midHullY * axisScale.sy;
+    const fz = frontHullZ * axisScale.sz;
     weaponHardpoints.push(new THREE.Vector3(-fx, fy, fz), new THREE.Vector3(fx, fy, fz));
   }
 
   // =========================================================================
-  // 11C. ARTICULATED 360° ROTATING TURRETS (dorsal & ventral on large ships & carriers)
+  // 11C. ARTICULATED 360° ROTATING TURRETS (mounted isotropically on root so yaw never shears!)
   // =========================================================================
   const turretGeos: THREE.BufferGeometry[] = [];
   if (metrics.turretCount > 0 && !lightweight) {
+    const turretIsoScale = Math.max(0.85, axisScale.sx * 0.88 + axisScale.sy * 0.12);
     const tScale = isHugeShip ? 0.96 : 0.78;
     const baseGeo = new THREE.CylinderGeometry(0.32 * tScale, 0.40 * tScale, 0.18 * tScale, isCapitalOpt ? 6 : 8);
     const domeGeo = new THREE.BoxGeometry(0.44 * tScale, 0.22 * tScale, 0.52 * tScale);
@@ -2629,8 +2632,13 @@ export function buildCustomSpacecraft(
 
     const mountRotatingTurret = (px: number, py: number, pz: number, isVentral: boolean, phaseIdx: number) => {
       const dirY = isVentral ? -1 : 1;
+      const wx = px * axisScale.sx;
+      const wy = py * axisScale.sy;
+      const wz = pz * axisScale.sz;
+
       const yawPivot = new THREE.Group();
-      yawPivot.position.set(px, py, pz);
+      yawPivot.position.set(wx, wy, wz);
+      yawPivot.scale.setScalar(turretIsoScale);
 
       const baseMesh = new THREE.Mesh(baseGeo, ceramicDarkMat);
       if (isVentral) baseMesh.rotation.x = Math.PI;
@@ -2649,13 +2657,13 @@ export function buildCustomSpacecraft(
       barrelR.position.set(0.11 * tScale, dirY * 0.02 * tScale, -0.56 * tScale);
       pitchPivot.add(barrelL, barrelR);
 
-      bodyRoot.add(yawPivot);
+      root.add(yawPivot);
 
       turretGroups.push({
         yawPivot,
         pitchPivot,
-        muzzleLocal: new THREE.Vector3(0, dirY * 0.02 * tScale, -1.06 * tScale),
-        basePosLocal: new THREE.Vector3(px * bp.scale, (py + dirY * 0.16 * tScale) * bp.scale, pz * bp.scale),
+        muzzleLocal: new THREE.Vector3(0, dirY * 0.02 * tScale * turretIsoScale, -1.06 * tScale * turretIsoScale),
+        basePosLocal: new THREE.Vector3(wx, wy + dirY * 0.16 * tScale * turretIsoScale, wz),
         yaw: 0,
         pitch: dirY * 0.08,
         cooldown: (phaseIdx * 0.14) % 0.65,
@@ -2718,7 +2726,7 @@ export function buildCustomSpacecraft(
       stamp(buckets.bayStrip, bevelPlateGeo, s * (bayX + 0.24), bayY - 0.34, bayZ, 0, 0, 0, 0.12, 0.06, 2.45);
       stamp(buckets.accent, bevelPlateGeo, s * (bayX + 0.28), bayY, bayZ - 1.24, 0, 0, 0, 0.08, 0.72, 0.14);
       hangarBayPoints.push(
-        new THREE.Vector3(s * (bayX + 0.45) * bp.scale, bayY * bp.scale, bayZ * bp.scale),
+        new THREE.Vector3(s * (bayX + 0.45) * axisScale.sx, bayY * axisScale.sy, bayZ * axisScale.sz),
       );
     }
   }

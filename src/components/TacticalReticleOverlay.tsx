@@ -40,6 +40,20 @@ function drawCornerBrackets(
   ctx.stroke();
 }
 
+function drawAllyFighterChevron(ctx: CanvasRenderingContext2D, x: number, y: number, r: number): void {
+  ctx.beginPath();
+  ctx.moveTo(x - r, y + r * 0.55);
+  ctx.lineTo(x, y - r * 0.72);
+  ctx.lineTo(x + r, y + r * 0.55);
+  ctx.stroke();
+}
+
+function formatMarkerTitle(label: string, classTag?: string): string {
+  if (!classTag) return label;
+  if (label.toLowerCase().startsWith(classTag.toLowerCase())) return label;
+  return `${classTag} · ${label}`;
+}
+
 function boxOverlaps(pool: LabelPool, ax0: number, ay0: number, ax1: number, ay1: number): boolean {
   const pad = 2.5;
   for (let i = 0; i < pool.count; i++) {
@@ -139,13 +153,15 @@ function drawOffscreenChevron(
   size: number,
   w: number,
   h: number,
+  leftSafeX: number,
+  rightSafeX: number,
   topSafeY: number,
   bottomSafeY: number,
   label?: string,
   subLabel?: string,
   required = false,
 ): void {
-  const x = Math.max(10, Math.min(w - 10, rawX));
+  const x = Math.max(leftSafeX, Math.min(rightSafeX, rawX));
   const y = Math.max(topSafeY + 6, Math.min(bottomSafeY - 8, rawY));
   const rad = (angleDeg * Math.PI) / 180;
 
@@ -187,7 +203,7 @@ function drawOffscreenChevron(
 export const TacticalReticleOverlay = forwardRef<TacticalReticleHandle>(
   function TacticalReticleOverlay(_props, ref) {
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
-    const sizeRef = useRef({ w: 0, h: 0, dpr: 1 });
+    const sizeRef = useRef({ w: 0, h: 0, dpr: 1, safeT: 0, safeR: 0, safeB: 0, safeL: 0 });
     const poolRef = useRef<LabelPool>({
       count: 0,
       x0: new Float32Array(MAX_LABEL_BOXES),
@@ -208,6 +224,11 @@ export const TacticalReticleOverlay = forwardRef<TacticalReticleHandle>(
           sizeRef.current.w = w;
           sizeRef.current.h = h;
           sizeRef.current.dpr = dpr;
+          const cs = getComputedStyle(document.documentElement);
+          sizeRef.current.safeT = Number.parseFloat(cs.getPropertyValue('--safe-top')) || 0;
+          sizeRef.current.safeR = Number.parseFloat(cs.getPropertyValue('--safe-right')) || 0;
+          sizeRef.current.safeB = Number.parseFloat(cs.getPropertyValue('--safe-bottom')) || 0;
+          sizeRef.current.safeL = Number.parseFloat(cs.getPropertyValue('--safe-left')) || 0;
           canvas.width = Math.round(w * dpr);
           canvas.height = Math.round(h * dpr);
         }
@@ -227,8 +248,10 @@ export const TacticalReticleOverlay = forwardRef<TacticalReticleHandle>(
         const cy = h * 0.5;
         const compact = w < 760 || h < 450;
         const isPortrait = h > w && w < 760;
-        const topSafeY = isPortrait ? 132 : compact ? 64 : 84;
-        const bottomSafeY = h - (compact ? 22 : 112);
+        const leftSafeX = Math.max(16, sizeRef.current.safeL + 14);
+        const rightSafeX = Math.max(leftSafeX + 20, w - Math.max(16, sizeRef.current.safeR + 14));
+        const topSafeY = sizeRef.current.safeT + (isPortrait ? 88 : compact ? 52 : 80);
+        const bottomSafeY = h - sizeRef.current.safeB - (compact ? 24 : 112);
 
         // 1. Minimalist holographic boresight crosshair
         const boreR = compact ? 13 : 16;
@@ -382,11 +405,19 @@ export const TacticalReticleOverlay = forwardRef<TacticalReticleHandle>(
             const m = markers[i];
             if (Boolean(m.isLocked) !== wantLocked) continue;
             const isWeakpoint = m.kind === 'weakpoint';
+            const isAllyFighter = m.kind === 'ally_fighter';
             const isHostile = m.kind === 'enemy' || m.kind === 'aerial';
             if (!m.onScreen) continue;
 
             const mx = (m.screenX / 100) * w;
             const my = (m.screenY / 100) * h;
+            if (isAllyFighter) {
+              const ar = compact ? 5.5 : 7;
+              ctx.strokeStyle = m.colorHex;
+              ctx.lineWidth = 1.25;
+              drawAllyFighterChevron(ctx, mx, my, ar);
+              continue;
+            }
             if (isWeakpoint) {
               const wr = compact ? 6 : 7.5;
               ctx.strokeStyle = m.colorHex;
@@ -447,7 +478,7 @@ export const TacticalReticleOverlay = forwardRef<TacticalReticleHandle>(
             const mx = (m.screenX / 100) * w;
             const my = (m.screenY / 100) * h;
             const r = m.isCapital ? (compact ? 20 : 25) : (compact ? 14 : 18);
-            const tag = `${m.label} · ${m.distanceLabel}`;
+            const tag = `${formatMarkerTitle(m.label, m.classTag)} · ${m.distanceLabel}`;
             drawDeclutteredLabel(
               ctx,
               pool,
@@ -473,9 +504,11 @@ export const TacticalReticleOverlay = forwardRef<TacticalReticleHandle>(
               8.5,
               w,
               h,
+              leftSafeX,
+              rightSafeX,
               topSafeY,
               bottomSafeY,
-              m.label,
+              formatMarkerTitle(m.label, m.classTag),
               m.distanceLabel,
               true,
             );
@@ -528,6 +561,8 @@ export const TacticalReticleOverlay = forwardRef<TacticalReticleHandle>(
               7.5,
               w,
               h,
+              leftSafeX,
+              rightSafeX,
               topSafeY,
               bottomSafeY,
               a.callsign,
@@ -572,6 +607,8 @@ export const TacticalReticleOverlay = forwardRef<TacticalReticleHandle>(
               7.5,
               w,
               h,
+              leftSafeX,
+              rightSafeX,
               topSafeY,
               bottomSafeY,
               frame.targetName,
@@ -581,21 +618,48 @@ export const TacticalReticleOverlay = forwardRef<TacticalReticleHandle>(
           }
         }
 
-        // Label Priority 4: Non-locked combat markers (compact distance/name below corners)
+        // Label Priority 4: Non-locked combat markers (clear class/fighter tags & distances)
         for (let i = 0; i < markers.length; i++) {
           const m = markers[i];
           if (m.isLocked) continue;
           const isWeakpoint = m.kind === 'weakpoint';
+          const isAllyFighter = m.kind === 'ally_fighter';
           const isHostile = m.kind === 'enemy' || m.kind === 'aerial';
           if (m.onScreen) {
-            if (!isHostile && !isWeakpoint && compact) continue;
+            if (!isHostile && !isWeakpoint && !isAllyFighter && compact) continue;
             const mx = (m.screenX / 100) * w;
             const my = (m.screenY / 100) * h;
+            if (isAllyFighter) {
+              const ar = compact ? 5.5 : 7;
+              const allyTag = compact ? m.label : `${m.label} · ${m.distanceLabel}`;
+              drawDeclutteredLabel(
+                ctx,
+                pool,
+                allyTag,
+                mx,
+                my - ar - 3,
+                FONT_MONO_SM,
+                m.colorHex,
+                true,
+                false,
+                w,
+                topSafeY,
+                bottomSafeY,
+              );
+              continue;
+            }
             const r = isWeakpoint ? (compact ? 6 : 7.5) : m.isCapital ? (compact ? 20 : 25) : isHostile ? (compact ? 11 : 14) : 9.5;
+            const text = isWeakpoint
+              ? m.label
+              : m.isCapital
+                ? `${formatMarkerTitle(m.label, m.classTag)} · ${m.distanceLabel}`
+                : compact
+                  ? `${m.classTag ?? m.label} · ${m.distanceLabel}`
+                  : `${formatMarkerTitle(m.label, m.classTag)} · ${m.distanceLabel}`;
             drawDeclutteredLabel(
               ctx,
               pool,
-              isWeakpoint ? m.label : m.isCapital ? `${m.label} · ${m.distanceLabel}` : compact ? m.distanceLabel : `${m.label} · ${m.distanceLabel}`,
+              text,
               mx,
               my + r + 3,
               FONT_MONO_SM,
@@ -617,6 +681,8 @@ export const TacticalReticleOverlay = forwardRef<TacticalReticleHandle>(
               6.5,
               w,
               h,
+              leftSafeX,
+              rightSafeX,
               topSafeY,
               bottomSafeY,
             );

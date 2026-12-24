@@ -160,6 +160,34 @@ export function gridSizeForScale(scale: number): number {
   return Math.max(SHIP_GRID_MIN, Math.min(SHIP_GRID_MAX, SHIP_GRID_MIN + Math.floor(s / 2)));
 }
 
+export interface ShipAxisScales {
+  sx: number; // width (beam)
+  sy: number; // height (streamlined low profile)
+  sz: number; // length (elongated hull on larger scales)
+}
+
+/**
+ * Progressive naval elongation as ship scale grows above 1.15x:
+ * keeps small ships 1:1:1 faithful while turning larger hulls into sleek,
+ * elongated cruisers/carriers instead of blocky cubes.
+ */
+export function getShipAxisScales(scale: number): ShipAxisScales {
+  const s = Math.max(SHIP_SCALE_MIN, Math.min(SHIP_SCALE_MAX, Number.isFinite(scale) ? scale : 1));
+  if (s <= 1.15) {
+    return { sx: s, sy: s, sz: s };
+  }
+  const excess = s - 1.15;
+  const sleekT = Math.min(
+    1,
+    Math.log1p(excess * 0.62) / Math.log1p((SHIP_SCALE_MAX - 1.15) * 0.62),
+  );
+  return {
+    sx: s * (1 - sleekT * 0.24),
+    sy: s * (1 - sleekT * 0.46),
+    sz: s * (1 + sleekT * 0.62),
+  };
+}
+
 /** Resolve exact N dimension of any blueprint (backwards-compatible with legacy 24×24 saves). */
 export function getBlueprintGridSize(bp: Pick<CustomShipBlueprint, 'gridSize' | 'top'>): number {
   if (typeof bp.gridSize === 'number' && Number.isFinite(bp.gridSize)) {
@@ -1776,9 +1804,9 @@ export function computeShipMetrics(bp: CustomShipBlueprint): CustomShipMetrics {
     return {
       scale: 1,
       gridSize: SHIP_GRID,
-      camBack: 25.5,
-      camUp: 6.2,
-      camLookUp: 1.4,
+      camBack: 33.0,
+      camUp: 9.6,
+      camLookUp: 5.8,
       cockpitY: 1.18,
       boundingRadius: 7.5,
       voxels: 1080,
@@ -1807,6 +1835,7 @@ export function computeShipMetrics(bp: CustomShipBlueprint): CustomShipMetrics {
   }
 
   const s = Math.max(SHIP_SCALE_MIN, Math.min(SHIP_SCALE_MAX, bp.scale));
+  const axis = getShipAxisScales(s);
   const G = getBlueprintGridSize(bp);
   let voxels = 0;
   let minX = G, maxX = -1;
@@ -1836,10 +1865,13 @@ export function computeShipMetrics(bp: CustomShipBlueprint): CustomShipMetrics {
 
   const totalCells = G * G * G;
   const fillRatio = voxels > 0 ? voxels / totalCells : 0.025;
-  const cellM = (SHIP_CUBE_METERS / G) * s;
-  const widthMeters = maxX >= minX ? (maxX - minX + 1) * cellM : 4.2 * s;
-  const heightMeters = maxY >= minY ? (maxY - minY + 1) * cellM : 2.1 * s;
-  const lengthMeters = maxZ >= minZ ? (maxZ - minZ + 1) * cellM : 6.3 * s;
+  const baseCell = SHIP_CUBE_METERS / G;
+  const cellX = baseCell * axis.sx;
+  const cellY = baseCell * axis.sy;
+  const cellZ = baseCell * axis.sz;
+  const widthMeters = maxX >= minX ? (maxX - minX + 1) * cellX : 4.2 * axis.sx;
+  const heightMeters = maxY >= minY ? (maxY - minY + 1) * cellY : 2.1 * axis.sy;
+  const lengthMeters = maxZ >= minZ ? (maxZ - minZ + 1) * cellZ : 6.3 * axis.sz;
 
   // Compute exact moment of inertia distribution from occupied 3D voxels around center of mass
   let inertiaSum = 0;
@@ -1852,50 +1884,59 @@ export function computeShipMetrics(bp: CustomShipBlueprint): CustomShipMetrics {
         if (!bp.side[iy * G + iz]) continue;
         for (let ix = 0; ix < G; ix++) {
           if (bp.top[iz * G + ix] && bp.front[iy * G + ix]) {
-            const dx = ix - comX;
-            const dy = iy - comY;
-            const dz = iz - comZ;
+            const dx = (ix - comX) * cellX;
+            const dy = (iy - comY) * cellY;
+            const dz = (iz - comZ) * cellZ;
             inertiaSum += dx * dx + dy * dy * 1.15 + dz * dz;
           }
         }
       }
     }
   }
-  const rmsGridRadius = voxels > 0 ? Math.sqrt(inertiaSum / voxels) : 5.5;
-  const inertiaFactor = Math.max(0.45, Math.min(28.0, (rmsGridRadius * cellM) / 4.2));
+  const rmsRadiusMeters = voxels > 0 ? Math.sqrt(inertiaSum / voxels) : 5.5 * baseCell * s;
+  const inertiaFactor = Math.max(0.45, Math.min(28.0, rmsRadiusMeters / 4.2));
 
-  // Real physical mass (metric tons) driven by sculpted volume m³ & global scale cubed
-  const volumeM3 = Math.max(6, voxels * cellM * cellM * cellM);
+  // Real physical mass (metric tons) driven by sculpted elongated volume m³
+  const volumeM3 = Math.max(6, voxels * cellX * cellY * cellZ);
   const massTons = Math.max(12, Math.round(volumeM3 * 0.42 + (bp.armorGreebles / DETAIL_MAX) * 8 * s));
   const refMass = 62;
   const massRatio = Math.max(0.22, massTons / refMass);
 
-  // Aerodynamic/streamline ratio: slender hulls fly faster than squat cubes
+  // Aerodynamic/streamline ratio: elongated sleek hulls fly cleaner than squat blocks
   const crossSectionAvg = Math.max(1.2, (widthMeters + heightMeters) * 0.5);
-  const slenderness = Math.max(0.55, Math.min(3.8, lengthMeters / crossSectionAvg));
-  const aeroBonus = Math.max(0.84, Math.min(1.18, 0.84 + (slenderness - 0.85) * 0.14));
+  const slenderness = Math.max(0.55, Math.min(4.8, lengthMeters / crossSectionAvg));
+  const aeroBonus = Math.max(0.86, Math.min(1.16, 0.86 + (slenderness - 0.85) * 0.11));
 
   // Propulsion slider subtly compensates for heavy builds while preserving realistic capital-ship inertia
   const thrusterPowerFactor = 0.88 + (bp.thrusterDensity / DETAIL_MAX) * 0.24;
 
-  // Heavy ships up to x25 get noticeably slower and heavier to steer, with massive hull/shield pools
+  // Rebalanced size trade-off:
+  // - Small agile fighters: high speed, fast turn rate, small hitbox, competitive DPS.
+  // - Large ships/carriers: moderate armor/shield advantage (max ~2.45x / ~2.15x instead of 12x / 9x),
+  //   distinctly heavier handling, and point-defense turrets/fighters that support without overpowering.
   const scaleWeight = Math.max(1, s);
   const topSpeedMult = Math.max(
-    0.24,
-    Math.min(1.36, Math.pow(refMass / massTons, 0.16) * aeroBonus * (0.94 + thrusterPowerFactor * 0.08)),
+    0.42,
+    Math.min(1.28, Math.pow(refMass / massTons, 0.13) * aeroBonus * (0.94 + thrusterPowerFactor * 0.08)),
   );
   const accelMult = Math.max(
-    0.18,
-    Math.min(1.40, Math.pow(refMass / massTons, 0.21) * thrusterPowerFactor),
+    0.30,
+    Math.min(1.32, Math.pow(refMass / massTons, 0.18) * thrusterPowerFactor),
   );
   const maneuverMult = Math.max(
-    0.14,
-    Math.min(1.44, Math.pow(1 / Math.max(0.45, inertiaFactor), 0.34) * Math.pow(1 / Math.max(0.4, scaleWeight * 0.65), 0.26)),
+    0.22,
+    Math.min(1.36, Math.pow(1 / Math.max(0.45, inertiaFactor), 0.30) * Math.pow(1 / Math.max(0.45, scaleWeight * 0.65), 0.22)),
   );
-  const hullArmorMult = Math.max(0.76, Math.min(12.0, Math.pow(massRatio, 0.29)));
-  const shieldCapacityMult = Math.max(0.84, Math.min(9.0, Math.pow(massRatio, 0.23)));
+  const hullArmorMult =
+    massRatio < 1
+      ? Math.max(0.78, Math.pow(massRatio, 0.14))
+      : Math.min(2.45, 1 + Math.log1p((massRatio - 1) * 0.35) * 0.22);
+  const shieldCapacityMult =
+    massRatio < 1
+      ? Math.max(0.84, Math.pow(massRatio, 0.12))
+      : Math.min(2.15, 1 + Math.log1p((massRatio - 1) * 0.32) * 0.18);
 
-  // Capital-scale arsenal: 2..16 forward blasters + 0..8 rotating 360° turrets
+  // Capital-scale arsenal: 2..16 forward blasters + 0..8 point-defense turrets (balanced output)
   const volFactor = Math.pow(Math.max(0.02, fillRatio), 0.38);
   const sizeScore = volFactor * Math.sqrt(s);
   const rawPairs =
@@ -1909,7 +1950,7 @@ export function computeShipMetrics(bp: CustomShipBlueprint): CustomShipMetrics {
   const rawDesiredBlasters = rawPairs * 2;
   const blasterCount = Math.max(MIN_SHIP_BLASTERS, Math.min(MAX_SHIP_BLASTERS, rawDesiredBlasters));
   const blasterCapped = rawDesiredBlasters > MAX_SHIP_BLASTERS;
-  const blasterCaliber = Math.max(0.85, Math.min(3.2, 0.72 + Math.pow(s, 0.42) * 0.52));
+  const blasterCaliber = Math.max(0.85, Math.min(2.35, 0.78 + Math.pow(s, 0.34) * 0.38));
   const turretCount =
     s >= 18 ? 8 :
     s >= 11 ? 6 :
@@ -1917,20 +1958,25 @@ export function computeShipMetrics(bp: CustomShipBlueprint): CustomShipMetrics {
     s >= 2.8 ? 2 : 0;
   const fighterBayCapacity = getCarrierCapacity(bp);
   const isCarrier = fighterBayCapacity > 0;
-  const missileSlots = Math.max(2, Math.min(MAX_SHIP_MISSILES, 1 + Math.round(sizeScore * 2.1 + s * 0.22)));
+  const missileSlots = Math.max(2, Math.min(6, 2 + Math.round(Math.log1p(Math.max(0, s - 1)) * 1.15)));
 
-  // Base DPS estimate matching CombatWorld salvo math + turrets
+  // Balanced DPS estimate matching CombatWorld salvo math + point-defense turrets
   const pairCount = Math.floor(blasterCount / 2);
-  const dpsEstimate = Math.round(18 * (1.55 + (pairCount - 1) * 0.24) * 5.4 + turretCount * 24);
+  const dpsEstimate = Math.round(18 * (1.55 + (pairCount - 1) * 0.085) * 5.4 * 0.56 + turretCount * 4.2);
 
   const halfDiag = 0.5 * Math.hypot(widthMeters, heightMeters, lengthMeters);
-  const boundingRadius = Math.max(5.5 * s, halfDiag * 1.06);
+  const boundingRadius = Math.max(5.5 * Math.min(axis.sx, axis.sz), halfDiag * 1.04);
+  const smallFloor = Math.min(1.2, s);
   const camBack = Math.max(
-    24.5 * Math.pow(s, 0.90),
-    widthMeters * 1.25 + lengthMeters * 1.42 + heightMeters * 0.68 + 9.2,
+    30.5 * Math.pow(s, 0.86),
+    lengthMeters * 1.42 + widthMeters * 0.78 + heightMeters * 0.62 + 7.2 * smallFloor,
   );
-  const camUp = Math.max(6.0 * Math.pow(s, 0.86), heightMeters * 0.82 + 3.4);
-  const camLookUp = Math.max(1.35 * Math.pow(s, 0.80), heightMeters * 0.20);
+  const camUp = Math.max(
+    9.4 * Math.pow(s, 0.82),
+    heightMeters * 1.15 + lengthMeters * 0.20 + widthMeters * 0.08 + 3.6 * smallFloor,
+    camBack * 0.275,
+  );
+  const camLookUp = camUp * 0.62;
   const cockpitY = heightMeters * 0.52 + 0.45;
 
   return {

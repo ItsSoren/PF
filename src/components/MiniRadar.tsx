@@ -263,17 +263,25 @@ export function MiniRadar({
           const by = sy + b.z * localScale;
           if (Math.hypot(bx - cx, by - cy) > R - 2) continue;
           if (b.kind === 'enemy' || b.kind === 'aerial') {
-            ctx.fillStyle = b.kind === 'aerial' ? '#FB7185' : '#F43F5E';
+            ctx.fillStyle = b.kind === 'aerial' ? '#FB923C' : '#FF5C5C';
             ctx.beginPath();
             ctx.arc(bx, by, 2.3, 0, Math.PI * 2);
+            ctx.fill();
+          } else if (b.kind === 'ally_fighter') {
+            ctx.fillStyle = '#34D399';
+            ctx.beginPath();
+            ctx.moveTo(bx, by - 2.6);
+            ctx.lineTo(bx + 2.3, by + 1.9);
+            ctx.lineTo(bx - 2.3, by + 1.9);
+            ctx.closePath();
             ctx.fill();
           } else if (b.kind === 'wreck' || b.kind === 'salvage') {
             ctx.fillStyle = '#F59E0B';
             ctx.fillRect(bx - 1.9, by - 1.9, 3.8, 3.8);
           } else {
-            ctx.fillStyle = 'rgba(52, 211, 153, 0.78)';
+            ctx.fillStyle = 'rgba(52, 211, 153, 0.55)';
             ctx.beginPath();
-            ctx.arc(bx, by, 1.4, 0, Math.PI * 2);
+            ctx.arc(bx, by, 1.3, 0, Math.PI * 2);
             ctx.fill();
           }
         }
@@ -321,25 +329,25 @@ export function MiniRadar({
       title="Ouvrir la carte spatiale (M)"
       className={`group pointer-events-auto absolute z-20 flex touch-manipulation items-center justify-center rounded-full transition-transform duration-150 hover:scale-[1.03] active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]/80 ${
         isLandscapeMobile
-          ? 'h-[58px] w-[58px]'
+          ? 'h-[48px] w-[48px]'
           : isPortraitMobile
-            ? 'h-[62px] w-[62px]'
+            ? 'h-[50px] w-[50px]'
             : 'h-[98px] w-[98px]'
       }`}
       style={
         isLandscapeMobile
           ? {
-              left: 'calc(10px + var(--safe-left))',
-              top: 'calc(50px + var(--safe-top))',
+              left: 'var(--hud-edge-l)',
+              top: 'calc(var(--hud-edge-t) + 42px)',
             }
           : isPortraitMobile
             ? {
-                right: 'calc(10px + var(--safe-right))',
-                top: 'calc(114px + var(--safe-top))',
+                left: 'var(--hud-edge-l)',
+                top: 'calc(var(--hud-edge-t) + 74px)',
               }
             : {
-                right: 'calc(20px + var(--safe-right))',
-                bottom: 'calc(18px + var(--safe-bottom))',
+                right: 'var(--hud-edge-r)',
+                bottom: 'var(--hud-edge-b)',
               }
       }
     >

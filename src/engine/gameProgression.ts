@@ -316,23 +316,27 @@ export function computeShipStats(
   const agilityBonus = metrics ? metrics.maneuverMult : 1;
   const hullMassBonus = metrics ? metrics.hullArmorMult : 1;
   const shieldMassBonus = metrics ? metrics.shieldCapacityMult : 1;
-  const missileBonus = metrics ? Math.max(0, metrics.missileSlots - 2) : 0;
+  const missileBonus = metrics ? Math.max(0, Math.min(4, metrics.missileSlots - 2)) : 0;
+  // Heavier capital ships carry larger capacitors -> longer shield recharge delay & higher broadside heat
+  const heavyFactor = metrics ? Math.max(0, Math.min(1, Math.log1p(Math.max(0, metrics.scale - 1.5)) / Math.log1p(23.5))) : 0;
+  const capitalHeatMult = 1 + heavyFactor * 0.32;
+  const capitalShieldDelayBonus = heavyFactor * 1.45;
 
   return {
     laserDamage: 18 + (l - 1) * 7,
-    laserCooldown: 1 / (5.4 + (l - 1) * 0.9),
-    laserHeatPerShot: Math.max(0.032, 0.068 - (l - 1) * 0.0085),
-    laserCoolRate: 0.28 + (l - 1) * 0.055,
+    laserCooldown: (1 / (5.4 + (l - 1) * 0.9)) * (1 + heavyFactor * 0.14),
+    laserHeatPerShot: Math.max(0.032, 0.068 - (l - 1) * 0.0085) * capitalHeatMult,
+    laserCoolRate: (0.28 + (l - 1) * 0.055) * (1 - heavyFactor * 0.12),
     laserSpeed: 1050 + (l - 1) * 90,
     laserRange: 1750 + (l - 1) * 180,
     missileDamage: 78 + (m - 1) * 28,
     missileMaxAmmo: 6 + (m - 1) * 2 + missileBonus,
-    missileReloadSec: Math.max(4.5, 9.0 - (m - 1) * 1.1),
+    missileReloadSec: Math.max(4.5, 9.0 - (m - 1) * 1.1) * (1 + heavyFactor * 0.22),
     missileLockSec: Math.max(0.52, 1.15 - (m - 1) * 0.15),
     missileSpeed: 420 + (m - 1) * 45,
     maxShield: Math.round((120 + (s - 1) * 45) * shieldMassBonus),
-    shieldRegenPerSec: 14 + (s - 1) * 5.2,
-    shieldDelaySec: Math.max(2.1, 3.8 - (s - 1) * 0.4),
+    shieldRegenPerSec: (14 + (s - 1) * 5.2) * (1 + heavyFactor * 0.25),
+    shieldDelaySec: Math.max(2.1, 3.8 - (s - 1) * 0.4) + capitalShieldDelayBonus,
     maxHull: Math.round((140 + (h - 1) * 55) * hullMassBonus),
     hullDamageMult: Math.max(0.7, 1 - (h - 1) * 0.07),
     thrustMult: (1 + (e - 1) * 0.14) * speedMult,

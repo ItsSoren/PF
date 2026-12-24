@@ -59,6 +59,7 @@ import { buildSpacecraft, type SpacecraftAssembly } from '../engine/shipBuilder'
 import { createSpaceTextures } from '../engine/textures';
 import { DEFAULT_SHIP_CONFIG } from '../engine/types';
 import { useViewportMode } from '../hooks/useViewportMode';
+import { tapProps } from '../utils/tap';
 
 interface ShipStudioModalProps {
   open: boolean;
@@ -482,6 +483,9 @@ export function ShipStudioModal({
   const [mirrorX, setMirrorX] = useState(true);
   const [singleViewDesktop, setSingleViewDesktop] = useState(false);
   const [previewLost, setPreviewLost] = useState(false);
+  const [savedCode, setSavedCode] = useState<string>(() => encodeShipCode(initialBlueprint));
+  const [confirmCloseOpen, setConfirmCloseOpen] = useState(false);
+  const wasOpenRef = useRef(false);
 
   const previewMountRef = useRef<HTMLDivElement | null>(null);
   const shipHolderRef = useRef<THREE.Group | null>(null);
@@ -501,11 +505,19 @@ export function ShipStudioModal({
   const isMobileLandscape = viewport.mode === 'mobile-landscape';
   const isMobilePortrait = viewport.mode === 'mobile-portrait';
 
+  // Only initialize draft when opening the hangar (never wipe active unsaved edits on parent re-renders)
   useEffect(() => {
-    if (open) {
-      setDraft(cloneBlueprint(initialBlueprint));
+    if (open && !wasOpenRef.current) {
+      const cloned = cloneBlueprint(initialBlueprint);
+      setDraft(cloned);
       setHistory([]);
+      setSavedCode(encodeShipCode(cloned));
+      setConfirmCloseOpen(false);
     }
+    if (!open) {
+      setConfirmCloseOpen(false);
+    }
+    wasOpenRef.current = open;
   }, [open, initialBlueprint]);
 
   const metrics = useMemo(() => computeShipMetrics(draft), [draft]);
@@ -516,6 +528,44 @@ export function ShipStudioModal({
     front: connectivity.detachedFront,
   };
   const shipCode = useMemo(() => encodeShipCode(draft), [draft]);
+  const hasUnsavedChanges = shipCode !== savedCode;
+
+  const handleApplyNow = useCallback(() => {
+    if (!connectivity.isValid) return;
+    setSavedCode(shipCode);
+    setConfirmCloseOpen(false);
+    onApply(draft, shipCode);
+  }, [connectivity.isValid, draft, shipCode, onApply]);
+
+  const requestClose = useCallback(() => {
+    if (hasUnsavedChanges) {
+      setConfirmCloseOpen(true);
+      return;
+    }
+    onClose();
+  }, [hasUnsavedChanges, onClose]);
+
+  const handleDiscardAndClose = useCallback(() => {
+    setConfirmCloseOpen(false);
+    onClose();
+  }, [onClose]);
+
+  // Intercept Escape while hangar is open so unsaved edits always prompt for confirmation
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (confirmCloseOpen) {
+        setConfirmCloseOpen(false);
+      } else {
+        requestClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [open, confirmCloseOpen, requestClose]);
 
   // Precompute active row/col projections for ghost cross-axis guides (dynamic 24..36 grid!)
   const activeGridSize = getBlueprintGridSize(draft);
@@ -883,8 +933,8 @@ export function ShipStudioModal({
       {!connectivity.hasEmptyHull && (
         <button
           type="button"
-          onClick={handlePruneDetached}
-          className="rounded-[2px] border border-rose-300/70 bg-rose-500/25 px-2 py-0.5 text-[10.5px] font-semibold text-white hover:bg-rose-500/40"
+          {...tapProps(handlePruneDetached)}
+          className="touch-manipulation rounded-[2px] border border-rose-300/70 bg-rose-500/25 px-2.5 py-1 text-[10.5px] font-semibold text-white hover:bg-rose-500/40"
         >
           Retirer les blocs flottants
         </button>
@@ -1570,13 +1620,18 @@ export function ShipStudioModal({
         paddingTop: isMobileLandscape ? 'var(--safe-top)' : undefined,
       }}
     >
-      {/* Top Header (in mobile landscape, integrates Tabs + Apply directly in one slim 38px bar so workspace gets full height!) */}
+      {/* Top Header (in mobile landscape, integrates Tabs + Apply directly in one compact bar so workspace gets full height!) */}
       {isMobileLandscape ? (
-        <div className="flex h-10 shrink-0 items-center justify-between gap-2 bg-[#050C1A] px-2.5">
+        <div className="flex h-11 shrink-0 items-center justify-between gap-2 bg-[#050C1A] px-2.5">
           <div className="flex min-w-0 items-center gap-2">
             <h2 className="font-display text-xs font-semibold tracking-[0.1em] text-sky-50 whitespace-nowrap">
               Hangar 3D
             </h2>
+            {hasUnsavedChanges && (
+              <span className="font-telemetry text-[10px] text-amber-300 whitespace-nowrap">
+                · Modifié
+              </span>
+            )}
             <span className="hidden font-telemetry text-[10px] tabular-nums text-sky-300 sm:inline whitespace-nowrap">
               {metrics.blasterCount} blasters · {draft.scale.toFixed(2)}×
             </span>
@@ -1586,8 +1641,8 @@ export function ShipStudioModal({
           <div className="flex items-center gap-1 rounded-[2px] border border-sky-300/18 bg-sky-950/40 p-0.5">
             <button
               type="button"
-              onClick={() => setStudioTab('draw')}
-              className={`flex h-7 items-center gap-1 rounded-[1px] px-2.5 text-[11px] font-medium transition-colors ${
+              {...tapProps(() => setStudioTab('draw'))}
+              className={`flex h-8 touch-manipulation items-center gap-1 rounded-[1px] px-2.5 text-[11px] font-medium transition-colors ${
                 studioTab === 'draw' ? 'bg-sky-400/22 text-sky-50' : 'text-sky-200/65 hover:text-sky-100'
               }`}
             >
@@ -1596,8 +1651,8 @@ export function ShipStudioModal({
             </button>
             <button
               type="button"
-              onClick={() => setStudioTab('details')}
-              className={`flex h-7 items-center gap-1 rounded-[1px] px-2.5 text-[11px] font-medium transition-colors ${
+              {...tapProps(() => setStudioTab('details'))}
+              className={`flex h-8 touch-manipulation items-center gap-1 rounded-[1px] px-2.5 text-[11px] font-medium transition-colors ${
                 studioTab === 'details' ? 'bg-sky-400/22 text-sky-50' : 'text-sky-200/65 hover:text-sky-100'
               }`}
             >
@@ -1606,8 +1661,8 @@ export function ShipStudioModal({
             </button>
             <button
               type="button"
-              onClick={() => setStudioTab('textures')}
-              className={`flex h-7 items-center gap-1 rounded-[1px] px-2.5 text-[11px] font-medium transition-colors ${
+              {...tapProps(() => setStudioTab('textures'))}
+              className={`flex h-8 touch-manipulation items-center gap-1 rounded-[1px] px-2.5 text-[11px] font-medium transition-colors ${
                 studioTab === 'textures' ? 'bg-sky-400/22 text-sky-50' : 'text-sky-200/65 hover:text-sky-100'
               }`}
             >
@@ -1620,20 +1675,20 @@ export function ShipStudioModal({
           <div className="flex shrink-0 items-center gap-1.5">
             <button
               type="button"
-              onClick={() => onApply(draft, shipCode)}
+              {...tapProps(handleApplyNow)}
               disabled={!canApply}
-              className="flex h-7 items-center gap-1 rounded-[2px] border border-sky-300/75 bg-sky-400/22 px-2.5 text-[11px] font-semibold text-sky-50 hover:bg-sky-400/32 disabled:cursor-not-allowed disabled:border-rose-400/50 disabled:bg-rose-950/50 disabled:text-rose-200/80"
+              className="flex h-8 min-w-[84px] touch-manipulation items-center justify-center gap-1 rounded-[2px] border border-sky-300/75 bg-sky-400/22 px-3 text-[11.5px] font-semibold text-sky-50 hover:bg-sky-400/32 disabled:cursor-not-allowed disabled:border-rose-400/50 disabled:bg-rose-950/50 disabled:text-rose-200/80"
             >
               <Check className="h-3.5 w-3.5 text-sky-200" />
               {canApply ? 'Appliquer' : 'Détaché'}
             </button>
             <button
               type="button"
-              onClick={onClose}
-              className="flex h-7 w-7 items-center justify-center rounded-[2px] border border-sky-300/25 text-sky-200/85 hover:border-sky-300/55 hover:text-white"
+              {...tapProps(requestClose)}
+              className="flex h-8 w-8 touch-manipulation items-center justify-center rounded-[2px] border border-sky-300/25 text-sky-200/85 hover:border-sky-300/55 hover:text-white"
               aria-label="Fermer le hangar"
             >
-              <X className="h-3.5 w-3.5" />
+              <X className="h-4 w-4" />
             </button>
           </div>
         </div>
@@ -1644,8 +1699,13 @@ export function ShipStudioModal({
         >
           <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
             <h2 className="font-display text-xs font-semibold tracking-[0.1em] text-sky-50 sm:text-base">
-              Hangar 3D · Cube 24×24
+              Hangar 3D · Cube {activeGridSize}×{activeGridSize}
             </h2>
+            {hasUnsavedChanges && (
+              <span className="font-telemetry text-[10px] text-amber-300 sm:text-[11px]">
+                Modifié
+              </span>
+            )}
             <span className="font-telemetry text-[10px] tabular-nums text-sky-300 sm:text-[11px]">
               {draft.mode === 'default'
                 ? `Éole-X · ${metrics.blasterCount} blasters`
@@ -1655,8 +1715,8 @@ export function ShipStudioModal({
 
           <button
             type="button"
-            onClick={onClose}
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[2px] border border-sky-300/20 text-sky-200/80 transition-colors hover:border-sky-300/50 hover:bg-sky-400/12 hover:text-white"
+            {...tapProps(requestClose)}
+            className="flex h-9 w-9 shrink-0 touch-manipulation items-center justify-center rounded-[2px] border border-sky-300/20 text-sky-200/80 transition-colors hover:border-sky-300/50 hover:bg-sky-400/12 hover:text-white"
             aria-label="Fermer le hangar"
           >
             <X className="h-4 w-4" />
@@ -1702,16 +1762,16 @@ export function ShipStudioModal({
             <div className="pointer-events-auto absolute right-2 top-2 flex flex-col gap-1">
               <button
                 type="button"
-                onClick={() => handleZoom(-2.4)}
-                className="hud-holo flex h-7 w-7 items-center justify-center rounded-[2px] text-sky-100 transition-colors hover:border-sky-300/60 hover:text-sky-200 sm:h-9 sm:w-9"
+                {...tapProps(() => handleZoom(-2.4))}
+                className="hud-holo flex h-8 w-8 touch-manipulation items-center justify-center rounded-[2px] text-sky-100 transition-colors hover:border-sky-300/60 hover:text-sky-200 sm:h-9 sm:w-9"
                 aria-label="Zoom avant"
               >
                 <ZoomIn className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
               </button>
               <button
                 type="button"
-                onClick={() => handleZoom(2.4)}
-                className="hud-holo flex h-7 w-7 items-center justify-center rounded-[2px] text-sky-100 transition-colors hover:border-sky-300/60 hover:text-sky-200 sm:h-9 sm:w-9"
+                {...tapProps(() => handleZoom(2.4))}
+                className="hud-holo flex h-8 w-8 touch-manipulation items-center justify-center rounded-[2px] text-sky-100 transition-colors hover:border-sky-300/60 hover:text-sky-200 sm:h-9 sm:w-9"
                 aria-label="Zoom arrière"
               >
                 <ZoomOut className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
@@ -1740,8 +1800,8 @@ export function ShipStudioModal({
                 <button
                   key={key}
                   type="button"
-                  onClick={() => handleLoadPreset(key)}
-                  className={`shrink-0 whitespace-nowrap rounded-[2px] border px-2 py-1 text-[10px] font-medium transition-colors sm:px-2.5 sm:text-[11px] ${
+                  {...tapProps(() => handleLoadPreset(key))}
+                  className={`shrink-0 touch-manipulation whitespace-nowrap rounded-[2px] border px-2 py-1 text-[10px] font-medium transition-colors sm:px-2.5 sm:text-[11px] ${
                     active
                       ? 'border-sky-300/75 bg-sky-400/18 text-sky-50 shadow-[inset_0_0_12px_rgba(56,189,248,0.2)]'
                       : 'hud-holo text-sky-200/80 hover:border-sky-300/50 hover:text-white'
@@ -1761,8 +1821,8 @@ export function ShipStudioModal({
             <div className="grid shrink-0 grid-cols-3 border-b border-sky-300/14 px-2 sm:px-4">
               <button
                 type="button"
-                onClick={() => setStudioTab('draw')}
-                className={`flex min-h-[40px] items-center justify-center gap-1.5 text-[11px] font-medium transition-colors sm:text-xs ${
+                {...tapProps(() => setStudioTab('draw'))}
+                className={`flex min-h-[40px] touch-manipulation items-center justify-center gap-1.5 text-[11px] font-medium transition-colors sm:text-xs ${
                   studioTab === 'draw'
                     ? 'bg-sky-400/10 text-sky-100 shadow-[inset_0_-2px_0_rgba(125,211,252,0.92)]'
                     : 'text-sky-200/55 hover:text-sky-100'
@@ -1773,8 +1833,8 @@ export function ShipStudioModal({
               </button>
               <button
                 type="button"
-                onClick={() => setStudioTab('details')}
-                className={`flex min-h-[40px] items-center justify-center gap-1.5 text-[11px] font-medium transition-colors sm:text-xs ${
+                {...tapProps(() => setStudioTab('details'))}
+                className={`flex min-h-[40px] touch-manipulation items-center justify-center gap-1.5 text-[11px] font-medium transition-colors sm:text-xs ${
                   studioTab === 'details'
                     ? 'bg-sky-400/10 text-sky-100 shadow-[inset_0_-2px_0_rgba(125,211,252,0.92)]'
                     : 'text-sky-200/55 hover:text-sky-100'
@@ -1785,8 +1845,8 @@ export function ShipStudioModal({
               </button>
               <button
                 type="button"
-                onClick={() => setStudioTab('textures')}
-                className={`flex min-h-[40px] items-center justify-center gap-1.5 text-[11px] font-medium transition-colors sm:text-xs ${
+                {...tapProps(() => setStudioTab('textures'))}
+                className={`flex min-h-[40px] touch-manipulation items-center justify-center gap-1.5 text-[11px] font-medium transition-colors sm:text-xs ${
                   studioTab === 'textures'
                     ? 'bg-sky-400/10 text-sky-100 shadow-[inset_0_-2px_0_rgba(125,211,252,0.92)]'
                     : 'text-sky-200/55 hover:text-sky-100'
@@ -1828,16 +1888,16 @@ export function ShipStudioModal({
               >
                 <button
                   type="button"
-                  onClick={onClose}
-                  className="min-h-[40px] rounded-[2px] border border-sky-300/20 bg-sky-400/[0.06] px-4 text-xs font-medium text-sky-100/80 transition-colors hover:border-sky-300/45 hover:text-white"
+                  {...tapProps(requestClose)}
+                  className="min-h-[42px] touch-manipulation rounded-[2px] border border-sky-300/20 bg-sky-400/[0.06] px-4 text-xs font-medium text-sky-100/80 transition-colors hover:border-sky-300/45 hover:text-white"
                 >
                   Annuler
                 </button>
                 <button
                   type="button"
-                  onClick={() => onApply(draft, shipCode)}
+                  {...tapProps(handleApplyNow)}
                   disabled={!canApply}
-                  className="flex min-h-[40px] flex-1 items-center justify-center gap-2 rounded-[2px] border border-sky-300/70 bg-sky-400/18 px-5 text-xs font-semibold text-sky-50 shadow-[inset_0_0_18px_rgba(56,189,248,0.2)] transition-colors hover:bg-sky-400/28 disabled:cursor-not-allowed disabled:border-rose-400/50 disabled:bg-rose-950/55 disabled:text-rose-200 sm:flex-none sm:px-6"
+                  className="flex min-h-[42px] flex-1 touch-manipulation items-center justify-center gap-2 rounded-[2px] border border-sky-300/70 bg-sky-400/18 px-5 text-xs font-semibold text-sky-50 shadow-[inset_0_0_18px_rgba(56,189,248,0.2)] transition-colors hover:bg-sky-400/28 disabled:cursor-not-allowed disabled:border-rose-400/50 disabled:bg-rose-950/55 disabled:text-rose-200 sm:flex-none sm:px-6"
                 >
                   <Check className="h-4 w-4 text-sky-300" />
                   {canApply
@@ -1851,6 +1911,77 @@ export function ShipStudioModal({
           )}
         </div>
       </div>
+
+      {/* Unsaved-changes confirmation dialog */}
+      {confirmCloseOpen && (
+        <div
+          className="pointer-events-auto absolute inset-0 z-[70] flex items-center justify-center bg-[#02050C]/80 p-4 backdrop-blur-sm"
+          role="alertdialog"
+          aria-modal="true"
+          aria-label="Modifications non enregistrées"
+        >
+          <div className="w-full max-w-sm rounded-[3px] border border-sky-300/35 bg-[#060E1E] p-4 shadow-[0_18px_60px_rgba(0,0,0,0.72)]">
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-300" aria-hidden="true" />
+              <div className="min-w-0">
+                <h3 className="font-display text-sm font-semibold tracking-wide text-sky-50">
+                  Modifications non enregistrées
+                </h3>
+                <p className="mt-1 text-xs leading-relaxed text-sky-200/80">
+                  Voulez-vous appliquer vos modifications avant de quitter le hangar ?
+                </p>
+                {!canApply && (
+                  <p className="mt-1.5 text-[11px] text-rose-300">
+                    {connectivity.hasEmptyHull
+                      ? 'Impossible d’appliquer : la coque est vide.'
+                      : `Impossible d’appliquer : ${connectivity.detachedVoxelCount} bloc${connectivity.detachedVoxelCount > 1 ? 's' : ''} détaché${connectivity.detachedVoxelCount > 1 ? 's' : ''}.`}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="mt-4 flex flex-col gap-2">
+              {canApply ? (
+                <button
+                  type="button"
+                  {...tapProps(handleApplyNow)}
+                  className="flex min-h-[40px] w-full touch-manipulation items-center justify-center gap-1.5 rounded-[2px] border border-sky-300/75 bg-sky-400/24 px-3 text-xs font-semibold text-white hover:bg-sky-400/35"
+                >
+                  <Check className="h-4 w-4 text-sky-200" />
+                  Appliquer et quitter
+                </button>
+              ) : !connectivity.hasEmptyHull ? (
+                <button
+                  type="button"
+                  {...tapProps(() => {
+                    handlePruneDetached();
+                    setConfirmCloseOpen(false);
+                  })}
+                  className="flex min-h-[40px] w-full touch-manipulation items-center justify-center gap-1.5 rounded-[2px] border border-amber-300/70 bg-amber-400/20 px-3 text-xs font-semibold text-amber-50 hover:bg-amber-400/30"
+                >
+                  Retirer les blocs flottants et continuer
+                </button>
+              ) : null}
+
+              <button
+                type="button"
+                {...tapProps(() => setConfirmCloseOpen(false))}
+                className="flex min-h-[40px] w-full touch-manipulation items-center justify-center rounded-[2px] border border-sky-300/30 bg-sky-400/10 px-3 text-xs font-medium text-sky-100 hover:bg-sky-400/20"
+              >
+                Continuer l&apos;édition
+              </button>
+
+              <button
+                type="button"
+                {...tapProps(handleDiscardAndClose)}
+                className="flex min-h-[40px] w-full touch-manipulation items-center justify-center rounded-[2px] border border-rose-400/45 bg-rose-500/15 px-3 text-xs font-medium text-rose-200 hover:bg-rose-500/25"
+              >
+                Quitter sans enregistrer
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

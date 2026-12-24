@@ -141,26 +141,61 @@ export function formatDistance(meters: number): string {
 }
 
 export function formatSpeed(metersPerSecond: number): { value: string; unit: string } {
-  if (metersPerSecond < 1000) {
-    return { value: Math.round(metersPerSecond).toString(), unit: 'm/s' };
+  const spd = Math.max(0, Number.isFinite(metersPerSecond) ? metersPerSecond : 0);
+  if (spd < 1000) {
+    return { value: Math.round(spd).toString(), unit: 'm/s' };
   }
-  const kms = metersPerSecond / 1000;
+  const kms = spd / 1000;
   if (kms < 30000) {
     return {
       value: kms < 100 ? kms.toFixed(1) : Math.round(kms).toLocaleString('fr-FR'),
       unit: 'km/s',
     };
   }
-  const lyPerSec = metersPerSecond / LY_METERS;
-  if (lyPerSec >= 0.0005) {
-    const val = lyPerSec >= 1 ? lyPerSec.toFixed(2) : lyPerSec >= 0.01 ? lyPerSec.toFixed(3) : lyPerSec.toFixed(4);
+  const lyPerSec = spd / LY_METERS;
+  if (lyPerSec >= 0.05) {
+    const val =
+      lyPerSec >= 1000
+        ? Math.round(lyPerSec).toLocaleString('fr-FR')
+        : lyPerSec >= 10
+          ? lyPerSec.toFixed(1)
+          : lyPerSec.toFixed(2);
     return { value: val.replace('.', ','), unit: 'al/s' };
   }
-  const cRatio = metersPerSecond / 299792458;
-  if (cRatio >= 100) {
-    return { value: Math.round(cRatio).toLocaleString('fr-FR'), unit: 'c' };
+  const auPerSec = spd / AU_METERS;
+  if (auPerSec >= 0.25) {
+    const val =
+      auPerSec >= 100
+        ? Math.round(auPerSec).toLocaleString('fr-FR')
+        : auPerSec >= 10
+          ? auPerSec.toFixed(1)
+          : auPerSec.toFixed(2);
+    return { value: val.replace('.', ','), unit: 'UA/s' };
   }
-  return { value: cRatio >= 10 ? cRatio.toFixed(1) : cRatio.toFixed(2), unit: 'c' };
+  const cRatio = spd / 299792458;
+  return {
+    value: (cRatio >= 10 ? cRatio.toFixed(1) : cRatio.toFixed(2)).replace('.', ','),
+    unit: 'c',
+  };
+}
+
+export function formatEta(seconds: number | null | undefined): string {
+  if (seconds == null || !Number.isFinite(seconds) || seconds < 0) return '';
+  if (seconds < 1) return '< 1 s';
+  if (seconds < 60) return `${Math.ceil(seconds)} s`;
+  if (seconds < 3600) {
+    const m = Math.floor(seconds / 60);
+    const s = Math.floor(seconds % 60);
+    return s > 0 ? `${m}m ${s.toString().padStart(2, '0')}s` : `${m}m`;
+  }
+  if (seconds < 86400) {
+    const h = Math.floor(seconds / 3600);
+    const m = Math.floor((seconds % 3600) / 60);
+    return m > 0 ? `${h}h ${m.toString().padStart(2, '0')}m` : `${h}h`;
+  }
+  const days = seconds / 86400;
+  if (days < 365) return `${Math.round(days)} j`;
+  return '> 1 an';
 }
 
 export function formatCoordsCompact(c: HierarchicalCoords): string {

@@ -5,12 +5,15 @@ const ORBITAL_PLANET_VERT = /* glsl */ `
 #include <common>
 #include <logdepthbuf_pars_vertex>
 
+uniform vec3 uDetailAnchorWorld;
+
 varying vec3 vUnitDir;
 varying vec3 vWorldNormal;
 varying vec3 vViewDir;
 varying vec3 vModelCol0;
 varying vec3 vModelCol1;
 varying vec3 vModelCol2;
+varying vec3 vDetailMeters;
 varying float vCamDist;
 
 void main() {
@@ -20,6 +23,7 @@ void main() {
   vModelCol2 = modelMatrix[2].xyz;
 
   vec4 worldPos = modelMatrix * vec4(position, 1.0);
+  vDetailMeters = worldPos.xyz - uDetailAnchorWorld;
   vWorldNormal = normalize(mat3(modelMatrix) * normal);
   vec3 toCam = cameraPosition - worldPos.xyz;
   vCamDist = length(toCam);
@@ -161,6 +165,49 @@ vec4 evalRocks(vec3 p) {
   vec3 g = -bestVec / max(d1, 1e-4) * (1.0 - edge * 0.45) * smoothstep(0.66, 0.12, d1);
   return vec4(h, g);
 }
+
+// Precision-safe, origin-shift-invariant 3D value noise + exact analytical gradient in world meters.
+// cellSize must divide 4096.0 evenly (1024, 256, 64, 16) so anchor lattice steps produce zero seams!
+vec4 vnoiseAnchoredGrad(vec3 detailMeters, vec3 anchorTile, float cellSize, vec3 seedShift) {
+  float tilesPerAnchor = 4096.0 / cellSize;
+  vec3 q = detailMeters / cellSize;
+  vec3 iLocal = floor(q);
+  vec3 f = q - iLocal;
+  vec3 u = f * f * (3.0 - 2.0 * f);
+  vec3 du = 6.0 * f * (1.0 - f);
+  vec3 baseI = iLocal + mod(anchorTile, 2048.0) * tilesPerAnchor;
+
+  vec3 i0 = mod(baseI, 2048.0) + seedShift;
+  vec3 i1 = mod(baseI + vec3(1.0), 2048.0) + seedShift;
+
+  float a = hash31(vec3(i0.x, i0.y, i0.z));
+  float b = hash31(vec3(i1.x, i0.y, i0.z));
+  float c = hash31(vec3(i0.x, i1.y, i0.z));
+  float d = hash31(vec3(i1.x, i1.y, i0.z));
+  float e = hash31(vec3(i0.x, i0.y, i1.z));
+  float f1 = hash31(vec3(i1.x, i0.y, i1.z));
+  float g = hash31(vec3(i0.x, i1.y, i1.z));
+  float h = hash31(vec3(i1.x, i1.y, i1.z));
+
+  float k0 = a;
+  float k1 = b - a;
+  float k2 = c - a;
+  float k3 = e - a;
+  float k4 = a - b - c + d;
+  float k5 = a - c - e + g;
+  float k6 = a - b - e + f1;
+  float k7 = -a + b + c - d + e - f1 - g + h;
+
+  float val = k0 + k1 * u.x + k2 * u.y + k3 * u.z
+            + k4 * u.x * u.y + k5 * u.y * u.z + k6 * u.z * u.x
+            + k7 * u.x * u.y * u.z;
+  vec3 grad = du * vec3(
+    k1 + k4 * u.y + k6 * u.z + k7 * u.y * u.z,
+    k2 + k5 * u.z + k4 * u.x + k7 * u.z * u.x,
+    k3 + k6 * u.x + k5 * u.y + k7 * u.x * u.y
+  );
+  return vec4(val * 2.0 - 1.0, grad * 2.0);
+}
 `;
 
 const ORBITAL_PLANET_FRAG = /* glsl */ `
@@ -180,6 +227,8 @@ uniform float uCloudOpacity;
 uniform float uGasDiveFade;
 uniform float uIsMobile;
 uniform float uHasAtmo;
+uniform float uQuality;
+uniform vec3 uDetailAnchorTile;
 
 varying vec3 vUnitDir;
 varying vec3 vWorldNormal;
@@ -187,41 +236,86 @@ varying vec3 vViewDir;
 varying vec3 vModelCol0;
 varying vec3 vModelCol1;
 varying vec3 vModelCol2;
+varying vec3 vDetailMeters;
 varying float vCamDist;
 
 ${SHARED_NOISE_GLSL}
 
-// Organic elliptical multi-scale crater field with noise-eroded rims and tangent-projected centers.
-// Zero grid-cell clipping, zero latitude seams, zero identical stamped disks!
-vec4 evalCraters(vec3 dir, float freq, vec3 seedOff, float spawnProb, float maxRad, float erodeAmp) {
+// 5 distinct geological crater profiles (fresh sharp, terraced complex, flooded ghost basin, double-ring, eroded)
+float craterProfile(float r, float depth, float sizeT, float style) {
+  if (style < 0.22) {
+    // 1. Fresh sharp-rimmed young impact bowl
+    float bowl = smoothstep(0.96, 0.34, r) * smoothstep(0.98, 0.0, r);
+    float rim = smoothstep(0.68, 0.95, r) * (1.0 - smoothstep(0.95, 1.48, r)) * (0.17 + 0.07 * (1.0 - sizeT));
+    return -depth * 1.12 * bowl + rim;
+  }
+  if (style < 0.46) {
+    // 2. Complex terraced crater with flat melt floor & central uplift peak
+    float wall = smoothstep(0.95, 0.44, r);
+    float terrace = sin(smoothstep(0.42, 0.92, r) * 9.4247) * 0.045 * smoothstep(0.94, 0.50, r) * smoothstep(0.36, 0.56, r);
+    float peak = exp(-r * r * 14.0) * 0.21 * smoothstep(0.28, 0.85, sizeT);
+    float rim = smoothstep(0.60, 0.95, r) * (1.0 - smoothstep(0.95, 1.54, r)) * 0.15;
+    return -depth * (wall * 0.95 + terrace) + rim + peak;
+  }
+  if (style < 0.66) {
+    // 3. Ancient lava-flooded ghost basin (very flat floor, soft low breached rim)
+    float flatBowl = smoothstep(0.94, 0.66, r);
+    float lowRim = smoothstep(0.66, 0.96, r) * (1.0 - smoothstep(0.96, 1.58, r)) * 0.075;
+    return -depth * 0.46 * flatBowl + lowRim;
+  }
+  if (style < 0.78 && sizeT > 0.36) {
+    // 4. Multi-ring concentric impact basin (outer rim + inner peak ring)
+    float bowl = smoothstep(0.96, 0.52, r);
+    float innerRing = exp(-pow((r - 0.46) * 7.2, 2.0)) * 0.14;
+    float rim = smoothstep(0.64, 0.96, r) * (1.0 - smoothstep(0.96, 1.56, r)) * 0.14;
+    return -depth * 0.84 * bowl + innerRing + rim;
+  }
+  // 5. Eroded / slumped ancient crater
+  float softBowl = smoothstep(1.02, 0.28, r) * smoothstep(1.04, 0.0, r);
+  float softRim = smoothstep(0.54, 0.98, r) * (1.0 - smoothstep(0.98, 1.62, r)) * 0.085;
+  return -depth * 0.74 * softBowl + softRim;
+}
+
+// Fast staggered 2x2x2 varied organic crater field (keeps crater count low while varying age, shape & ejecta!)
+vec4 evalCraters(
+  vec3 dir,
+  float freq,
+  vec3 seedOff,
+  float spawnProb,
+  float maxRad,
+  float erodeAmp,
+  out float rayTint,
+  out float floorTint
+) {
   vec3 p = dir * freq + seedOff;
-  vec3 cell0 = floor(p);
+  vec3 cell0 = floor(p - 0.5);
   vec3 f = p - cell0;
   float hSum = 0.0;
   vec3 gSum = vec3(0.0);
+  rayTint = 0.0;
+  floorTint = 0.0;
+  float cullR2 = (maxRad * 2.15) * (maxRad * 2.15);
 
-  for (int dz = -1; dz <= 1; dz++) {
-    for (int dy = -1; dy <= 1; dy++) {
-      for (int dx = -1; dx <= 1; dx++) {
+  for (int dz = 0; dz <= 1; dz++) {
+    for (int dy = 0; dy <= 1; dy++) {
+      for (int dx = 0; dx <= 1; dx++) {
         vec3 offset = vec3(float(dx), float(dy), float(dz));
         vec3 cell = cell0 + offset;
         vec3 rnd = hash33(cell);
         if (rnd.x > spawnProb) continue;
 
-        // Safe inner cell margin so even stretched eroded craters never clip a cell edge
-        vec3 pt = 0.30 + hash33(cell + vec3(7.1, 13.7, 3.9)) * 0.40;
+        vec3 rnd2 = hash33(cell + vec3(19.3, 5.7, 11.1));
+        // Centered inner margin guarantees zero cell-edge clipping in 2x2x2 neighborhood
+        vec3 pt = 0.26 + hash33(cell + vec3(7.1, 13.7, 3.9)) * 0.48;
         vec3 rawDelta = f - (offset + pt);
 
         // Project onto local sphere tangent plane so craters wrap naturally without oblique slicing
         vec3 tang = rawDelta - dir * dot(rawDelta, dir);
-        // Quick conservative cull before noise/sqrt
-        if (dot(tang, tang) > (maxRad * 2.15) * (maxRad * 2.15)) continue;
+        if (dot(tang, tang) > cullR2) continue;
 
-        // Power-law varied sizes (lots of small craters, rare wide basins)
-        float sizeT = pow(rnd.y, 1.85);
-        float rad = maxRad * (0.28 + 0.72 * sizeT);
+        float sizeT = pow(rnd.y, 1.55);
+        float rad = maxRad * (0.28 + 0.78 * sizeT);
 
-        // Per-crater random ellipse orientation & eccentricity (no global axis seam!)
         vec3 randAxis = normalize(rnd - vec3(0.5) + vec3(0.001, 0.002, 0.003));
         vec3 e1 = randAxis - dir * dot(randAxis, dir);
         float e1Len = length(e1);
@@ -229,67 +323,64 @@ vec4 evalCraters(vec3 dir, float freq, vec3 seedOff, float spawnProb, float maxR
         e1 /= e1Len;
         vec3 e2 = cross(dir, e1);
 
-        float stretch = 0.80 + 0.42 * rnd.z;
+        // Varied eccentricity (circular impacts + oblique elliptical craters)
+        float stretch = 0.78 + 0.46 * rnd.z;
         float u = dot(tang, e1) / stretch;
         float v = dot(tang, e2);
         float d2 = u * u + v * v;
-        float maxOuter = rad * 1.62;
+        float style = rnd2.x;
+        float maxOuter = rad * (style < 0.22 ? 2.05 : 1.62);
         if (d2 >= maxOuter * maxOuter) continue;
 
         float d = sqrt(max(d2, 1e-6));
-        float erode = erodeAmp * (0.55 + 0.90 * fract(rnd.x * 13.7));
-        float rimWarp = erode > 0.001
+        float erode = erodeAmp * (style >= 0.78 ? 1.25 : style < 0.22 ? 0.32 : 0.78) * (0.55 + 0.70 * rnd2.y);
+        float rimWarp = erode > 0.04
           ? (vnoise(p * 3.1 + cell * 1.73) * 2.0 - 1.0) * 0.16 * erode
-            + (vnoise(p * 7.8 - cell * 2.17) * 2.0 - 1.0) * 0.08 * erode
           : 0.0;
         float r = max(0.0, d / rad + rimWarp);
-        if (r >= 1.48) continue;
 
-        // Smooth C1 crater profile: eroded bowl + raised rim + feathered skirt (zero sharp ring kink!)
-        float bowlEnv = smoothstep(0.98, 0.0, r);
-        float bowlShape = smoothstep(0.92, 0.48, r);
-        float depth = mix(0.32, 0.56, 0.5 + 0.5 * sin(rnd.z * 23.1));
-        float peakMask = smoothstep(0.68, 0.96, sizeT);
-        float centralPeak = exp(-r * r * 14.0) * 0.18 * peakMask;
+        // Fresh craters get bright radial ejecta rays extending beyond their rim
+        if (style < 0.22 && r > 0.82 && r < 2.05) {
+          float ang = atan(v, u);
+          float rayFreq = floor(5.0 + rnd2.y * 7.0);
+          float rays = pow(0.5 + 0.5 * sin(ang * rayFreq + rnd2.z * 6.283 + sin(ang * 3.0) * 0.8), 2.6);
+          float rayEnv = smoothstep(0.82, 1.04, r) * (1.0 - smoothstep(1.12, 2.02, r));
+          rayTint += rays * rayEnv * (0.38 + 0.45 * sizeT);
+        }
 
-        // Analytic-like rim crest peaking cleanly around r ~ 0.95 and fading to 0 by r = 1.48
-        float rimIn = smoothstep(0.62, 0.94, r);
-        float rimOut = 1.0 - smoothstep(0.94, 1.48, r);
-        float rim = rimIn * rimOut * (0.14 + 0.10 * (1.0 - sizeT));
-        float terrace = erode > 0.001
-          ? sin(r * 16.0 + rnd.y * 6.28) * 0.025 * smoothstep(0.42, 0.85, r) * (1.0 - smoothstep(0.85, 1.05, r)) * erode
-          : 0.0;
+        if (r >= 1.62) continue;
 
-        float hC = -depth * bowlShape * bowlEnv + rim + centralPeak + terrace;
-
-        // Finite radial slope derivative aligned with continuous elliptical tangent direction
-        float dr = 0.025;
-        float r2 = r + dr;
-        float bowlEnv2 = smoothstep(0.98, 0.0, r2);
-        float bowlShape2 = smoothstep(0.92, 0.48, r2);
-        float peak2 = exp(-r2 * r2 * 14.0) * 0.18 * peakMask;
-        float rim2 = smoothstep(0.62, 0.94, r2) * (1.0 - smoothstep(0.94, 1.48, r2)) * (0.14 + 0.10 * (1.0 - sizeT));
-        float hC2 = -depth * bowlShape2 * bowlEnv2 + rim2 + peak2;
+        float depth = mix(0.24, 0.48, rnd2.z);
+        float hC = craterProfile(r, depth, sizeT, style);
+        float dr = 0.028;
+        float hC2 = craterProfile(r + dr, depth, sizeT, style);
         float dhdr = (hC2 - hC) / dr;
 
-        // Weight smoothly down toward cell outer edge to avoid any cutoff
-        float safeFade = 1.0 - smoothstep(maxOuter * 0.78, maxOuter, d);
-        float scaleW = (0.48 + 0.52 * sizeT) * safeFade;
+        float safeFade = 1.0 - smoothstep(maxOuter * 0.74, maxOuter, d);
+        float scaleW = (0.45 + 0.55 * sizeT) * safeFade;
         vec3 gDir = (e1 * (u / stretch) + e2 * v) / d;
         hSum += hC * scaleW;
         gSum += gDir * (dhdr * scaleW / rad);
+
+        // Flooded & complex basins darken their flat basaltic floor subtly
+        if (style >= 0.22 && style < 0.66 && r < 0.78) {
+          float fMask = smoothstep(0.78, 0.42, r) * (style >= 0.46 ? 0.82 : 0.42);
+          floorTint += fMask * scaleW;
+        }
       }
     }
   }
 
-  return vec4(clamp(hSum, -0.85, 0.46), gSum * freq);
+  rayTint = clamp(rayTint, 0.0, 1.0);
+  floorTint = clamp(floorTint, 0.0, 1.0);
+  return vec4(clamp(hSum, -0.82, 0.44), gSum * freq);
 }
 
 // Smooth fractal coastline & mountain massif heightfield (consistent across orbital & close-up ranges!)
-float evalContinentHeight(vec3 w, vec3 seedOff, float isMob) {
-  float cont = isMob > 0.5 ? fbm4(w * 2.25 + seedOff) : fbm6(w * 2.25 + seedOff);
+float evalContinentHeight(vec3 w, vec3 seedOff, float isLow) {
+  float cont = isLow > 0.5 ? fbm4(w * 2.25 + seedOff) : fbm6(w * 2.25 + seedOff);
   float coast = fbm3(w * 7.8 + seedOff * 1.42) * 0.24;
-  float fjord = (ridged3(w * 15.5 - seedOff * 0.8) * 2.0 - 1.0) * 0.095;
+  float fjord = isLow > 0.5 ? 0.0 : (ridged3(w * 15.5 - seedOff * 0.8) * 2.0 - 1.0) * 0.085;
   return cont + coast + fjord;
 }
 
@@ -309,64 +400,59 @@ float evalDesertHeight(vec3 dir, vec3 w, vec3 seedOff) {
   return clamp(0.14 + (basin * 0.5 + 0.5) * 0.22 + plateau * 0.42 + massif * 0.48 + fine, 0.0, 1.0);
 }
 
-// Progressive multi-octave rock, ridge & scree detail (radius-aware so moons & giants stay sharp up close!)
-float evalCloseDetailField(vec3 dir, vec3 seedOff, float closeMix, float nearMix, float ultraMix, float superMix, float radiusNorm) {
-  float fBase = clamp(radiusNorm, 0.55, 2.6);
+// Progressive, smooth multi-octave rock & scree detail (no excessive harsh high-frequency sparkle!)
+float evalCloseDetailField(vec3 dir, vec3 seedOff, float closeMix, float nearMix, float ultraMix, float radiusNorm, float quality) {
+  float fBase = clamp(radiusNorm, 0.55, 2.2);
   float d = 0.0;
-  if (closeMix > 0.01) {
-    d += (vnoise(dir * (52.0 * fBase) + seedOff * 1.9) * 2.0 - 1.0) * 0.16 * closeMix;
-    float r1 = 1.0 - abs(vnoise(dir * (118.0 * fBase) - seedOff * 1.3) * 2.0 - 1.0);
-    d += (r1 * r1 * 2.0 - 1.0) * 0.14 * closeMix;
+  if (closeMix > 0.02) {
+    d += (vnoise(dir * (42.0 * fBase) + seedOff * 1.9) * 2.0 - 1.0) * 0.11 * closeMix;
+    if (quality > 0.35) {
+      float r1 = 1.0 - abs(vnoise(dir * (96.0 * fBase) - seedOff * 1.3) * 2.0 - 1.0);
+      d += (r1 * r1 * 2.0 - 1.0) * 0.08 * closeMix;
+    }
   }
-  if (nearMix > 0.01) {
-    float r2 = 1.0 - abs(vnoise(dir * (260.0 * fBase) + seedOff * 0.8) * 2.0 - 1.0);
-    d += (r2 * 2.0 - 1.0) * 0.13 * nearMix;
+  if (nearMix > 0.02 && quality > 0.45) {
+    float r2 = 1.0 - abs(vnoise(dir * (220.0 * fBase) + seedOff * 0.8) * 2.0 - 1.0);
+    d += (r2 * 2.0 - 1.0) * 0.075 * nearMix;
   }
-  if (ultraMix > 0.01) {
-    d += (vnoise(dir * (580.0 * fBase) + seedOff * 2.3) * 2.0 - 1.0) * 0.11 * ultraMix;
-    float r3 = 1.0 - abs(vnoise(dir * (1280.0 * fBase) - seedOff * 0.7) * 2.0 - 1.0);
-    d += (r3 * r3 * 2.0 - 1.0) * 0.10 * ultraMix;
-  }
-  if (superMix > 0.01) {
-    // High-frequency crisp gravel/regolith & fracture ridges when skimming low
-    d += (vnoise(dir * (2750.0 * fBase) + seedOff * 1.1) * 2.0 - 1.0) * 0.085 * superMix;
-    d += (vnoise(dir * (5600.0 * fBase) - seedOff * 1.7) * 2.0 - 1.0) * 0.065 * superMix;
+  if (ultraMix > 0.02 && quality > 0.65) {
+    d += (vnoise(dir * (520.0 * fBase) + seedOff * 2.3) * 2.0 - 1.0) * 0.055 * ultraMix;
   }
   return d;
 }
 
 // Fast unified geological height for seamless 3D tangent-projected normals (works from orbit to ground!)
-float evalReliefHeight(vec3 dir, vec3 warpedDir, vec3 seedOff, float biome, float massifMask, float fineMix, float isMob) {
+float evalReliefHeight(vec3 dir, vec3 warpedDir, vec3 seedOff, float biome, float massifMask, float fineMix, float lowDetail) {
   if (biome < 0.5) {
     // Habitable continents: clear coastal scarps + alpine mountain chains
     float c = evalContinentHeight(warpedDir, seedOff, 1.0);
     float land = smoothstep(-0.02, 0.08, c);
     float mtn = ridged3(warpedDir * 9.5 + seedOff * 1.3) * smoothstep(0.08, 0.48, c);
-    float mid = fbm2(dir * 24.0 + seedOff * 1.6) * 0.16 * land;
-    float fine = (vnoise(dir * 62.0 - seedOff) * 2.0 - 1.0) * 0.12 * fineMix * land;
-    return land * 0.14 + mtn * 0.68 + mid + fine;
+    float mid = fbm2(dir * 22.0 + seedOff * 1.6) * 0.14 * land;
+    float fine = (fineMix > 0.12 && lowDetail < 0.5) ? (vnoise(dir * 52.0 - seedOff) * 2.0 - 1.0) * 0.08 * fineMix * land : 0.0;
+    return land * 0.14 + mtn * 0.64 + mid + fine;
   }
   if (biome > 2.5) {
     // Desert: crisp flat-topped plateaus + irregular jagged massifs
     float hD = evalDesertHeight(dir, warpedDir, seedOff);
-    float fine = (vnoise(dir * 58.0 - seedOff * 1.1) * 2.0 - 1.0) * 0.08 * fineMix;
+    float fine = (fineMix > 0.12 && lowDetail < 0.5) ? (vnoise(dir * 48.0 - seedOff * 1.1) * 2.0 - 1.0) * 0.06 * fineMix : 0.0;
     return hD + fine;
   }
   if (biome > 1.5) {
-    // Icy world: glacial plates, sharp pressure ridges & deep tectonic rifts
+    // Icy world: glacial plates, pressure ridges & deep tectonic rifts
     float riftN = ridged3(warpedDir * 6.8 + seedOff * 1.5);
     float rift = smoothstep(0.24, 0.02, riftN);
-    float plate = fbm2(warpedDir * 11.5 - seedOff * 0.7) * 0.18;
-    float ridge = ridged3(dir * 18.0 + seedOff) * 0.28 * (1.0 - rift);
-    float fine = (vnoise(dir * 54.0 + seedOff) * 2.0 - 1.0) * 0.09 * fineMix;
-    return 0.55 + plate + ridge - rift * 0.48 + fine;
+    float plate = fbm2(warpedDir * 11.5 - seedOff * 0.7) * 0.16;
+    float ridge = (lowDetail > 0.5 ? (vnoise(dir * 16.0 + seedOff) * 2.0 - 1.0) * 0.18 : ridged3(dir * 16.0 + seedOff) * 0.24) * (1.0 - rift);
+    float fine = (fineMix > 0.12 && lowDetail < 0.5) ? (vnoise(dir * 46.0 + seedOff) * 2.0 - 1.0) * 0.06 * fineMix : 0.0;
+    return 0.55 + plate + ridge - rift * 0.44 + fine;
   }
-  // Rocky world: sweeping volcanic basins + craggy highland ridges
-  float roll = fbm3(warpedDir * 4.9 + seedOff * 1.25);
-  float ridge = isMob > 0.5 ? ridged3(warpedDir * 7.8 + seedOff * 1.3) : ridged4(warpedDir * 7.8 + seedOff * 1.3);
-  float mid = fbm2(dir * 22.0 + seedOff * 1.7) * 0.20 * (0.4 + 0.6 * massifMask);
-  float fine = (vnoise(dir * 60.0 - seedOff) * 2.0 - 1.0) * 0.11 * fineMix;
-  return roll * 0.34 * massifMask + ridge * ridge * 0.56 * massifMask + mid + fine;
+  // Rocky world: sweeping volcanic basins + sculpted highland ridges
+  float roll = lowDetail > 0.5 ? fbm2(warpedDir * 4.9 + seedOff * 1.25) : fbm3(warpedDir * 4.9 + seedOff * 1.25);
+  float ridge = ridged3(warpedDir * 7.8 + seedOff * 1.3);
+  float mid = fbm2(dir * 20.0 + seedOff * 1.7) * 0.16 * (0.4 + 0.6 * massifMask);
+  float fine = (fineMix > 0.12 && lowDetail < 0.5) ? (vnoise(dir * 48.0 - seedOff) * 2.0 - 1.0) * 0.07 * fineMix : 0.0;
+  return roll * 0.32 * massifMask + ridge * ridge * 0.48 * massifMask + mid + fine;
 }
 
 void main() {
@@ -378,16 +464,26 @@ void main() {
   vec3 L = normalize(uSunDir);
   vec3 seedOff = uSeedOff;
 
-  // Radius normalization keeps rocky detail sharp on both small moons and huge planets
-  float radiusNorm = clamp(uRadius / 950000.0, 0.65, 2.2);
+  float quality = clamp(uQuality, 0.0, 1.0);
+  float lowDetail = (uIsMobile > 0.5 || quality < 0.60) ? 1.0 : 0.0;
+
+  // Radius normalization keeps rocky detail proportional on both small moons and huge planets
+  float radiusNorm = clamp(uRadius / 950000.0, 0.65, 2.0);
   float distRatio = vCamDist / max(uRadius, 1.0);
-  // Wide smooth orbital->ground cascade (zero discrete threshold jumps!)
-  float orbitalRelief = 1.0 - smoothstep(14.0, 56.0, distRatio);
-  float midDetail = 1.0 - smoothstep(3.5, 22.0, distRatio);
-  float closeDetail = 1.0 - smoothstep(0.16, 4.8, distRatio);
-  float nearDetail = 1.0 - smoothstep(0.05, 1.9, distRatio);
-  float ultraDetail = 1.0 - smoothstep(2200.0, 82000.0, vCamDist);
-  float superClose = 1.0 - smoothstep(350.0, 24000.0, vCamDist);
+  // Progressive distance cascade: details stream in only as the ship approaches!
+  float orbitalRelief = 1.0 - smoothstep(10.0, 36.0, distRatio);
+  float midDetail = 1.0 - smoothstep(2.4, 12.0, distRatio);
+  float closeDetail = 1.0 - smoothstep(0.18, 3.0, distRatio);
+  float nearDetail = 1.0 - smoothstep(0.06, 1.25, distRatio);
+  float ultraDetail = 1.0 - smoothstep(1800.0, 48000.0, vCamDist);
+  float superClose = 1.0 - smoothstep(280.0, 14000.0, vCamDist);
+
+  // True world-meter close-up micro-detail bands (1024m -> 256m -> 64m -> 16m, crystal-sharp down to ground!)
+  float wBand1024 = 1.0 - smoothstep(22000.0, 195000.0, vCamDist);
+  float wBand256 = 1.0 - smoothstep(3200.0, 48000.0, vCamDist);
+  float wBand64 = 1.0 - smoothstep(650.0, 12500.0, vCamDist);
+  float wBand16 = 1.0 - smoothstep(120.0, 3200.0, vCamDist);
+  float microQ = 0.55 + 0.45 * quality;
 
   vec3 albedo = vec3(0.5);
   float isOcean = 0.0;
@@ -395,8 +491,12 @@ void main() {
   float reliefAO = 1.0;
   float massifMask = 1.0;
   float craterSignal = 0.0;
+  float craterRayMask = 0.0;
+  float craterFloorMask = 0.0;
   vec3 craterGrad = vec3(0.0);
   vec3 rockGrad = vec3(0.0);
+  vec3 worldMicroGrad = vec3(0.0);
+  float worldMicroVal = 0.0;
   float rockMask = 0.0;
   vec3 emissiveLava = vec3(0.0);
   float fineGrain = 0.0;
@@ -404,17 +504,32 @@ void main() {
   vec3 warpedDir = dir;
 
   if (uBiome > 3.5) {
-    // --- GAS GIANT (crisp turbulent jet streams, eddies & distinct storm eyes) ---
-    float s1 = fbm4(vec3(dir.x * 2.4, dir.y * 6.8, dir.z * 2.4) + seedOff);
-    float s2 = fbm3(vec3(dir.x * 6.2 - s1 * 1.1, dir.y * 14.5 + s1 * 0.85, dir.z * 6.2 + s1 * 1.1) + seedOff * 1.4);
-    float eddy = distRatio < 8.0
-      ? (vnoise(vec3(dir.x * 22.0 + s2 * 1.5, dir.y * 38.0 - s1 * 1.3, dir.z * 22.0 - s2 * 1.5) + seedOff * 2.1) * 2.0 - 1.0)
+    // --- GAS GIANT (quality- & distance-scaled turbulent jet streams, eddies & storm eyes) ---
+    vec3 p1 = vec3(dir.x * 2.4, dir.y * 6.8, dir.z * 2.4) + seedOff;
+    float s1 = quality < 0.42 ? fbm2(p1) : (lowDetail > 0.5 ? fbm3(p1) : fbm4(p1));
+    vec3 p2 = vec3(dir.x * 6.2 - s1 * 1.1, dir.y * 14.5 + s1 * 0.85, dir.z * 6.2 + s1 * 1.1) + seedOff * 1.4;
+    float s2 = quality < 0.45
+      ? (vnoise(p2) * 2.0 - 1.0) * 0.68
+      : (lowDetail > 0.5 || distRatio > 5.0 ? fbm2(p2) : fbm3(p2));
+    float eddy = (distRatio < 4.0 && quality > 0.35)
+      ? (vnoise(vec3(dir.x * 20.0 + s2 * 1.4, dir.y * 34.0 - s1 * 1.2, dir.z * 20.0 - s2 * 1.4) + seedOff * 2.1) * 2.0 - 1.0) * (1.0 - smoothstep(1.2, 4.0, distRatio))
       : 0.0;
+    // Close-range turbulent cloud wisps so gas-giant tops sharpen dramatically on approach
+    float closeWisp = 0.0;
+    if (wBand1024 > 0.02) {
+      vec3 driftPos = vDetailMeters + vec3(uTime * 18.0, 0.0, -uTime * 12.0);
+      vec4 g1 = vnoiseAnchoredGrad(driftPos, uDetailAnchorTile, 1024.0, vec3(7.0, 3.0, 11.0));
+      closeWisp += g1.x * 0.14 * wBand1024;
+      if (wBand256 > 0.02) {
+        vec4 g2 = vnoiseAnchoredGrad(driftPos, uDetailAnchorTile, 256.0, vec3(19.0, 13.0, 5.0));
+        closeWisp += g2.x * 0.10 * wBand256;
+      }
+    }
 
-    float bandCoord = dir.y * 11.4 + s1 * 1.48 + s2 * 0.42 + eddy * 0.14;
+    float bandCoord = dir.y * 11.4 + s1 * 1.48 + s2 * 0.42 + eddy * 0.14 + closeWisp;
     float b1 = 0.5 + 0.5 * sin(bandCoord * 3.14159);
-    float b2 = 0.5 + 0.5 * cos(bandCoord * 2.45 + 0.7 + s2 * 0.6);
-    float shear = 0.5 + 0.5 * sin(bandCoord * 5.6 - s1 * 2.4);
+    float b2 = 0.5 + 0.5 * cos(bandCoord * 2.45 + 0.7 + s2 * 0.6 + closeWisp * 1.8);
+    float shear = 0.5 + 0.5 * sin(bandCoord * 5.6 - s1 * 2.4 + closeWisp * 2.6);
 
     if (uPaletteVariant < 0.5) {
       albedo = mix(vec3(0.28, 0.14, 0.08), vec3(0.78, 0.64, 0.46), b1) * mix(0.80, 1.08, b2);
@@ -449,8 +564,8 @@ void main() {
     albedo = mix(albedo, stormCol, stormMask * 0.82);
     bumpStrength = 0.0;
   } else {
-    // --- SOLID WORLD (legible continents & relief from far orbit, sharp craters/ridges/rocks up close!) ---
-    vec3 warpVec = uIsMobile > 0.5
+    // --- SOLID WORLD (progressive detail from far orbit to surface, natural non-oversharpened relief) ---
+    vec3 warpVec = lowDetail > 0.5
       ? vec3(
           fbm2(dir * 1.85 + seedOff),
           fbm2(dir * 1.85 + seedOff + vec3(4.2, -3.1, 2.7)),
@@ -463,18 +578,50 @@ void main() {
         );
     warpedDir = normalize(dir + warpVec * 0.24);
 
-    float cont = evalContinentHeight(warpedDir, seedOff, uIsMobile);
-    float hills = fbm3(warpedDir * 9.5 + seedOff * 1.3);
-    float ridges = uIsMobile > 0.5 ? ridged3(warpedDir * 6.8 + seedOff * 1.3) : ridged4(warpedDir * 6.8 + seedOff * 1.3);
-    // Mid-frequency geographic breakup stays active much further so far planets never read as smooth blurry blobs
+    float cont = evalContinentHeight(warpedDir, seedOff, lowDetail);
+    float hills = lowDetail > 0.5 ? fbm2(warpedDir * 9.5 + seedOff * 1.3) : fbm3(warpedDir * 9.5 + seedOff * 1.3);
+    float ridges = lowDetail > 0.5 ? ridged3(warpedDir * 6.8 + seedOff * 1.3) : ridged4(warpedDir * 6.8 + seedOff * 1.3);
     float macroTex = fbm2(dir * 15.0 + seedOff * 1.4);
-    float midTex = midDetail > 0.01 ? fbm2(dir * 32.0 + seedOff * 1.9) * midDetail : 0.0;
+    float midTex = (midDetail > 0.02 && quality > 0.25) ? fbm2(dir * 28.0 + seedOff * 1.9) * midDetail : 0.0;
 
-    // Radius-aware progressive micro-detail (sharp rocks, gravel & fracture ridges down to ground level!)
-    fineGrain = evalCloseDetailField(dir, seedOff, closeDetail, nearDetail, ultraDetail, superClose, radiusNorm);
+    // Progressive, smooth close-up regolith & rock detail
+    fineGrain = evalCloseDetailField(dir, seedOff, closeDetail, nearDetail, ultraDetail, radiusNorm, quality);
 
-    // Subtle procedural boulders/rocks fading in smoothly as you descend toward any solid land
-    float rPresence = smoothstep(0.05, 0.85, ultraDetail) * (1.0 - isOcean);
+    // True world-meter micro-terrain cascade (1024m -> 256m -> 64m -> 16m): gets sharper the closer you fly!
+    if (wBand1024 > 0.015) {
+      vec3 sShift = floor(seedOff * 7.0);
+      vec4 m1 = vnoiseAnchoredGrad(vDetailMeters, uDetailAnchorTile, 1024.0, sShift);
+      float ridge1 = 1.0 - abs(m1.x);
+      float r1Sign = m1.x >= 0.0 ? -1.0 : 1.0;
+      worldMicroVal += (m1.x * 0.52 + (ridge1 * ridge1 - 0.42) * 0.48) * 0.14 * wBand1024;
+      worldMicroGrad += (m1.yzw * (0.52 + r1Sign * ridge1 * 0.96)) * (0.14 * wBand1024);
+
+      if (wBand256 > 0.015) {
+        vec4 m2 = vnoiseAnchoredGrad(vDetailMeters, uDetailAnchorTile, 256.0, sShift + vec3(23.0, 11.0, 37.0));
+        float ridge2 = 1.0 - abs(m2.x);
+        float r2Sign = m2.x >= 0.0 ? -1.0 : 1.0;
+        worldMicroVal += (m2.x * 0.45 + (ridge2 * ridge2 - 0.42) * 0.55) * 0.13 * wBand256;
+        worldMicroGrad += (m2.yzw * (0.45 + r2Sign * ridge2 * 1.10)) * (0.18 * wBand256);
+
+        if (wBand64 > 0.015) {
+          vec4 m3 = vnoiseAnchoredGrad(vDetailMeters, uDetailAnchorTile, 64.0, sShift + vec3(51.0, 29.0, 17.0));
+          worldMicroVal += m3.x * 0.11 * wBand64;
+          worldMicroGrad += m3.yzw * (0.20 * wBand64);
+
+          if (wBand16 > 0.015 && quality > 0.22) {
+            vec4 m4 = vnoiseAnchoredGrad(vDetailMeters, uDetailAnchorTile, 16.0, sShift + vec3(79.0, 43.0, 61.0));
+            worldMicroVal += m4.x * 0.085 * wBand16;
+            worldMicroGrad += m4.yzw * (0.18 * wBand16);
+          }
+        }
+      }
+      worldMicroVal *= microQ;
+      worldMicroGrad *= microQ;
+      fineGrain += worldMicroVal * 0.95;
+    }
+
+    // Subtle procedural boulders/rocks fading in only close to ground & above eco tier
+    float rPresence = (quality > 0.30) ? smoothstep(0.08, 0.85, ultraDetail) * (1.0 - isOcean) : 0.0;
     float lat = abs(dir.y);
     float polar = smoothstep(0.73, 0.90, lat + cont * 0.14 + hills * 0.05);
 
@@ -536,53 +683,54 @@ void main() {
           albedo *= 0.88 + rk.x * 0.24 * rockMask;
           rockGrad = rk.yzw * rockMask * 0.34;
         }
-        albedo *= 0.92 + macroTex * 0.16 + midTex * 0.14 + fineGrain * 1.15;
-        reliefAO = mix(0.76, 1.08, smoothstep(0.02, 0.56, hNorm + midTex * 0.08));
-        bumpStrength = 1.72;
+        albedo *= 0.93 + macroTex * 0.14 + midTex * 0.10 + fineGrain * 0.48;
+        reliefAO = mix(0.78, 1.06, smoothstep(0.02, 0.56, hNorm + midTex * 0.08));
+        bumpStrength = 1.24;
       }
     } else if (uBiome < 1.5) {
-      // --- ROCKY / CRATERED WORLD: varied elliptical eroded craters, ridges & close-up rocks ---
+      // --- ROCKY / CRATERED WORLD: lighter, cleaner multi-scale craters & natural regolith ---
       float basinMask = smoothstep(-0.18, 0.34, cont);
       massifMask = smoothstep(0.06, 0.48, cont + hills * 0.26);
 
-      // Multi-tier organic crater cascade (each tier uses varied sizes, ellipses & eroded rims!)
-      float erode = 0.55 + 0.45 * closeDetail;
-      float cF1 = 5.8;
-      vec4 cr1 = evalCraters(dir, cF1, seedOff, 0.30, 0.24, erode);
+      // Varied multi-archetype crater cascade (fewer, richer craters — never thousands of tiny dots!)
+      float erode = (0.38 + 0.36 * closeDetail) * step(0.18, quality);
+      float ray1 = 0.0;
+      float flr1 = 0.0;
+      vec4 cr1 = evalCraters(dir, 4.8, seedOff, 0.24, 0.24, erode, ray1, flr1);
+      float ray2 = 0.0;
+      float flr2 = 0.0;
       vec4 cr2 = vec4(0.0);
-      if (midDetail > 0.04) {
-        cr2 = evalCraters(dir, 14.5, seedOff * 1.73 + vec3(4.1, -2.3, 6.7), 0.36, 0.24, erode) * midDetail;
-        cr2 *= vec4(0.56, 0.56, 0.56, 0.56);
+      if (midDetail > 0.05) {
+        cr2 = evalCraters(dir, 11.8, seedOff * 1.73 + vec3(4.1, -2.3, 6.7), 0.20, 0.22, erode * 0.72, ray2, flr2) * midDetail;
+        cr2 *= 0.52;
+        ray2 *= midDetail * 0.65;
+        flr2 *= midDetail * 0.72;
       }
+      float ray3 = 0.0;
+      float flr3 = 0.0;
       vec4 cr3 = vec4(0.0);
-      if (closeDetail > 0.04) {
-        cr3 = evalCraters(dir, 36.0 * radiusNorm, -seedOff * 1.31 + vec3(9.2, 1.7, -3.5), 0.40, 0.23, 0.85) * closeDetail;
-        cr3 *= vec4(0.42, 0.42, 0.42, 0.42);
-      }
-      vec4 cr4 = vec4(0.0);
-      if (nearDetail > 0.04) {
-        cr4 = evalCraters(dir, 96.0 * radiusNorm, seedOff * 2.57 + vec3(-5.1, 8.2, 2.9), 0.42, 0.22, 0.72) * nearDetail;
-        cr4 *= vec4(0.30, 0.30, 0.30, 0.30);
-      }
-      vec4 cr5 = vec4(0.0);
-      if (uIsMobile < 0.5 && ultraDetail > 0.04) {
-        cr5 = evalCraters(dir, 240.0 * radiusNorm, -seedOff * 2.13, 0.40, 0.21, 0.58) * ultraDetail;
-        cr5 *= vec4(0.20, 0.20, 0.20, 0.20);
+      if (closeDetail > 0.08 && quality > 0.24) {
+        cr3 = evalCraters(dir, 26.0 * radiusNorm, -seedOff * 1.31 + vec3(9.2, 1.7, -3.5), 0.15, 0.19, 0.22, ray3, flr3) * closeDetail;
+        cr3 *= 0.32;
+        ray3 *= closeDetail * 0.42;
+        flr3 *= closeDetail * 0.45;
       }
 
-      float macroFade = mix(1.0, 0.58, ultraDetail);
-      craterSignal = cr1.x * macroFade + cr2.x + cr3.x + cr4.x + cr5.x;
-      craterGrad = cr1.yzw * macroFade + cr2.yzw + cr3.yzw + cr4.yzw + cr5.yzw;
+      float macroFade = mix(1.0, 0.72, ultraDetail);
+      craterSignal = cr1.x * macroFade + cr2.x + cr3.x;
+      craterGrad = cr1.yzw * macroFade + cr2.yzw + cr3.yzw;
+      craterRayMask = clamp(ray1 * macroFade + ray2 + ray3, 0.0, 1.0);
+      craterFloorMask = clamp(flr1 * macroFade + flr2 + flr3, 0.0, 1.0);
 
-      if (rPresence > 0.03) {
-        float rf = (130.0 + 340.0 * superClose) * radiusNorm;
+      if (rPresence > 0.04) {
+        float rf = (105.0 + 180.0 * superClose) * radiusNorm;
         vec4 rk = evalRocks(dir * rf + seedOff * 1.3);
         rockMask = rPresence;
-        rockGrad = rk.yzw * rockMask * (0.28 + 0.22 * superClose);
-        fineGrain += (rk.x - 0.5) * 0.22 * rockMask;
+        rockGrad = rk.yzw * rockMask * (0.18 + 0.14 * superClose);
+        fineGrain += (rk.x - 0.5) * 0.14 * rockMask;
       }
 
-      float rockNorm = clamp(0.36 + basinMask * 0.34 + massifMask * ridges * ridges * 0.38 + craterSignal * 0.26 + hills * 0.10 + fineGrain * 0.62, 0.0, 1.0);
+      float rockNorm = clamp(0.36 + basinMask * 0.34 + massifMask * ridges * ridges * 0.36 + craterSignal * 0.26 + hills * 0.10 + fineGrain * 0.46, 0.0, 1.0);
       float maria = smoothstep(0.42, 0.14, rockNorm);
 
       vec3 darkRock = uPaletteVariant < 0.5 ? vec3(0.14, 0.14, 0.16)
@@ -605,12 +753,12 @@ void main() {
                        : vec3(0.56, 0.64, 0.74);
 
       albedo = mix(darkRock, lightRock, rockNorm);
-      albedo = mix(albedo, darkRock * 0.74, maria * 0.48);
-      albedo = mix(albedo, highlandCol, massifMask * smoothstep(0.38, 0.80, ridges) * 0.58);
-      // Subtle ejecta brightening on rims + darker basin floors
-      albedo = mix(albedo, highlandCol * 0.96, smoothstep(0.03, 0.18, craterSignal) * 0.18);
-      albedo = mix(albedo, darkRock * 0.74, smoothstep(-0.08, -0.45, craterSignal) * 0.20);
-      albedo *= 0.92 + macroTex * 0.16 + midTex * 0.14 + fineGrain * 1.25;
+      albedo = mix(albedo, darkRock * 0.76, maria * 0.46);
+      albedo = mix(albedo, highlandCol, massifMask * smoothstep(0.38, 0.80, ridges) * 0.54);
+      // Fresh bright ejecta rays & rim dust + darker basaltic flooded crater floors
+      albedo = mix(albedo, highlandCol * 1.06, clamp(smoothstep(0.03, 0.18, craterSignal) * 0.22 + craterRayMask * 0.26, 0.0, 0.42));
+      albedo = mix(albedo, darkRock * 0.72, clamp(smoothstep(-0.08, -0.45, craterSignal) * 0.20 + craterFloorMask * 0.36, 0.0, 0.52));
+      albedo *= 0.93 + macroTex * 0.14 + midTex * 0.10 + fineGrain * 0.56;
 
       if (uPaletteVariant > 2.5 && uPaletteVariant < 3.5) {
         float fissureMask = smoothstep(0.24, 0.04, ridges) * smoothstep(0.62, 0.18, rockNorm);
@@ -620,18 +768,17 @@ void main() {
         emissiveLava = (lavaCol * fissureMask + vec3(0.75, 0.16, 0.03) * emberHalo * 0.42) * pulse;
       }
 
-      reliefAO = mix(0.74, 1.08, smoothstep(0.06, 0.76, rockNorm + craterSignal * 0.30));
-      bumpStrength = 1.65;
+      reliefAO = mix(0.76, 1.06, smoothstep(0.06, 0.76, rockNorm + craterSignal * 0.26));
+      bumpStrength = 1.18;
     } else if (uBiome < 2.5) {
-      // --- ICY WORLD: crisp contrast, deep glacial sapphire fractures, slate-blue ice plains (never washed out!) ---
+      // --- ICY WORLD: clean contrast, deep glacial sapphire fractures, slate-blue ice plains ---
       float crevMain = ridged3(warpedDir * 6.8 + seedOff * 1.5);
       float deepCrev = smoothstep(0.28, 0.03, crevMain);
-      float subCrev = smoothstep(0.20, 0.02, ridged3(dir * 18.0 - seedOff * 1.2));
+      float subCrev = quality > 0.35 ? smoothstep(0.20, 0.02, ridged3(dir * 16.0 - seedOff * 1.2)) : 0.0;
       float ridgesIce = smoothstep(0.52, 0.88, ridged3(dir * 14.5 + seedOff * 0.9));
-      float darkExposure = smoothstep(0.54, 0.78, fbm3(warpedDir * 4.4 - seedOff * 1.3));
+      float darkExposure = smoothstep(0.54, 0.78, fbm2(warpedDir * 4.4 - seedOff * 1.3));
       massifMask = clamp(0.32 + deepCrev * 0.68 + ridgesIce * 0.42, 0.0, 1.0);
 
-      // Restrained cool mid-tone glacial albedos so sunlit faces retain full relief contrast
       vec3 icePlain = uPaletteVariant < 0.5 ? vec3(0.34, 0.46, 0.58)
                     : uPaletteVariant < 1.5 ? vec3(0.42, 0.50, 0.58)
                     : uPaletteVariant < 2.5 ? vec3(0.34, 0.36, 0.52)
@@ -645,30 +792,32 @@ void main() {
       vec3 frostCrest = vec3(0.68, 0.78, 0.88);
 
       albedo = mix(icePlain, cryoRock, darkExposure * 0.42);
-      albedo = mix(albedo, iceShadow, clamp(deepCrev * 0.90 + subCrev * 0.42, 0.0, 1.0));
-      albedo = mix(albedo, frostCrest, ridgesIce * 0.52);
+      albedo = mix(albedo, iceShadow, clamp(deepCrev * 0.86 + subCrev * 0.36, 0.0, 1.0));
+      albedo = mix(albedo, frostCrest, ridgesIce * 0.48);
 
-      // Scattered sharp cryo-impact craters up close
-      if (midDetail > 0.05) {
-        vec4 iCr = evalCraters(dir, 18.0 * radiusNorm, seedOff * 1.9, 0.24, 0.22, 0.75) * midDetail;
-        craterSignal = iCr.x * 0.42;
-        craterGrad = iCr.yzw * 0.42;
+      if (midDetail > 0.06 && quality > 0.28) {
+        float iRay = 0.0;
+        float iFlr = 0.0;
+        vec4 iCr = evalCraters(dir, 14.5 * radiusNorm, seedOff * 1.9, 0.15, 0.20, 0.35, iRay, iFlr) * midDetail;
+        craterSignal = iCr.x * 0.34;
+        craterGrad = iCr.yzw * 0.34;
+        albedo = mix(albedo, frostCrest * 1.08, iRay * midDetail * 0.24);
       }
-      if (rPresence > 0.03) {
-        float rf = (140.0 + 300.0 * superClose) * radiusNorm;
+      if (rPresence > 0.04) {
+        float rf = (115.0 + 180.0 * superClose) * radiusNorm;
         vec4 rk = evalRocks(dir * rf - seedOff);
-        rockMask = rPresence * 0.75;
-        rockGrad = rk.yzw * rockMask * 0.24;
+        rockMask = rPresence * 0.65;
+        rockGrad = rk.yzw * rockMask * 0.18;
       }
 
-      albedo *= 0.92 + macroTex * 0.16 + midTex * 0.12 + fineGrain * 0.90;
-      reliefAO = mix(0.72, 1.06, 1.0 - deepCrev * 0.55 - subCrev * 0.24);
-      bumpStrength = 1.48;
+      albedo *= 0.93 + macroTex * 0.14 + midTex * 0.09 + fineGrain * 0.44;
+      reliefAO = mix(0.75, 1.05, 1.0 - deepCrev * 0.50 - subCrev * 0.20);
+      bumpStrength = 1.12;
     } else {
       // --- DESERT WORLD: rich red-brown ochre, terraced plateaus & irregular mountain massifs ---
       desertHeight = evalDesertHeight(dir, warpedDir, seedOff);
       massifMask = smoothstep(0.24, 0.62, desertHeight);
-      float strata = 0.5 + 0.5 * sin((desertHeight + macroTex * 0.04) * 34.0);
+      float strata = 0.5 + 0.5 * sin((desertHeight + macroTex * 0.04) * 32.0);
 
       vec3 dustLow = uPaletteVariant < 0.5 ? vec3(0.46, 0.19, 0.10)
                    : uPaletteVariant < 1.5 ? vec3(0.50, 0.22, 0.11)
@@ -683,103 +832,119 @@ void main() {
       albedo = mix(canyonFloor, dustLow, smoothstep(0.12, 0.38, desertHeight));
       albedo = mix(albedo, plateauCol, smoothstep(0.44, 0.64, desertHeight) * 0.85);
       albedo = mix(albedo, massifCol, smoothstep(0.68, 0.92, desertHeight) * 0.72);
-      albedo *= mix(0.90, 1.10, strata * (0.35 + 0.65 * massifMask));
+      albedo *= mix(0.91, 1.09, strata * (0.35 + 0.65 * massifMask));
       albedo = mix(albedo, vec3(0.70, 0.60, 0.54), polar * 0.36);
 
-      // Subtle dunes on flat basins & eroded craters/boulders close up
-      if (closeDetail > 0.04) {
-        float duneWave = sin(dot(dir, vec3(88.0, 19.0, 61.0)) + macroTex * 4.2 + midTex * 1.6);
-        albedo *= 1.0 + duneWave * 0.06 * (1.0 - massifMask) * closeDetail;
+      if (closeDetail > 0.06) {
+        float duneWave = sin(dot(dir, vec3(82.0, 18.0, 56.0)) + macroTex * 4.0 + midTex * 1.4);
+        albedo *= 1.0 + duneWave * 0.045 * (1.0 - massifMask) * closeDetail;
       }
-      if (nearDetail > 0.05) {
-        vec4 dCr = evalCraters(dir, 46.0 * radiusNorm, seedOff * 1.37, 0.26, 0.22, 0.75) * nearDetail;
-        craterSignal = dCr.x * 0.34;
-        craterGrad = dCr.yzw * 0.34;
+      if (nearDetail > 0.08 && quality > 0.34) {
+        float dRay = 0.0;
+        float dFlr = 0.0;
+        vec4 dCr = evalCraters(dir, 30.0 * radiusNorm, seedOff * 1.37, 0.14, 0.19, 0.28, dRay, dFlr) * nearDetail;
+        craterSignal = dCr.x * 0.28;
+        craterGrad = dCr.yzw * 0.28;
+        albedo = mix(albedo, plateauCol * 1.06, dRay * nearDetail * 0.18);
+        albedo = mix(albedo, canyonFloor * 0.9, dFlr * nearDetail * 0.22);
       }
-      if (rPresence > 0.03) {
-        float rf = (120.0 + 320.0 * superClose) * radiusNorm;
+      if (rPresence > 0.04) {
+        float rf = (100.0 + 180.0 * superClose) * radiusNorm;
         vec4 rk = evalRocks(dir * rf + seedOff * 2.1);
         rockMask = rPresence;
-        rockGrad = rk.yzw * rockMask * 0.30;
-        fineGrain += (rk.x - 0.5) * 0.18 * rockMask;
+        rockGrad = rk.yzw * rockMask * 0.22;
+        fineGrain += (rk.x - 0.5) * 0.12 * rockMask;
       }
 
-      albedo *= 0.92 + macroTex * 0.16 + midTex * 0.14 + fineGrain * 1.18;
-      reliefAO = mix(0.70, 1.08, smoothstep(0.10, 0.74, desertHeight));
-      bumpStrength = 1.80;
+      albedo *= 0.93 + macroTex * 0.14 + midTex * 0.10 + fineGrain * 0.48;
+      reliefAO = mix(0.74, 1.06, smoothstep(0.10, 0.74, desertHeight));
+      bumpStrength = 1.26;
     }
   }
 
-  // --- SEAMLESS 3D TANGENT-PROJECTED NORMALS (zero latitude flip line at |y|=0.92, zero eps jump!) ---
+  // --- SEAMLESS 3D TANGENT-PROJECTED NORMALS (smooth, progressive, zero harsh oversharpening!) ---
   vec3 shadeN = N;
   float castShadow = 1.0;
   if (bumpStrength > 0.01 && orbitalRelief > 0.01) {
     mat3 mRot = mat3(vModelCol0, vModelCol1, vModelCol2);
 
     if (isOcean > 0.5) {
-      vec3 drift = vec3(uTime * 0.11, -uTime * 0.08, uTime * 0.09);
-      float epsW = mix(0.0024, 0.00065, ultraDetail);
-      float wFreq = 140.0 * radiusNorm;
-      float w0 = vnoise(dir * wFreq + drift);
-      vec3 g3 = vec3(
-        vnoise(normalize(dir + vec3(epsW, 0.0, 0.0)) * wFreq + drift) - w0,
-        vnoise(normalize(dir + vec3(0.0, epsW, 0.0)) * wFreq + drift) - w0,
-        vnoise(normalize(dir + vec3(0.0, 0.0, epsW)) * wFreq + drift) - w0
-      ) / epsW;
-      g3 = mRot * g3;
-      g3 -= N * dot(g3, N);
-      shadeN = normalize(N - g3 * (0.0018 + 0.0016 * ultraDetail));
+      if (quality > 0.22 && midDetail > 0.02) {
+        vec3 waveGrad = vec3(0.0);
+        if (wBand256 > 0.02) {
+          vec3 driftM = vDetailMeters + vec3(uTime * 14.0, -uTime * 9.0, uTime * 11.0);
+          vec4 w1 = vnoiseAnchoredGrad(driftM, uDetailAnchorTile, 256.0, vec3(13.0, 5.0, 29.0));
+          waveGrad += w1.yzw * (0.08 * wBand256);
+          if (wBand64 > 0.02) {
+            vec4 w2 = vnoiseAnchoredGrad(driftM * 1.0 + vec3(-uTime * 6.0, uTime * 5.0, uTime * 4.0), uDetailAnchorTile, 64.0, vec3(41.0, 17.0, 7.0));
+            waveGrad += w2.yzw * (0.11 * wBand64);
+          }
+          if (wBand16 > 0.02 && quality > 0.30) {
+            vec4 w3 = vnoiseAnchoredGrad(driftM + vec3(uTime * 3.0, 0.0, -uTime * 3.0), uDetailAnchorTile, 16.0, vec3(67.0, 31.0, 19.0));
+            waveGrad += w3.yzw * (0.09 * wBand16);
+          }
+        } else {
+          vec3 drift = vec3(uTime * 0.11, -uTime * 0.08, uTime * 0.09);
+          float epsW = mix(0.0026, 0.0008, ultraDetail);
+          float wFreq = 120.0 * radiusNorm;
+          float w0 = vnoise(dir * wFreq + drift);
+          vec3 g3 = vec3(
+            vnoise(normalize(dir + vec3(epsW, 0.0, 0.0)) * wFreq + drift) - w0,
+            vnoise(normalize(dir + vec3(0.0, epsW, 0.0)) * wFreq + drift) - w0,
+            vnoise(normalize(dir + vec3(0.0, 0.0, epsW)) * wFreq + drift) - w0
+          ) / epsW;
+          waveGrad = (mRot * g3) * (0.0014 + 0.0012 * ultraDetail) * midDetail;
+        }
+        waveGrad -= N * dot(waveGrad, N);
+        shadeN = normalize(N - waveGrad);
+      }
     } else {
-      // Smooth continuous finite-difference step (NEVER a discrete jump!)
-      float eps = mix(0.0065, 0.0011, clamp(closeDetail * 0.7 + ultraDetail * 0.3, 0.0, 1.0));
-      float detailMix = clamp(closeDetail * 0.75 + ultraDetail * 0.65 + superClose * 0.50, 0.0, 1.0);
-      float h0 = evalReliefHeight(dir, warpedDir, seedOff, uBiome, massifMask, detailMix, uIsMobile);
-      float hx = evalReliefHeight(normalize(dir + vec3(eps, 0.0, 0.0)), normalize(warpedDir + vec3(eps, 0.0, 0.0)), seedOff, uBiome, massifMask, detailMix, uIsMobile);
-      float hy = evalReliefHeight(normalize(dir + vec3(0.0, eps, 0.0)), normalize(warpedDir + vec3(0.0, eps, 0.0)), seedOff, uBiome, massifMask, detailMix, uIsMobile);
-      float hz = evalReliefHeight(normalize(dir + vec3(0.0, 0.0, eps)), normalize(warpedDir + vec3(0.0, 0.0, eps)), seedOff, uBiome, massifMask, detailMix, uIsMobile);
+      vec3 tanGrad = vec3(0.0);
+      if (quality > 0.15 || midDetail > 0.04) {
+        float eps = mix(0.0075, 0.0016, clamp(closeDetail * 0.7 + ultraDetail * 0.3, 0.0, 1.0));
+        float detailMix = clamp(closeDetail * 0.65 + ultraDetail * 0.55, 0.0, 1.0);
+        float h0 = evalReliefHeight(dir, warpedDir, seedOff, uBiome, massifMask, detailMix, lowDetail);
+        float hx = evalReliefHeight(normalize(dir + vec3(eps, 0.0, 0.0)), normalize(warpedDir + vec3(eps, 0.0, 0.0)), seedOff, uBiome, massifMask, detailMix, lowDetail);
+        float hy = evalReliefHeight(normalize(dir + vec3(0.0, eps, 0.0)), normalize(warpedDir + vec3(0.0, eps, 0.0)), seedOff, uBiome, massifMask, detailMix, lowDetail);
+        float hz = evalReliefHeight(normalize(dir + vec3(0.0, 0.0, eps)), normalize(warpedDir + vec3(0.0, 0.0, eps)), seedOff, uBiome, massifMask, detailMix, lowDetail);
 
-      vec3 g3 = vec3(hx - h0, hy - h0, hz - h0) / eps;
-      float slopeScale = (0.0085 + 0.014 * midDetail + 0.012 * closeDetail) * bumpStrength * orbitalRelief;
-      vec3 tanGrad = mRot * (g3 * slopeScale);
-
-      // Subdivided close-up micro-rock & regolith normals with smooth step
-      if (closeDetail > 0.05) {
-        float mEps = mix(0.00085, 0.00018, clamp(ultraDetail * 0.5 + superClose * 0.5, 0.0, 1.0));
-        float m0 = evalCloseDetailField(dir, seedOff, closeDetail, nearDetail, ultraDetail, superClose, radiusNorm);
-        vec3 mg = vec3(
-          evalCloseDetailField(normalize(dir + vec3(mEps, 0.0, 0.0)), seedOff, closeDetail, nearDetail, ultraDetail, superClose, radiusNorm) - m0,
-          evalCloseDetailField(normalize(dir + vec3(0.0, mEps, 0.0)), seedOff, closeDetail, nearDetail, ultraDetail, superClose, radiusNorm) - m0,
-          evalCloseDetailField(normalize(dir + vec3(0.0, 0.0, mEps)), seedOff, closeDetail, nearDetail, ultraDetail, superClose, radiusNorm) - m0
-        ) / mEps;
-        tanGrad += mRot * (mg * (0.00095 + 0.00055 * superClose));
+        vec3 g3 = vec3(hx - h0, hy - h0, hz - h0) / eps;
+        float slopeScale = (0.0072 + 0.0105 * midDetail + 0.0085 * closeDetail) * bumpStrength * orbitalRelief;
+        tanGrad = mRot * (g3 * slopeScale);
       }
 
-      // Add organic 3D crater gradients + boulder gradients
-      tanGrad += mRot * (craterGrad * (0.095 + 0.065 * closeDetail) + rockGrad * 0.35);
+      // Add crisp world-meter analytical micro-relief normals (zero finite-difference overhead, sharp down to 16m!)
+      tanGrad += worldMicroGrad * (0.56 * bumpStrength);
 
-      // Project strictly onto tangent plane & softly clamp magnitude
+      // Add organic 3D crater gradients + boulder gradients
+      tanGrad += mRot * (craterGrad * (0.076 + 0.044 * closeDetail) + rockGrad * 0.26);
+
+      // Project strictly onto tangent plane & softly clamp magnitude for natural shading
       tanGrad -= N * dot(tanGrad, N);
       float gLen = length(tanGrad);
-      if (gLen > 0.85) tanGrad *= 0.85 / gLen;
+      if (gLen > 0.72) tanGrad *= 0.72 / gLen;
       shadeN = normalize(N - tanGrad);
 
-      // Real directional star-aligned cast shadows for desert plateaus & irregular massifs
-      if (uBiome > 2.5 && dot(N, L) > 0.02) {
+      // Directional star-aligned cast shadows for desert plateaus (gated by quality & distance)
+      if (uBiome > 2.5 && dot(N, L) > 0.02 && midDetail > 0.05 && quality > 0.42) {
         vec3 lTang = normalize(L - N * dot(L, N) + vec3(1e-5));
-        float s1 = evalDesertHeight(normalize(dir + lTang * 0.018), normalize(warpedDir + lTang * 0.018), seedOff);
-        float s2 = evalDesertHeight(normalize(dir + lTang * 0.044), normalize(warpedDir + lTang * 0.044), seedOff);
-        float occ = max(0.0, (s1 - desertHeight) - 0.025) * 4.2 + max(0.0, (s2 - desertHeight) - 0.055) * 2.8;
-        castShadow = clamp(1.0 - occ * mix(0.85, 0.45, smoothstep(0.08, 0.65, dot(N, L))), 0.16, 1.0);
+        float s1 = evalDesertHeight(normalize(dir + lTang * 0.020), normalize(warpedDir + lTang * 0.020), seedOff);
+        float occ = max(0.0, (s1 - desertHeight) - 0.025) * 4.0;
+        if (quality > 0.72) {
+          float s2 = evalDesertHeight(normalize(dir + lTang * 0.044), normalize(warpedDir + lTang * 0.044), seedOff);
+          occ += max(0.0, (s2 - desertHeight) - 0.055) * 2.4;
+        }
+        castShadow = clamp(1.0 - occ * mix(0.82, 0.42, smoothstep(0.08, 0.65, dot(N, L))), 0.20, 1.0);
       }
 
       // Exposed rock shading on steep mountain/plateau scarps
       float slope = clamp(1.0 - dot(shadeN, N), 0.0, 1.0);
-      float cliff = smoothstep(0.08, 0.36, slope) * massifMask;
+      float cliff = smoothstep(0.09, 0.38, slope) * massifMask;
       vec3 cliffCol = uBiome > 2.5 ? vec3(0.28, 0.11, 0.07)
                     : uBiome > 1.5 ? vec3(0.14, 0.24, 0.38)
                     : uBiome > 0.5 ? vec3(0.20, 0.18, 0.18)
                     : vec3(0.22, 0.20, 0.19);
-      albedo = mix(albedo, cliffCol, cliff * 0.40);
+      albedo = mix(albedo, cliffCol, cliff * 0.36);
     }
   }
   albedo *= reliefAO;
@@ -807,9 +972,9 @@ void main() {
     spec += pow(smoothstep(0.68, 0.96, sparkN), 2.4) * smoothstep(0.92, 0.995, ndh) * 0.62 * dayShadow;
   }
 
-  // Distinct cloud shadows on continents/oceans so thin clouds visibly float above ground
+  // Distinct cloud shadows on continents/oceans (skipped at low quality or far range)
   float cloudShadow = 1.0;
-  if (uBiome < 3.5 && uCloudOpacity > 0.02 && distRatio < 10.0 && dayShadow > 0.01) {
+  if (uBiome < 3.5 && uCloudOpacity > 0.02 && distRatio < 8.0 && dayShadow > 0.01 && quality > 0.35) {
     vec3 cSeedOff = vec3(
       fract((uSeed + 1.34) * 0.2143) * 29.0,
       fract((uSeed + 1.34) * 0.4721) * 29.0,
@@ -865,6 +1030,7 @@ const TERRAIN_PATCH_VERT = /* glsl */ `
 #include <logdepthbuf_pars_vertex>
 
 uniform vec3 uPlanetCenterWorld;
+uniform vec3 uDetailAnchorWorld;
 
 varying vec3 vUnitDir;
 varying vec3 vWorldNormal;
@@ -872,6 +1038,7 @@ varying vec3 vViewDir;
 varying vec3 vModelCol0;
 varying vec3 vModelCol1;
 varying vec3 vModelCol2;
+varying vec3 vDetailMeters;
 varying float vCamDist;
 
 void main() {
@@ -880,6 +1047,7 @@ void main() {
   vModelCol2 = vec3(0.0, 0.0, 1.0);
 
   vec4 worldPos = modelMatrix * vec4(position, 1.0);
+  vDetailMeters = worldPos.xyz - uDetailAnchorWorld;
   vec3 relPos = worldPos.xyz - uPlanetCenterWorld;
   vUnitDir = normalize(relPos);
   // Exact continuous world sphere normal guarantees 100% seamless Tier 2 -> Tier 1 & patch transitions
@@ -922,6 +1090,7 @@ uniform vec3 uSeedOff;
 uniform float uTime;
 uniform float uOpacity;
 uniform float uIsMobile;
+uniform float uQuality;
 
 varying vec3 vUnitDir;
 varying vec3 vWorldNormal;
@@ -937,9 +1106,11 @@ void main() {
   vec3 V = normalize(vViewDir);
   vec3 L = normalize(uSunDir);
   vec3 seedOff = uSeedOff;
+  float quality = clamp(uQuality, 0.0, 1.0);
+  float lowC = (uIsMobile > 0.5 || quality < 0.55) ? 1.0 : 0.0;
 
   vec3 p = dir * 3.2 + seedOff + vec3(uTime * 0.0022, 0.0, -uTime * 0.0014);
-  vec3 warp = (uIsMobile > 0.5
+  vec3 warp = (lowC > 0.5
     ? vec3(
         vnoise(p * 1.2) * 2.0 - 1.0,
         vnoise(p * 1.2 + vec3(3.7, -2.1, 4.4)) * 2.0 - 1.0,
@@ -949,24 +1120,30 @@ void main() {
         fbm2(p * 1.2),
         fbm2(p * 1.2 + vec3(3.7, -2.1, 4.4)),
         fbm2(p * 1.2 + vec3(-4.2, 1.9, -3.1))
-      )) * 0.62;
+      )) * 0.58;
 
-  float macro = uIsMobile > 0.5 ? fbm3(p + warp) : fbm4(p + warp);
+  float macro = quality < 0.38 ? fbm2(p + warp) : (lowC > 0.5 ? fbm3(p + warp) : fbm4(p + warp));
   float bandMod = 0.78 + 0.22 * cos(dir.y * 7.4);
-  if ((macro * 0.54 + 0.46) * bandMod + 0.46 < 0.50) discard;
+  if ((macro * 0.54 + 0.46) * bandMod + 0.46 < 0.51) discard;
 
-  float detail = uIsMobile > 0.5 ? fbm2(dir * 18.0 + warp * 2.2 + seedOff * 1.7) : fbm3(dir * 18.0 + warp * 2.2 + seedOff * 1.7);
-  float wisps = uIsMobile > 0.5
-    ? (vnoise(dir * 42.0 - warp * 2.0 - seedOff) * 2.0 - 1.0)
-    : fbm2(dir * 42.0 - warp * 2.0 - seedOff);
+  float detail = quality < 0.42
+    ? (vnoise(dir * 16.0 + warp * 2.0 + seedOff * 1.7) * 2.0 - 1.0)
+    : (lowC > 0.5 ? fbm2(dir * 18.0 + warp * 2.2 + seedOff * 1.7) : fbm3(dir * 18.0 + warp * 2.2 + seedOff * 1.7));
+  float wisps = quality < 0.45
+    ? 0.0
+    : (lowC > 0.5
+      ? (vnoise(dir * 38.0 - warp * 1.8 - seedOff) * 2.0 - 1.0)
+      : fbm2(dir * 38.0 - warp * 1.8 - seedOff));
 
-  // Higher cutoff keeps thin crisp cirrus/trade-wind ribbons separated from ocean & continents below
-  float density = (macro * 0.48 + detail * 0.30 + wisps * 0.22) * bandMod + 0.46;
-  float alpha = smoothstep(0.54, 0.76, density) * uOpacity * 0.82;
+  float density = (macro * 0.50 + detail * 0.32 + wisps * 0.18) * bandMod + 0.46;
+  float alpha = smoothstep(0.54, 0.76, density) * uOpacity * 0.80;
   if (alpha < 0.01) discard;
 
-  float sunDens = vnoise((dir + L * 0.018) * 18.0 + warp * 2.2 + seedOff * 1.7) * 2.0 - 1.0;
-  float cloudBump = clamp(1.0 + (detail - sunDens) * 0.90, 0.65, 1.20);
+  float cloudBump = 1.0;
+  if (quality > 0.40) {
+    float sunDens = vnoise((dir + L * 0.018) * 18.0 + warp * 2.2 + seedOff * 1.7) * 2.0 - 1.0;
+    cloudBump = clamp(1.0 + (detail - sunDens) * 0.82, 0.68, 1.18);
+  }
 
   float sunDot = dot(N, L);
   float lit = smoothstep(-0.14, 0.32, sunDot);
@@ -976,7 +1153,7 @@ void main() {
   float silverLining = edgeMask * pow(max(0.0, dot(-V, L)), 6.0) * (0.35 + 0.65 * lit);
 
   vec3 nightCloud = vec3(0.008, 0.012, 0.022);
-  vec3 dayCloud = uSunColor * 0.92 * mix(0.76, 1.0, smoothstep(0.54, 0.78, density)) * cloudBump + uSunColor * silverLining * 0.75;
+  vec3 dayCloud = uSunColor * 0.92 * mix(0.76, 1.0, smoothstep(0.54, 0.78, density)) * cloudBump + uSunColor * silverLining * 0.72;
   vec3 cloudBase = mix(nightCloud, dayCloud, lit);
   cloudBase += vec3(1.0, 0.44, 0.18) * twilight * (0.24 + edgeMask * 0.18);
 
@@ -1023,6 +1200,141 @@ export function computePlanetAtmosphereFactor(params: PlanetParams): number {
   return 0.0;
 }
 
+// Multi-layer diveable Gas Giant 3D cloud deck shader (cirrus tops -> cumulus mid-deck -> deep storm abyss)
+const GAS_CLOUD_LAYER_VERT = /* glsl */ `
+#include <common>
+#include <logdepthbuf_pars_vertex>
+
+uniform vec3 uDetailAnchorWorld;
+
+varying vec3 vUnitDir;
+varying vec3 vWorldNormal;
+varying vec3 vViewDir;
+varying vec3 vDetailMeters;
+varying float vCamDist;
+
+void main() {
+  vUnitDir = normalize(position);
+  vec4 worldPos = modelMatrix * vec4(position, 1.0);
+  vDetailMeters = worldPos.xyz - uDetailAnchorWorld;
+  vWorldNormal = normalize(mat3(modelMatrix) * normal);
+  vec3 toCam = cameraPosition - worldPos.xyz;
+  vCamDist = length(toCam);
+  vViewDir = toCam / max(vCamDist, 1e-4);
+  gl_Position = projectionMatrix * viewMatrix * worldPos;
+  #include <logdepthbuf_vertex>
+}
+`;
+
+const GAS_CLOUD_LAYER_FRAG = /* glsl */ `
+#include <common>
+#include <logdepthbuf_pars_fragment>
+
+uniform vec3 uSunDir;
+uniform vec3 uSunColor;
+uniform vec3 uSeedOff;
+uniform vec3 uDetailAnchorTile;
+uniform float uPaletteVariant;
+uniform float uLayerIndex; // 0 = upper cirrus, 1 = mid cumulus deck, 2 = deep storm abyss
+uniform float uTime;
+uniform float uOpacity;
+uniform float uQuality;
+
+varying vec3 vUnitDir;
+varying vec3 vWorldNormal;
+varying vec3 vViewDir;
+varying vec3 vDetailMeters;
+varying float vCamDist;
+
+${SHARED_NOISE_GLSL}
+
+void main() {
+  #include <logdepthbuf_fragment>
+  if (uOpacity <= 0.005) discard;
+
+  // Silky fade right around camera so punching through each cloud layer never clips hard polygons
+  float nearPunchFade = smoothstep(850.0, 5800.0, vCamDist);
+  if (nearPunchFade <= 0.005) discard;
+
+  vec3 dir = normalize(vUnitDir);
+  vec3 N = normalize(vWorldNormal);
+  vec3 V = normalize(vViewDir);
+  vec3 L = normalize(uSunDir);
+
+  float windDir = uLayerIndex < 0.5 ? 1.0 : uLayerIndex < 1.5 ? -0.85 : 0.65;
+  vec3 drift = vec3(uTime * 0.0032 * windDir, 0.0, -uTime * 0.0021 * windDir);
+  vec3 pBand = vec3(dir.x * 3.8, dir.y * (10.5 + uLayerIndex * 2.5), dir.z * 3.8) + uSeedOff + drift;
+  float warp = fbm2(pBand);
+  float bands = 0.5 + 0.5 * sin(dir.y * (12.0 + uLayerIndex * 4.0) + warp * 2.4 + uLayerIndex * 1.9);
+
+  // Close-range billowing cloud texture in world meters so cloud decks look crisp up close!
+  float billow = 0.0;
+  float wNear = 1.0 - smoothstep(14000.0, 140000.0, vCamDist);
+  if (wNear > 0.02) {
+    vec3 mDrift = vDetailMeters + vec3(uTime * 28.0 * windDir, 0.0, -uTime * 19.0 * windDir);
+    vec4 b1 = vnoiseAnchoredGrad(mDrift, uDetailAnchorTile, 1024.0, vec3(11.0 + uLayerIndex * 17.0, 7.0, 23.0));
+    billow += b1.x * 0.52;
+    if (vCamDist < 42000.0 && uQuality > 0.25) {
+      vec4 b2 = vnoiseAnchoredGrad(mDrift * 1.0, uDetailAnchorTile, 256.0, vec3(37.0 + uLayerIndex * 13.0, 19.0, 5.0));
+      billow += b2.x * 0.34 * (1.0 - smoothstep(5000.0, 42000.0, vCamDist));
+    }
+    billow *= wNear;
+  }
+
+  float cloudField = bands * 0.58 + (warp * 0.5 + 0.5) * 0.42 + billow * 0.36;
+  // Upper cirrus has wide open rifts; mid cumulus has dramatic canyon gaps; deep storm is thick & brooding
+  float loCut = uLayerIndex < 0.5 ? 0.46 : uLayerIndex < 1.5 ? 0.36 : 0.22;
+  float hiCut = uLayerIndex < 0.5 ? 0.80 : uLayerIndex < 1.5 ? 0.72 : 0.62;
+  float density = smoothstep(loCut, hiCut, cloudField);
+  if (density <= 0.01) discard;
+
+  // Palette-matched cloud strata colors that deepen naturally with altitude
+  vec3 cTop;
+  vec3 cDeep;
+  if (uPaletteVariant < 0.5) {
+    cTop = vec3(0.90, 0.78, 0.60);
+    cDeep = vec3(0.36, 0.16, 0.08);
+  } else if (uPaletteVariant < 1.5) {
+    cTop = vec3(0.76, 0.88, 0.98);
+    cDeep = vec3(0.06, 0.18, 0.44);
+  } else if (uPaletteVariant < 2.5) {
+    cTop = vec3(0.86, 0.80, 0.66);
+    cDeep = vec3(0.30, 0.24, 0.18);
+  } else if (uPaletteVariant < 3.5) {
+    cTop = vec3(0.68, 0.88, 0.82);
+    cDeep = vec3(0.05, 0.22, 0.26);
+  } else if (uPaletteVariant < 4.5) {
+    cTop = vec3(0.80, 0.66, 0.88);
+    cDeep = vec3(0.16, 0.09, 0.30);
+  } else {
+    cTop = vec3(0.86, 0.46, 0.22);
+    cDeep = vec3(0.18, 0.06, 0.04);
+  }
+
+  float depthT = uLayerIndex * 0.42;
+  vec3 baseCol = mix(cTop, cDeep, clamp(depthT + (1.0 - density) * 0.28, 0.0, 0.92));
+
+  float sunDot = dot(N, L);
+  float lit = smoothstep(-0.24, 0.34, sunDot);
+  float depthAtten = uLayerIndex < 0.5 ? 1.0 : uLayerIndex < 1.5 ? 0.76 : 0.48;
+  float forwardScatter = pow(max(0.0, dot(-V, L)), 4.5) * (1.0 - density * 0.55) * 0.45 * lit;
+  vec3 col = baseCol * uSunColor * (0.04 + 0.96 * lit * depthAtten) + uSunColor * forwardScatter * baseCol;
+
+  // Subtle deep sheet-lightning flashes inside the deepest storm deck
+  if (uLayerIndex > 1.5) {
+    float cell = vnoise(dir * 18.0 + vec3(floor(uTime * 1.6) * 3.7, 0.0, -floor(uTime * 1.6) * 2.1));
+    float pulse = pow(smoothstep(0.82, 0.98, cell), 2.5) * (0.5 + 0.5 * sin(uTime * 19.0 + dir.x * 22.0));
+    col += mix(vec3(0.85, 0.72, 1.0), vec3(1.0, 0.65, 0.35), step(4.5, uPaletteVariant)) * pulse * 0.85;
+  }
+
+  // Soft rim softening at grazing sphere angles
+  float grazing = smoothstep(0.02, 0.26, abs(dot(N, V)));
+  float alpha = density * uOpacity * nearPunchFade * mix(0.62, 1.0, grazing);
+  if (alpha < 0.008) discard;
+  gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.94));
+}
+`;
+
 export function createOrbitalPlanetMaterial(
   params: PlanetParams,
   sunColorHex = 0xfff3dd,
@@ -1033,6 +1345,8 @@ export function createOrbitalPlanetMaterial(
     vertexShader: ORBITAL_PLANET_VERT,
     fragmentShader: ORBITAL_PLANET_FRAG,
     uniforms: {
+      uDetailAnchorWorld: { value: new THREE.Vector3() },
+      uDetailAnchorTile: { value: new THREE.Vector3() },
       uSunDir: { value: new THREE.Vector3(0.68, 0.24, -0.69).normalize() },
       uSunColor: { value: new THREE.Color(sunColorHex) },
       uAtmoColor: { value: new THREE.Color(params.atmosphereColor) },
@@ -1046,8 +1360,10 @@ export function createOrbitalPlanetMaterial(
       uGasDiveFade: { value: 1.0 },
       uIsMobile: { value: isMobile ? 1.0 : 0.0 },
       uHasAtmo: { value: computePlanetAtmosphereFactor(params) },
+      uQuality: { value: isMobile ? 0.52 : 0.85 },
     },
-    transparent: params.biome === 'gas-giant',
+    // Keep gas giants opaque until actually diving so GPU early-Z avoids full-screen alpha overdraw!
+    transparent: false,
     fog: false,
   });
 }
@@ -1064,6 +1380,8 @@ export function createTerrainPatchMaterial(
     fragmentShader: ORBITAL_PLANET_FRAG,
     uniforms: {
       uPlanetCenterWorld: planetCenterUniform,
+      uDetailAnchorWorld: { value: new THREE.Vector3() },
+      uDetailAnchorTile: { value: new THREE.Vector3() },
       uSunDir: { value: new THREE.Vector3(0.68, 0.24, -0.69).normalize() },
       uSunColor: { value: new THREE.Color(sunColorHex) },
       uAtmoColor: { value: new THREE.Color(params.atmosphereColor) },
@@ -1077,7 +1395,36 @@ export function createTerrainPatchMaterial(
       uGasDiveFade: { value: 1.0 },
       uIsMobile: { value: isMobile ? 1.0 : 0.0 },
       uHasAtmo: { value: computePlanetAtmosphereFactor(params) },
+      uQuality: { value: isMobile ? 0.52 : 0.85 },
     },
+    fog: false,
+  });
+}
+
+export function createGasCloudLayerMaterial(
+  params: PlanetParams,
+  layerIndex: 0 | 1 | 2,
+  sunColorHex = 0xfff3dd,
+): THREE.ShaderMaterial {
+  const paletteVariant = Math.abs(params.seed % 6);
+  return new THREE.ShaderMaterial({
+    vertexShader: GAS_CLOUD_LAYER_VERT,
+    fragmentShader: GAS_CLOUD_LAYER_FRAG,
+    uniforms: {
+      uDetailAnchorWorld: { value: new THREE.Vector3() },
+      uDetailAnchorTile: { value: new THREE.Vector3() },
+      uSunDir: { value: new THREE.Vector3(0.68, 0.24, -0.69).normalize() },
+      uSunColor: { value: new THREE.Color(sunColorHex) },
+      uSeedOff: { value: computeSeedOffset(params.seed + layerIndex * 191) },
+      uPaletteVariant: { value: paletteVariant },
+      uLayerIndex: { value: layerIndex },
+      uTime: { value: 0 },
+      uOpacity: { value: 0 },
+      uQuality: { value: 0.85 },
+    },
+    side: THREE.DoubleSide,
+    transparent: true,
+    depthWrite: false,
     fog: false,
   });
 }
@@ -1103,6 +1450,7 @@ export function createCloudShaderMaterial(
       uTime: { value: 0 },
       uOpacity: { value: params.cloudOpacity },
       uIsMobile: { value: isMobile ? 1.0 : 0.0 },
+      uQuality: { value: isMobile ? 0.52 : 0.85 },
     },
     transparent: true,
     depthWrite: false,

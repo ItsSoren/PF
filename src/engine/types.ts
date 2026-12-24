@@ -1,6 +1,7 @@
 import type { HierarchicalCoords, IntVec3 } from './coordinates';
 
 export type FlightMode = 'maneuver' | 'cruise' | 'brake' | 'hyperspace';
+export type SpeedMode = 'slow' | 'fast';
 export type TargetKind = 'planet' | 'moon' | 'star' | 'galaxy' | 'ally' | 'enemy' | 'wreck' | 'asteroid';
 export type HyperspacePhase = 'idle' | 'charge' | 'tunnel' | 'exit';
 export type CameraMode = 'chase' | 'cockpit';
@@ -101,8 +102,9 @@ export interface MapSnapshot {
 
 export interface TacticalScreenMarker {
   id: string;
-  kind: 'enemy' | 'aerial' | 'wreck' | 'asteroid' | 'salvage' | 'weakpoint';
+  kind: 'enemy' | 'aerial' | 'wreck' | 'asteroid' | 'salvage' | 'weakpoint' | 'ally_fighter';
   label: string;
+  classTag?: string;
   distanceLabel: string;
   onScreen: boolean;
   screenX: number;
@@ -120,7 +122,7 @@ export interface TacticalScreenMarker {
 export interface RadarTacticalBlip {
   x: number; // local offset from ship in meters
   z: number;
-  kind: 'enemy' | 'aerial' | 'wreck' | 'asteroid' | 'salvage';
+  kind: 'enemy' | 'aerial' | 'wreck' | 'asteroid' | 'salvage' | 'ally_fighter';
 }
 
 export type SectorThreat = 'peaceful' | 'contested' | 'pirate';
@@ -249,6 +251,11 @@ export interface FlightTelemetry {
   isCarrier?: boolean;
   autoSlowdown?: boolean;   // true when approaching a destination automatically tapers speed
   nearEntityMode?: 'none' | 'player' | 'combat';
+  speedMode?: SpeedMode;
+  activeModeLabel?: string;
+  targetEtaLabel?: string;
+  targetEtaSec?: number | null;
+  approachBraking?: boolean;
   perf?: PerfMetrics;
 }
 

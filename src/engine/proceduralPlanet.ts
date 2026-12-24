@@ -12,6 +12,7 @@ import {
 } from './planetNoise';
 import {
   createCloudShaderMaterial,
+  createGasCloudLayerMaterial,
   createOrbitalPlanetMaterial,
   createTerrainPatchMaterial,
 } from './gpuPlanetShader';
@@ -126,8 +127,8 @@ function astNoise3(x: number, y: number, z: number, seed: number): number {
  * 0 = elongated fractured slab, 1 = cratered potato monolith, 2 = angular icy shard
  */
 function createSculptedAsteroidGeo(variant: 0 | 1 | 2, seed: number, isMobile: boolean): THREE.BufferGeometry {
-  const segW = isMobile ? 14 : 18;
-  const segH = isMobile ? 10 : 14;
+  const segW = isMobile ? 7 : 9;
+  const segH = isMobile ? 6 : 7;
   const geo = new THREE.SphereGeometry(1, segW, segH);
   const pos = geo.attributes.position as THREE.BufferAttribute;
   const s = seed + variant * 131 + 17;
@@ -568,6 +569,7 @@ export class ProceduralPlanet {
   public readonly group: THREE.Group;
   public readonly atmosphereThickness: number;
   public readonly hasAtmosphere: boolean;
+  public readonly gasDeckStep: number;
 
   private readonly isMobile: boolean;
   private readonly maxLevel: number;
@@ -584,6 +586,19 @@ export class ProceduralPlanet {
   // Tier 2: Pure GPU 3D procedural orbital sphere (zero CPU baking, zero VRAM bloat, infinite resolution)
   private simplifiedMesh: THREE.Mesh;
   private orbitalMat: THREE.ShaderMaterial;
+
+  // Concentric multi-layer diveable cloud decks for gas giants (zero cost from orbit!)
+  private gasCloudLayers: Array<{
+    mesh: THREE.Mesh;
+    mat: THREE.ShaderMaterial;
+    radiusOffset: number;
+    baseOpacity: number;
+    rotSpeed: number;
+  }> = [];
+
+  // Precision-safe quantized 4096m lattice anchor for world-meter close-up detail
+  private detailAnchorTile = new THREE.Vector3();
+  private detailAnchorWorld = new THREE.Vector3();
 
   // Shared planetary atmosphere (continuous Rayleigh Fresnel shader), GPU 3D clouds, night lights, and shadowed rings
   private cloudMesh: THREE.Mesh | null = null;
@@ -603,8 +618,10 @@ export class ProceduralPlanet {
   private ringMesh: THREE.Mesh | null = null;
   private ringMat: THREE.ShaderMaterial | null = null;
   private ringAsteroidMeshes: THREE.InstancedMesh[] = [];
+  private ringAsteroidMaxCounts: number[] = [];
   private ringDustPoints: THREE.Points | null = null;
   private ringDustMat: THREE.ShaderMaterial | null = null;
+  private dynamicQuality = 1.0;
 
   // Tier 3: Permanent distant luminous point sprite (never disappears!)
   private pointSprite: THREE.Sprite;
@@ -654,14 +671,15 @@ export class ProceduralPlanet {
     this.params = params;
     this.coords = coords;
     this.isMobile = isMobile;
+    this.dynamicQuality = isMobile ? 0.55 : 0.88;
     this.workerPool = workerPool;
-    const idealLeafChord = isMobile ? 1050 : 620;
+    const idealLeafChord = isMobile ? 1200 : 720;
     const targetLevels = Math.ceil(
       Math.log2(Math.max(1, (Math.PI * 0.5 * params.radius) / idealLeafChord)),
     );
-    this.maxLevel = Math.min(isMobile ? 11 : 13, Math.max(params.isMoon ? 8 : 9, targetLevels));
-    this.patchResolution = isMobile ? 16 : 22;
-    this.maxActiveLeaves = isMobile ? 56 : 160;
+    this.maxLevel = Math.min(isMobile ? 10 : 12, Math.max(params.isMoon ? 7 : 8, targetLevels));
+    this.patchResolution = isMobile ? 14 : 18;
+    this.maxActiveLeaves = isMobile ? 38 : 92;
 
     this.group = new THREE.Group();
     this.group.name = `Body_${params.id}`;
@@ -677,8 +695,8 @@ export class ProceduralPlanet {
     // 2. Tier 2 Pure GPU 3D Procedural Orbital Sphere (zero CPU baking, zero VRAM bloat, infinite resolution)
     const simpGeo = new THREE.SphereGeometry(
       params.radius,
-      isMobile ? 42 : 72,
-      isMobile ? 30 : 48,
+      isMobile ? 36 : 56,
+      isMobile ? 24 : 38,
     );
     this.geometriesToDispose.push(simpGeo);
     this.orbitalMat = createOrbitalPlanetMaterial(params, sunColorHex, isMobile);
@@ -686,6 +704,50 @@ export class ProceduralPlanet {
     this.simplifiedMesh = new THREE.Mesh(simpGeo, this.orbitalMat);
     this.simplifiedMesh.renderOrder = 0;
     this.group.add(this.simplifiedMesh);
+
+    // 2b. Multi-layer concentric diveable cloud decks for gas giants (stay hidden from orbit -> 0 FPS overhead!)
+    this.gasDeckStep =
+      params.biome === 'gas-giant'
+        ? Math.max(28_000, Math.min(48_000, params.radius * 0.0022))
+        : 0;
+    if (params.biome === 'gas-giant' && this.gasDeckStep > 0) {
+      const deckSpecs: Array<{
+        layerIndex: 0 | 1 | 2;
+        offsetMult: number;
+        baseOpacity: number;
+        rotSpeed: number;
+        renderOrder: number;
+      }> = [
+        // Upper ammonia cirrus veil above main cloud tops
+        { layerIndex: 0, offsetMult: 0.72, baseOpacity: 0.56, rotSpeed: 0.0052, renderOrder: 2 },
+        // Mid-troposphere towering cumulus deck below main tops
+        { layerIndex: 1, offsetMult: -1.0, baseOpacity: 0.86, rotSpeed: -0.0034, renderOrder: 1 },
+        // Deep abyssal storm & lightning deck
+        { layerIndex: 2, offsetMult: -2.25, baseOpacity: 0.94, rotSpeed: 0.0022, renderOrder: 1 },
+      ];
+      for (const spec of deckSpecs) {
+        const radiusOffset = this.gasDeckStep * spec.offsetMult;
+        const deckGeo = new THREE.SphereGeometry(
+          params.radius + radiusOffset,
+          isMobile ? 28 : 42,
+          isMobile ? 18 : 28,
+        );
+        this.geometriesToDispose.push(deckGeo);
+        const deckMat = createGasCloudLayerMaterial(params, spec.layerIndex, sunColorHex);
+        this.materialsToDispose.push(deckMat);
+        const deckMesh = new THREE.Mesh(deckGeo, deckMat);
+        deckMesh.renderOrder = spec.renderOrder;
+        deckMesh.visible = false;
+        this.group.add(deckMesh);
+        this.gasCloudLayers.push({
+          mesh: deckMesh,
+          mat: deckMat,
+          radiusOffset,
+          baseOpacity: spec.baseOpacity,
+          rotSpeed: spec.rotSpeed,
+        });
+      }
+    }
 
     // 3. Night-side golden colony/outpost lights on oceanic habitable worlds
     if (params.biome === 'temperate-ocean') {
@@ -738,15 +800,15 @@ export class ProceduralPlanet {
       this.group.add(this.auroraMesh);
     }
 
-    // 4. Thin separated GPU 3D procedural cloud deck (realistic altitude separation from continents)
-    if (params.cloudOpacity > 0.02) {
+    // 4. Thin separated GPU 3D procedural cloud deck (strictly on solid worlds; gas giants already render turbulent cloud bands!)
+    if (params.biome !== 'gas-giant' && params.cloudOpacity > 0.02) {
       const clearance = Math.min(64_000, Math.max(18_000, params.radius * 0.0085));
       this.cloudAltitude = params.heightScale * 1.2 + clearance;
       const cloudRadius = params.radius + this.cloudAltitude;
       const cloudGeo = new THREE.SphereGeometry(
         cloudRadius,
-        isMobile ? 30 : 58,
-        isMobile ? 20 : 40,
+        isMobile ? 28 : 44,
+        isMobile ? 18 : 30,
       );
       this.geometriesToDispose.push(cloudGeo);
       this.cloudMat = createCloudShaderMaterial(params, sunColorHex, isMobile);
@@ -786,13 +848,13 @@ export class ProceduralPlanet {
               : 0xff8d4d,
       );
 
-      this.atmoBaseOuterIntensity = isGasGiant ? 0.30 : isDesert ? 0.28 : isIcyAtmo ? 0.22 : 0.52;
-      this.atmoBaseInnerIntensity = isGasGiant ? 0.16 : isDesert ? 0.15 : isIcyAtmo ? 0.12 : 0.30;
+      this.atmoBaseOuterIntensity = isGasGiant ? 0.28 : isDesert ? 0.26 : isIcyAtmo ? 0.20 : 0.48;
+      this.atmoBaseInnerIntensity = isGasGiant ? 0.14 : isDesert ? 0.13 : isIcyAtmo ? 0.10 : 0.26;
 
       const outerGeo = new THREE.SphereGeometry(
         params.radius * outerScale,
-        isMobile ? 48 : 64,
-        isMobile ? 32 : 44,
+        isMobile ? 28 : 40,
+        isMobile ? 18 : 28,
       );
       this.geometriesToDispose.push(outerGeo);
 
@@ -818,8 +880,8 @@ export class ProceduralPlanet {
 
       const innerGeo = new THREE.SphereGeometry(
         params.radius * 1.0045,
-        isMobile ? 48 : 64,
-        isMobile ? 32 : 44,
+        isMobile ? 26 : 38,
+        isMobile ? 18 : 26,
       );
       this.geometriesToDispose.push(innerGeo);
 
@@ -843,11 +905,11 @@ export class ProceduralPlanet {
       this.group.add(this.atmoInnerMesh);
     }
 
-    // 6. Real-time planet-shadowed icy ring system + instanced ring asteroid boulders
+    // 6. Real-time planet-shadowed icy ring system + lightweight instanced ring asteroid boulders
     if (params.hasRings) {
       const innerR = params.radius * params.ringInnerRatio;
       const outerR = params.radius * params.ringOuterRatio;
-      const ringGeo = makeRadialRingGeometry(innerR, outerR, isMobile ? 96 : 160);
+      const ringGeo = makeRadialRingGeometry(innerR, outerR, isMobile ? 72 : 112);
       this.geometriesToDispose.push(ringGeo);
       this.ringMat = new THREE.ShaderMaterial({
         vertexShader: RING_VERT,
@@ -872,17 +934,17 @@ export class ProceduralPlanet {
       this.ringMesh.renderOrder = 3;
       this.group.add(this.ringMesh);
 
-      // 3 distinct smooth-normal sculpted matte asteroid archetypes placed strictly inside active ring lanes
-      const totalRocks = isMobile ? 165 : 300;
+      // 3 distinct sculpted matte asteroid archetypes placed inside active ring lanes (lightweight poly budget)
+      const totalRocks = isMobile ? 84 : 150;
       const perVariant = Math.floor(totalRocks / 3);
       const rockMat = new THREE.MeshStandardMaterial({
         color: 0xffffff,
         map: rockAlbedoTex ?? null,
         bumpMap: rockBumpTex ?? sharedTextures.rockDetailBump,
-        bumpScale: 0.55,
+        bumpScale: 0.48,
         roughness: 0.90,
         metalness: 0.08,
-        envMapIntensity: 0.34,
+        envMapIntensity: 0.30,
       });
       this.materialsToDispose.push(rockMat);
 
@@ -902,19 +964,16 @@ export class ProceduralPlanet {
           const ang = rng.range(0, Math.PI * 2);
           const t = sampleGapAwareRingT(rng);
           const rad = innerR + ringSpan * t;
-          // Thin physically plausible ring plane thickness
           const thick = rng.range(-params.radius * 0.0045, params.radius * 0.0045);
           dummy.position.set(Math.cos(ang) * rad, thick, Math.sin(ang) * rad);
           dummy.rotation.set(rng.range(0, 6.28), rng.range(0, 6.28), rng.range(0, 6.28));
 
-          // Power-law asteroid size distribution (many small shards, rare monoliths)
           const sizeRoll = Math.pow(rng.nextFloat(), 2.2);
           const sc = baseScale * (0.28 + sizeRoll * 1.65);
           dummy.scale.set(sc * rng.range(0.84, 1.24), sc * rng.range(0.72, 1.1), sc * rng.range(0.84, 1.24));
           dummy.updateMatrix();
           inst.setMatrixAt(i, dummy.matrix);
 
-          // Restrained natural rocky/frost albedo tints (never blown-out white!)
           const icy = t > 0.66 ? rng.nextFloat() < 0.62 : rng.nextFloat() < 0.44;
           if (icy) {
             const g = rng.range(0.42, 0.64);
@@ -933,11 +992,12 @@ export class ProceduralPlanet {
         inst.rotation.x = 0.14;
         inst.visible = false;
         this.ringAsteroidMeshes.push(inst);
+        this.ringAsteroidMaxCounts.push(count);
         this.group.add(inst);
       }
 
       // Single-draw-call fine icy dust shimmer layer across ring lanes
-      const dustCount = isMobile ? 650 : 1200;
+      const dustCount = isMobile ? 280 : 520;
       const dPos = new Float32Array(dustCount * 3);
       const dCol = new Float32Array(dustCount * 3);
       const dSize = new Float32Array(dustCount);
@@ -1195,9 +1255,9 @@ export class ProceduralPlanet {
     const r = this.params.radius;
     const isSolid = this.params.biome !== 'gas-giant';
 
-    // Start async worker warm-up cleanly below 5.5 R, and only display Tier 1 Quadtree once
-    // fine LOD >= 2 patches are ready AND close (< 3.1 R) => ZERO hitch and ZERO pop!
-    const useQuadtree = allowQuadtreeLod && isSolid && realDist < r * 5.5;
+    // Progressive distance streaming: start async worker warm-up cleanly below 3.4 R,
+    // display Tier 1 Quadtree below 2.05 R once fine patches are ready => ZERO hitch and ZERO pop!
+    const useQuadtree = allowQuadtreeLod && isSolid && realDist < r * 3.4;
     const usePointOnly = realDist > r * 145;
     const showPointGlow = realDist > r * 42;
     const showBodyGlobe = !usePointOnly;
@@ -1208,6 +1268,9 @@ export class ProceduralPlanet {
       this.group.scale.setScalar(1);
       this.terrainGroup.visible = false;
       this.simplifiedMesh.visible = false;
+      for (let i = 0; i < this.gasCloudLayers.length; i++) {
+        this.gasCloudLayers[i].mesh.visible = false;
+      }
       if (this.cloudMesh) this.cloudMesh.visible = false;
       if (this.atmoOuterMesh) this.atmoOuterMesh.visible = false;
       if (this.atmoInnerMesh) this.atmoInnerMesh.visible = false;
@@ -1234,6 +1297,9 @@ export class ProceduralPlanet {
       if (!frustum.intersectsSphere(_cullSphere)) {
         this.simplifiedMesh.visible = false;
         this.terrainGroup.visible = false;
+        for (let i = 0; i < this.gasCloudLayers.length; i++) {
+          this.gasCloudLayers[i].mesh.visible = false;
+        }
         if (this.cloudMesh) this.cloudMesh.visible = false;
         if (this.atmoOuterMesh) this.atmoOuterMesh.visible = false;
         if (this.atmoInnerMesh) this.atmoInnerMesh.visible = false;
@@ -1253,13 +1319,11 @@ export class ProceduralPlanet {
 
     if (useQuadtree) {
       this.ensureLodInitialized();
-      const showQuadtreeNow =
-        (this.lodReadyForDisplay && realDist < r * 3.1) ||
-        (this.lodReadyForDisplay && realDist < r * 1.9);
+      const showQuadtreeNow = this.lodReadyForDisplay && realDist < r * 2.05;
       this.terrainGroup.visible = showQuadtreeNow;
       this.simplifiedMesh.visible = !showQuadtreeNow;
     } else {
-      if (this.lodInitialized && realDist > r * 7.2) {
+      if (this.lodInitialized && realDist > r * 4.6) {
         this.releaseLod();
       }
       this.terrainGroup.visible = false;
@@ -1269,13 +1333,37 @@ export class ProceduralPlanet {
     // Throttle non-critical distant uniform/animation churn (zero visual difference beyond 12 R)
     const syncHeavy = realDist < r * 12 || (this.updateTick & 3) === 0;
 
-    // Keep continuous planet center, sun lighting, and ocean shimmer synced across BOTH Tier 1 & Tier 2 shaders
+    // Relative camera altitude & precision-safe quantized 4096m lattice anchor for world-meter close-up detail
+    _relCam.set(
+      cameraLocalPos.x - _diff.x,
+      cameraLocalPos.y - _diff.y,
+      cameraLocalPos.z - _diff.z,
+    );
+    const camDist = _relCam.length();
+    const camAlt = camDist - r;
+    const anchorTx = Math.floor(_relCam.x / 4096);
+    const anchorTy = Math.floor(_relCam.y / 4096);
+    const anchorTz = Math.floor(_relCam.z / 4096);
+    this.detailAnchorTile.set(anchorTx, anchorTy, anchorTz);
+    this.detailAnchorWorld.set(
+      this.group.position.x + anchorTx * 4096 * shellScale,
+      this.group.position.y + anchorTy * 4096 * shellScale,
+      this.group.position.z + anchorTz * 4096 * shellScale,
+    );
+
+    // Keep continuous planet center, detail anchor, sun lighting, and ocean shimmer synced across BOTH Tier 1 & Tier 2 shaders
     this.planetCenterUniform.value.copy(this.group.position);
-    if (this.simplifiedMesh.visible && syncHeavy) {
-      (this.orbitalMat.uniforms.uSunDir.value as THREE.Vector3).copy(sunDir);
-      this.orbitalMat.uniforms.uTime.value = elapsed;
+    if (this.simplifiedMesh.visible) {
+      (this.orbitalMat.uniforms.uDetailAnchorTile.value as THREE.Vector3).copy(this.detailAnchorTile);
+      (this.orbitalMat.uniforms.uDetailAnchorWorld.value as THREE.Vector3).copy(this.detailAnchorWorld);
+      if (syncHeavy) {
+        (this.orbitalMat.uniforms.uSunDir.value as THREE.Vector3).copy(sunDir);
+        this.orbitalMat.uniforms.uTime.value = elapsed;
+      }
     }
     if (this.terrainGroup.visible) {
+      (this.terrainMat.uniforms.uDetailAnchorTile.value as THREE.Vector3).copy(this.detailAnchorTile);
+      (this.terrainMat.uniforms.uDetailAnchorWorld.value as THREE.Vector3).copy(this.detailAnchorWorld);
       (this.terrainMat.uniforms.uSunDir.value as THREE.Vector3).copy(sunDir);
       this.terrainMat.uniforms.uTime.value = elapsed;
     }
@@ -1300,7 +1388,8 @@ export class ProceduralPlanet {
         this.ringMat.uniforms.uTime.value = elapsed;
       }
     }
-    const showRocks = showBodyGlobe && realDist < r * 6.5;
+    const rockMaxRatio = 2.6 + this.dynamicQuality * 1.4;
+    const showRocks = showBodyGlobe && realDist < r * rockMaxRatio;
     if (this.ringAsteroidMeshes.length > 0) {
       for (let i = 0; i < this.ringAsteroidMeshes.length; i++) {
         const inst = this.ringAsteroidMeshes[i];
@@ -1311,48 +1400,94 @@ export class ProceduralPlanet {
       }
     }
     if (this.ringDustPoints && this.ringDustMat) {
-      const showDust = showBodyGlobe && realDist < r * 9.0;
+      const dustMaxRatio = 4.0 + this.dynamicQuality * 1.8;
+      const showDust = showBodyGlobe && realDist < r * dustMaxRatio;
       this.ringDustPoints.visible = showDust;
       if (showDust) {
         this.ringDustPoints.rotation.y = elapsed * 0.0018;
         this.ringDustMat.uniforms.uFade.value =
-          0.52 * THREE.MathUtils.clamp((r * 9.0 - realDist) / (r * 3.2), 0, 1);
+          0.46 * THREE.MathUtils.clamp((r * dustMaxRatio - realDist) / (r * 2.4), 0, 1);
       }
     }
     if (this.nightLightsMesh && this.nightLightsMat) {
-      const nlVisible = showBodyGlobe && realDist > r * 1.18 && realDist < r * 48;
+      const nlVisible = showBodyGlobe && this.dynamicQuality > 0.25 && realDist > r * 1.18 && realDist < r * 42;
       this.nightLightsMesh.visible = nlVisible;
       if (nlVisible && syncHeavy) {
         (this.nightLightsMat.uniforms.uSunDir.value as THREE.Vector3).copy(sunDir);
         const fade = THREE.MathUtils.clamp((realDist - r * 1.18) / (r * 0.45), 0, 1);
-        this.nightLightsMat.uniforms.uOpacity.value = 0.85 * fade;
+        this.nightLightsMat.uniforms.uOpacity.value = 0.82 * fade;
       }
     }
     if (this.auroraMesh && this.auroraMat) {
-      const aurVisible = showBodyGlobe && realDist > r * 1.06 && realDist < r * 50;
+      const aurVisible = showBodyGlobe && this.dynamicQuality > 0.35 && realDist > r * 1.06 && realDist < r * 42;
       this.auroraMesh.visible = aurVisible;
       if (aurVisible && syncHeavy) {
         (this.auroraMat.uniforms.uSunDir.value as THREE.Vector3).copy(sunDir);
         this.auroraMat.uniforms.uTime.value = elapsed;
         const fade = THREE.MathUtils.clamp((realDist - r * 1.06) / (r * 0.3), 0, 1);
-        this.auroraMat.uniforms.uOpacity.value = 0.72 * fade;
+        this.auroraMat.uniforms.uOpacity.value = 0.68 * fade;
       }
     }
 
-    // Relative camera altitude for smooth cloud fade, gas dive dissolve, and atmosphere handoff
-    _relCam.set(
-      cameraLocalPos.x - _diff.x,
-      cameraLocalPos.y - _diff.y,
-      cameraLocalPos.z - _diff.z,
-    );
-    const camDist = _relCam.length();
-    const camAlt = camDist - r;
-
-    // Allow flying straight into gas giants: gently dissolve solid-looking outer shell below 1.045 R into volumetric fog
+    // Gas giants: stay opaque (early-Z!) from orbit, then seamlessly transition into diveable multi-layer cloud strata
     if (!isSolid) {
-      const diveFade = THREE.MathUtils.clamp((camDist - r * 0.96) / (r * 0.085), 0, 1);
-      this.orbitalMat.uniforms.uGasDiveFade.value = diveFade;
-      this.simplifiedMesh.visible = showBodyGlobe && diveFade > 0.015;
+      const step = Math.max(28_000, this.gasDeckStep);
+      const divingZone = camAlt < step * 0.92;
+      let mainFade = 1.0;
+      if (divingZone) {
+        // Smoothly parts right as the ship punches through the main cloud tops (alt ~ 0),
+        // then stays visible overhead (DoubleSide!) as a towering ceiling until deep below
+        const punchThrough = THREE.MathUtils.clamp((Math.abs(camAlt) - 700) / 5_400, 0.24, 1.0);
+        const ceilingFade =
+          camAlt < -step * 1.15
+            ? THREE.MathUtils.clamp(1 - (-camAlt - step * 1.15) / (step * 1.05), 0, 1)
+            : 1.0;
+        const entrySoften = THREE.MathUtils.clamp((camAlt - step * 0.25) / (step * 0.67), 0, 1);
+        mainFade = THREE.MathUtils.lerp(0.84 * punchThrough * ceilingFade, 1.0, entrySoften);
+      }
+      this.orbitalMat.uniforms.uGasDiveFade.value = mainFade;
+      const needAlpha = divingZone;
+      const targetSide = divingZone ? THREE.DoubleSide : THREE.FrontSide;
+      if (
+        this.orbitalMat.transparent !== needAlpha ||
+        this.orbitalMat.side !== targetSide ||
+        this.orbitalMat.depthWrite !== !needAlpha
+      ) {
+        this.orbitalMat.transparent = needAlpha;
+        this.orbitalMat.side = targetSide;
+        this.orbitalMat.depthWrite = !needAlpha;
+        this.orbitalMat.needsUpdate = true;
+      }
+      this.simplifiedMesh.visible = showBodyGlobe && mainFade > 0.015;
+
+      // Concentric multi-layer cloud decks: completely disabled from orbit, progressively revealed when diving
+      const showCloudDecks = showBodyGlobe && camAlt < step * 3.2;
+      for (let i = 0; i < this.gasCloudLayers.length; i++) {
+        const layer = this.gasCloudLayers[i];
+        if (!showCloudDecks) {
+          layer.mesh.visible = false;
+          continue;
+        }
+        const layerDist = Math.abs(camAlt - layer.radiusOffset);
+        // Upper cirrus veil fades in as you approach; inner decks reveal as you descend near the cloud tops
+        const approachGate =
+          i === 0
+            ? THREE.MathUtils.clamp((step * 3.1 - camAlt) / (step * 1.45), 0, 1)
+            : i === 1
+              ? THREE.MathUtils.clamp((step * 1.35 - camAlt) / (step * 1.15), 0, 1)
+              : THREE.MathUtils.clamp((step * 0.25 - camAlt) / (step * 1.15), 0, 1);
+        const spanFade = THREE.MathUtils.clamp(1 - layerDist / (step * 2.15), 0, 1);
+        const layerOpacity = layer.baseOpacity * approachGate * (0.25 + 0.75 * spanFade);
+        layer.mesh.visible = layerOpacity > 0.015;
+        if (layer.mesh.visible) {
+          layer.mesh.rotation.y = elapsed * layer.rotSpeed;
+          (layer.mat.uniforms.uDetailAnchorTile.value as THREE.Vector3).copy(this.detailAnchorTile);
+          (layer.mat.uniforms.uDetailAnchorWorld.value as THREE.Vector3).copy(this.detailAnchorWorld);
+          (layer.mat.uniforms.uSunDir.value as THREE.Vector3).copy(sunDir);
+          layer.mat.uniforms.uTime.value = elapsed;
+          layer.mat.uniforms.uOpacity.value = layerOpacity;
+        }
+      }
     }
 
     // Smooth GPU 3D cloud deck fade (dissolves cleanly before camera enters deck during rapid descent)
@@ -1363,7 +1498,7 @@ export class ProceduralPlanet {
         0,
         1,
       );
-      const farCloudFade = THREE.MathUtils.clamp((r * 52 - realDist) / (r * 14), 0, 1);
+      const farCloudFade = THREE.MathUtils.clamp((r * 44 - realDist) / (r * 12), 0, 1);
       this.cloudMesh.visible = showBodyGlobe && approachFade > 0.02 && farCloudFade > 0.02;
       if (this.cloudMesh.visible) {
         this.cloudMesh.rotation.y = elapsed * 0.0045;
@@ -1389,7 +1524,9 @@ export class ProceduralPlanet {
     }
     if (this.atmoInnerMesh && this.atmoInnerMat) {
       const innerAltFade = THREE.MathUtils.clamp((camAlt - atmoH * 0.55) / (atmoH * 0.75), 0, 1);
-      this.atmoInnerMesh.visible = showBodyGlobe && distFade > 0.01 && innerAltFade > 0.01;
+      // Skip inner additive atmosphere pass at low quality tiers to cut full-screen overdraw in half
+      this.atmoInnerMesh.visible =
+        this.dynamicQuality >= 0.42 && showBodyGlobe && distFade > 0.01 && innerAltFade > 0.01;
       if (this.atmoInnerMesh.visible) {
         (this.atmoInnerMat.uniforms.uSunDir.value as THREE.Vector3).copy(sunDir);
         this.atmoInnerMat.uniforms.uIntensity.value =
@@ -1397,11 +1534,11 @@ export class ProceduralPlanet {
       }
     }
 
-    // Active Quadtree LOD subdivision
+    // Active Quadtree LOD subdivision (progressive altitude-gated depth + quality-scaled budget)
     if (!useQuadtree) return realDist;
 
     const now = performance.now();
-    const evalInterval = this.isMobile ? 220 : 95;
+    const evalInterval = this.isMobile || this.dynamicQuality < 0.5 ? 240 : 120;
     if (now - this.lastLodEvalTime < evalInterval) return realDist;
     this.lastLodEvalTime = now;
 
@@ -1413,9 +1550,31 @@ export class ProceduralPlanet {
     const camDirLen = camDist || 1;
     _tmpDir.copy(_relCam).divideScalar(camDirLen);
 
-    // Sharper subdivision threshold for crisp HD terrain contours from orbit to grazing altitude
-    const splitRatio = this.isMobile ? 0.82 : 0.68;
-    const mergeRatio = splitRatio * 1.42;
+    const altitudeRatio = Math.max(0, (camDist - r) / Math.max(1, r));
+    const qualityMaxCap =
+      this.dynamicQuality < 0.35
+        ? Math.max(5, this.maxLevel - 2)
+        : this.dynamicQuality < 0.65
+          ? Math.max(6, this.maxLevel - 1)
+          : this.maxLevel;
+    const progressiveLevelCap =
+      altitudeRatio > 1.2
+        ? Math.min(qualityMaxCap, 3)
+        : altitudeRatio > 0.45
+          ? Math.min(qualityMaxCap, 5)
+          : altitudeRatio > 0.16
+            ? Math.min(qualityMaxCap, 7)
+            : altitudeRatio > 0.045
+              ? Math.min(qualityMaxCap, 9)
+              : qualityMaxCap;
+
+    const activeLeafBudget = Math.max(
+      20,
+      Math.round(this.maxActiveLeaves * (0.38 + 0.62 * this.dynamicQuality)),
+    );
+
+    const splitRatio = this.isMobile || this.dynamicQuality < 0.5 ? 0.90 : 0.74;
+    const mergeRatio = splitRatio * 1.44;
 
     let leafCount = 0;
     let maxLod = 0;
@@ -1431,17 +1590,18 @@ export class ProceduralPlanet {
       const minHorizonDot = node.level === 0 ? -1 : -0.14 - Math.min(0.65, node.chordSize / r);
       const facingCamera = dotHorizon > minHorizonDot || effDist < node.chordSize * 1.85;
 
-      const nearShipBoost = effDist < node.chordSize * 1.15 && node.level < this.maxLevel;
-      const withinBudget = leafCount < this.maxActiveLeaves || nearShipBoost;
+      const nearShipBoost = effDist < node.chordSize * 1.15 && node.level < progressiveLevelCap;
+      const withinBudget = leafCount < activeLeafBudget || nearShipBoost;
 
       const wantSplit =
         facingCamera &&
-        node.level < this.maxLevel &&
+        node.level < progressiveLevelCap &&
         node.chordSize / effDist > splitRatio &&
         withinBudget;
 
       const wantMerge =
         !facingCamera ||
+        node.level > progressiveLevelCap ||
         node.chordSize / effDist < 1 / mergeRatio;
 
       if (!node.mesh && !node.pending && (node.level === 0 || !wantSplit)) {
@@ -1517,9 +1677,10 @@ export class ProceduralPlanet {
   }
 
   public getAltitudeInfo(origin: HierarchicalCoords, shipLocalPos: THREE.Vector3): PlanetAltitudeInfo {
-    // Reuse cached height-noise sample when origin is unchanged and query point moved negligibly
+    // Reuse cached height-noise sample when origin is unchanged, safely above terrain, and query point moved negligibly
     if (
       this.lastAltValid &&
+      this.altInfo.altitudeAboveSurface >= 250 &&
       this.lastAltOx === origin.system.x &&
       this.lastAltOy === origin.system.y &&
       this.lastAltOz === origin.system.z &&
@@ -1531,7 +1692,7 @@ export class ProceduralPlanet {
       const dpy = shipLocalPos.y - this.lastAltPy;
       const dpz = shipLocalPos.z - this.lastAltPz;
       const moveSq = dpx * dpx + dpy * dpy + dpz * dpz;
-      const thresh = this.altInfo.altitudeAboveSurface > 1200 ? 64 : 2.25;
+      const thresh = this.altInfo.altitudeAboveSurface > 1200 ? 64 : 4;
       if (moveSq <= thresh) {
         this.altInfo.activePatches = this.activePatches;
         this.altInfo.maxActiveLod = this.maxActiveLod;
@@ -1654,6 +1815,26 @@ export class ProceduralPlanet {
     if (this.orbitalMat.uniforms.uIsMobile) this.orbitalMat.uniforms.uIsMobile.value = val;
     if (this.terrainMat.uniforms.uIsMobile) this.terrainMat.uniforms.uIsMobile.value = val;
     if (this.cloudMat?.uniforms.uIsMobile) this.cloudMat.uniforms.uIsMobile.value = val;
+  }
+
+  public setDynamicQuality(level: number): void {
+    const q = THREE.MathUtils.clamp(level, 0, 1);
+    this.dynamicQuality = q;
+    if (this.orbitalMat.uniforms.uQuality) this.orbitalMat.uniforms.uQuality.value = q;
+    if (this.terrainMat.uniforms.uQuality) this.terrainMat.uniforms.uQuality.value = q;
+    if (this.cloudMat?.uniforms.uQuality) this.cloudMat.uniforms.uQuality.value = q;
+    for (let i = 0; i < this.gasCloudLayers.length; i++) {
+      if (this.gasCloudLayers[i].mat.uniforms.uQuality) {
+        this.gasCloudLayers[i].mat.uniforms.uQuality.value = q;
+      }
+    }
+    const rockFactor = 0.28 + 0.72 * q;
+    for (let i = 0; i < this.ringAsteroidMeshes.length; i++) {
+      const maxCount = this.ringAsteroidMaxCounts[i] ?? 0;
+      if (maxCount > 0) {
+        this.ringAsteroidMeshes[i].count = Math.max(6, Math.round(maxCount * rockFactor));
+      }
+    }
   }
 
   public dispose(): void {

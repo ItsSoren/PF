@@ -224,6 +224,7 @@ const GALACTIC_STAR_FRAG = /* glsl */ `
 #include <common>
 #include <logdepthbuf_pars_fragment>
 
+uniform float uQuality;
 varying vec3 vColor;
 varying float vTwinkle;
 varying float vBright;
@@ -236,14 +237,16 @@ void main() {
 
   float halo = exp(-r2 * 5.2);
   float core = exp(-r2 * 22.0);
-  // Subtle diffraction spikes strictly on the brightest hero stars
-  float spikeX = exp(-abs(uv.y) * 30.0) * exp(-abs(uv.x) * 5.2);
-  float spikeY = exp(-abs(uv.x) * 30.0) * exp(-abs(uv.y) * 5.2);
-  float spikes = (spikeX + spikeY) * vBright * 0.42;
+  float spikes = 0.0;
+  if (uQuality > 0.42 && vBright > 0.08) {
+    float spikeX = exp(-abs(uv.y) * 30.0) * exp(-abs(uv.x) * 5.2);
+    float spikeY = exp(-abs(uv.x) * 30.0) * exp(-abs(uv.y) * 5.2);
+    spikes = (spikeX + spikeY) * vBright * 0.36;
+  }
 
-  float hdrBoost = 1.0 + vBright * 0.72;
-  vec3 col = (vColor * (halo * 0.80 + spikes) + vec3(1.0) * core * 0.86) * hdrBoost;
-  float alpha = clamp((halo * 0.88 + core * 0.56 + spikes * 0.78) * vTwinkle, 0.0, 1.0);
+  float hdrBoost = 1.0 + vBright * 0.62;
+  vec3 col = (vColor * (halo * 0.78 + spikes) + vec3(1.0) * core * 0.84) * hdrBoost;
+  float alpha = clamp((halo * 0.84 + core * 0.56 + spikes * 0.72) * vTwinkle, 0.0, 1.0);
   gl_FragColor = vec4(col * alpha, alpha);
 }
 `;
@@ -520,9 +523,11 @@ export class StarSystemManager {
   private hostStarCoronaOuter: THREE.Sprite | null = null;
   private hostStarCoronaInner: THREE.Sprite | null = null;
   private hostStarAnamorphic: THREE.Sprite | null = null;
+  private hostStarFlareMesh: THREE.Mesh | null = null;
   private anamorphicTex: THREE.CanvasTexture;
   private hostStarRenderPos = new THREE.Vector3();
   private hostStarRealDist = 1e7;
+  private dynamicQuality = 0.85;
 
   private neighborGroup: THREE.Group;
   private galacticPoints: THREE.Points | null = null;
@@ -584,6 +589,7 @@ export class StarSystemManager {
       this.hostStarGroup = null;
       this.hostStarMat = null;
       this.hostStarFlareMat = null;
+      this.hostStarFlareMesh = null;
       this.hostStarCoronaInner = null;
       this.hostStarCoronaOuter = null;
       this.hostStarAnamorphic = null;
@@ -671,6 +677,7 @@ export class StarSystemManager {
     this.hostStarFlareMat = flareMat;
     const flareMesh = new THREE.Mesh(flareGeo, flareMat);
     flareMesh.renderOrder = 1;
+    this.hostStarFlareMesh = flareMesh;
     starGroup.add(flareMesh);
 
     const innerCoronaMat = new THREE.SpriteMaterial({
@@ -797,6 +804,7 @@ export class StarSystemManager {
       uniforms: {
         uPixelRatio: { value: dpr },
         uTime: { value: 0 },
+        uQuality: { value: this.dynamicQuality },
       },
       vertexColors: true,
       transparent: true,
@@ -814,6 +822,8 @@ export class StarSystemManager {
     starPoints.renderOrder = -990;
     this.galacticPoints = starPoints;
     this.neighborGroup.add(starPoints);
+
+    this.applyDynamicQualityToScene();
 
     return spec;
   }
@@ -910,7 +920,7 @@ export class StarSystemManager {
         closestBody = p;
       }
 
-      if (p.params.biome !== 'gas-giant' && centerDist < p.params.radius * 5.5) {
+      if (p.params.biome !== 'gas-giant' && centerDist < p.params.radius * 3.5) {
         const score = centerDist / p.params.radius;
         if (score < closestSolidScore) {
           closestSolidScore = score;
@@ -1363,8 +1373,37 @@ export class StarSystemManager {
   public setQualityMode(mode: QualityMode, isMobileDevice: boolean): void {
     const low = mode === 'eco' || (mode === 'auto' && isMobileDevice);
     this.isMobile = low;
+    const baseLevel = mode === 'eco' ? 0.2 : mode === 'high' ? 1.0 : isMobileDevice ? 0.55 : 0.85;
+    this.dynamicQuality = baseLevel;
     for (let i = 0; i < this.planets.length; i++) {
       this.planets[i].setLowQualityShader(low);
+    }
+    this.applyDynamicQualityToScene();
+  }
+
+  public setDynamicQuality(level: number): void {
+    const clamped = Math.max(0, Math.min(1, level));
+    if (Math.abs(clamped - this.dynamicQuality) < 0.02) return;
+    this.dynamicQuality = clamped;
+    this.applyDynamicQualityToScene();
+  }
+
+  private applyDynamicQualityToScene(): void {
+    const q = this.dynamicQuality;
+    for (let i = 0; i < this.planets.length; i++) {
+      this.planets[i].setDynamicQuality(q);
+    }
+    if (this.galacticStarMat?.uniforms.uQuality) {
+      this.galacticStarMat.uniforms.uQuality.value = q;
+    }
+    if (this.hostStarAnamorphic) {
+      this.hostStarAnamorphic.visible = q >= 0.35;
+    }
+    if (this.hostStarCoronaOuter) {
+      this.hostStarCoronaOuter.visible = q >= 0.22;
+    }
+    if (this.hostStarFlareMesh) {
+      this.hostStarFlareMesh.visible = q >= 0.30;
     }
   }
 

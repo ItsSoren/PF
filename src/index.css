@@ -35,6 +35,11 @@
   --safe-right: env(safe-area-inset-right, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   --safe-left: env(safe-area-inset-left, 0px);
+  /* iPhone rounded-corner & reserved-zone (Dynamic Island / Home Indicator) aware HUD perimeter */
+  --hud-edge-t: max(10px, calc(var(--safe-top) + 6px));
+  --hud-edge-r: max(16px, calc(var(--safe-right) + 10px));
+  --hud-edge-b: max(16px, calc(var(--safe-bottom) + 10px));
+  --hud-edge-l: max(16px, calc(var(--safe-left) + 10px));
   --app-w: 100vw;
   --app-h: 100dvh;
   --vv-top: 0px;

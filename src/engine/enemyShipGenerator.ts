@@ -44,8 +44,8 @@ export const ENEMY_FACTIONS: Record<EnemyFactionId, EnemyFactionTheme> = {
   crimson_corsairs: {
     id: 'crimson_corsairs',
     label: 'Corsaires Pourpre',
-    primaryColor: '#525C6E',
-    armorColor: '#98A4B8',
+    primaryColor: '#606D82',
+    armorColor: '#B4C0D4',
     accentColor: '#FF4757',
     thrusterTintIndex: 4, // Pourpre solaire
     shieldColorHex: 0xf43f5e,
@@ -99,8 +99,8 @@ export const ENEMY_FACTIONS: Record<EnemyFactionId, EnemyFactionTheme> = {
   obsidian_fleet: {
     id: 'obsidian_fleet',
     label: 'Flotte Obsidienne',
-    primaryColor: '#2D3440',
-    armorColor: '#697485',
+    primaryColor: '#3E4759',
+    armorColor: '#8895AA',
     accentColor: '#FB7185',
     thrusterTintIndex: 4, // Pourpre solaire
     shieldColorHex: 0xfb7185,
@@ -331,7 +331,7 @@ export function generateEnemyShipSpec(
       fillSymSpan(front, y, 0, span, gSize);
     }
   } else if (arch === 'aerial_fighter') {
-    scale = rng.range(0.98, 1.18);
+    scale = rng.range(1.12, 1.36);
     cockpitStyle = rng.pick([1, 3, 7]);
     hullSmooth = rng.pick([2, 3]);
     const wingKind = rng.int(0, 2);
@@ -380,7 +380,7 @@ export function generateEnemyShipSpec(
       else fillSymSpan(front, y, 0, 3.0, gSize);
     }
   } else if (arch === 'aerial_drone') {
-    scale = rng.range(0.78, 0.96);
+    scale = rng.range(0.92, 1.12);
     cockpitStyle = rng.pick([0, 3]);
     hullSmooth = rng.pick([1, 2, 3]);
     const droneShape = rng.int(0, 2); // 0: Chevron, 1: Stealth Diamond, 2: Twin-Prong Hunter
@@ -409,7 +409,7 @@ export function generateEnemyShipSpec(
     }
   } else {
     // Space Corsair Fighter — 6 rich distinct aggressive silhouettes!
-    scale = rng.range(1.0, 1.3);
+    scale = rng.range(1.18, 1.48);
     cockpitStyle = rng.pick([1, 3, 5, 6, 7]);
     hullSmooth = rng.pick([1, 2, 3]);
     const variant = rng.int(0, 5);
@@ -530,7 +530,7 @@ export function generateEnemyShipSpec(
     antennaStyle: isCruiser ? rng.int(11, 15) : isCorvette ? rng.int(9, 13) : isDrone ? rng.int(3, 6) : rng.int(5, 10),
     ventStyle: isCruiser ? rng.int(10, 14) : isCorvette ? rng.int(8, 12) : rng.int(4, 9),
     armorGreebles: isCruiser ? rng.int(12, 16) : isCorvette ? rng.int(9, 14) : isDrone ? rng.int(3, 6) : rng.int(6, 10),
-    hullLights: isCruiser ? rng.int(12, 16) : isCorvette ? rng.int(9, 13) : rng.int(6, 10),
+    hullLights: isCruiser ? rng.int(12, 16) : isCorvette ? rng.int(10, 14) : rng.int(9, 13),
     cockpitStyle,
     finish: rng.pick([1, 2, 3]),
     textureWear: rng.int(3, 9),

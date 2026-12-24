@@ -52,7 +52,7 @@ import {
   saveLocalShipBlueprint,
 } from './engine/shipBlueprint';
 import { SpaceEngine } from './engine/spaceEngine';
-import type { FlightTelemetry, QualityMode, TouchFlightInput } from './engine/types';
+import type { FlightTelemetry, QualityMode, SpeedMode, TouchFlightInput } from './engine/types';
 import { auth, googleProvider, testFirestoreConnection } from './firebase';
 import {
   AUTO_SAVE_COOLDOWN_MS,
@@ -268,12 +268,14 @@ function AstraeaApp() {
   const cloudShipCodeRef = useRef(encodeCloudShipCode(shipBlueprint));
   const progressionRef = useRef(progression);
   const pvpEnabledRef = useRef(pvpEnabled);
+  const hangarOpenRef = useRef(hangarOpen);
   callsignRef.current = callsign;
   colorIndexRef.current = colorIndex;
   shipCodeRef.current = encodeShipCode(shipBlueprint);
   cloudShipCodeRef.current = encodeCloudShipCode(shipBlueprint);
   progressionRef.current = progression;
   pvpEnabledRef.current = pvpEnabled;
+  hangarOpenRef.current = hangarOpen;
   telemetryRef.current = telemetry;
 
   const refreshStats = useCallback(() => {
@@ -319,10 +321,9 @@ function AstraeaApp() {
       ) {
         return;
       }
-      // Keep native tap responsiveness inside scrollable lists and standard UI buttons
-      // (while still locking scroll on canvas and .touch-none flight pads/joysticks)
-      if (!target.closest('.touch-none')) {
-        const interactiveBtn = target.closest('button, [role="button"], [role="tab"]');
+      // Never suppress taps on standard UI buttons/tabs/links (only lock drag on flight pads & canvases)
+      if (!target.closest('[data-flight-pad]')) {
+        const interactiveBtn = target.closest('button, [role="button"], [role="tab"], a, label');
         if (interactiveBtn) return;
       }
       const scrollable = target.closest('.astraea-scroll, .no-scrollbar') as HTMLElement | null;
@@ -453,11 +454,14 @@ function AstraeaApp() {
       } else if (e.code === 'KeyK') {
         setWorkshopOpen((prev) => !prev);
       } else if (e.code === 'Escape') {
+        if (hangarOpenRef.current) {
+          // ShipStudioModal handles Escape with unsaved-changes confirmation
+          return;
+        }
         setPhotoMode(false);
         setPhotoBarHidden(false);
         setMapOpen(false);
         setNetworkOpen(false);
-        setHangarOpen(false);
         setWorkshopOpen(false);
       }
     };
@@ -822,6 +826,7 @@ function AstraeaApp() {
           void handleSaveProfile(true);
         }
       }
+      setHangarOpen(false);
       setEditingShipId(null);
     },
     [editingShipId, user, handleSaveProfile],
@@ -996,6 +1001,7 @@ function AstraeaApp() {
     }
   }, []);
   const handleToggleCruise = useCallback(() => engineRef.current?.toggleCruise(), []);
+  const handleSetSpeedMode = useCallback((mode: SpeedMode) => engineRef.current?.setSpeedMode(mode), []);
   const handleToggleAssist = useCallback(() => engineRef.current?.toggleFlightAssist(), []);
   const handleTogglePointerSteer = useCallback(() => engineRef.current?.togglePointerSteer(), []);
   const handleToggleCameraMode = useCallback(() => engineRef.current?.toggleCameraMode(), []);
@@ -1044,7 +1050,7 @@ function AstraeaApp() {
   const onlineCount = relayStatus === 'connected' ? remotePilots.length + (relaySlot >= 0 ? 1 : 0) : 0;
 
   return (
-    <main className="relative h-full w-full overflow-hidden bg-[#03060C] touch-none">
+    <main className="relative h-full w-full overflow-hidden bg-[#03060C]">
       {/* Isolated WebGPU / WebGL2 mount container */}
       <div
         ref={mountRef}
@@ -1083,6 +1089,8 @@ function AstraeaApp() {
           telemetry.hyperspacePhase === 'idle'
         }
         viewportMode={viewport.mode}
+        speedMode={telemetry.speedMode ?? 'slow'}
+        autoCruiseActive={telemetry.autoCruiseActive}
         cruiseActive={telemetry.cruiseToggle}
         activeInput={telemetry.activeInput}
         brakeActive={telemetry.mode === 'brake'}
@@ -1097,6 +1105,7 @@ function AstraeaApp() {
         deployedFighterCount={telemetry.combat?.deployedFighterCount}
         fightersRecalling={telemetry.combat?.fightersRecalling}
         onInput={handleTouchInput}
+        onSetSpeedMode={handleSetSpeedMode}
         onFireMissile={handleFireMissile}
         onToggleAutoPursuit={handleToggleAutoPursuit}
         onToggleCarrierFighters={handleToggleCarrierFighters}
@@ -1120,6 +1129,7 @@ function AstraeaApp() {
         onToggleZen={handleToggleZen}
         onEnterPhotoMode={handleEnterPhotoMode}
         onToggleCruise={handleToggleCruise}
+        onSetSpeedMode={handleSetSpeedMode}
         onToggleAssist={handleToggleAssist}
         onTogglePointerSteer={handleTogglePointerSteer}
         onToggleCameraMode={handleToggleCameraMode}
@@ -1163,12 +1173,19 @@ function AstraeaApp() {
             type="button"
             {...tapProps(() => setPhotoBarHidden(false))}
             aria-label="Afficher les contrôles photo"
-            className="pointer-events-auto absolute bottom-5 right-5 z-30 flex h-11 w-11 touch-manipulation items-center justify-center rounded-full border border-sky-300/35 bg-[#040914]/70 text-sky-100/80 hover:text-white"
+            className="pointer-events-auto absolute z-30 flex h-11 w-11 touch-manipulation items-center justify-center rounded-full border border-sky-300/35 bg-[#040914]/70 text-sky-100/80 hover:text-white"
+            style={{
+              bottom: 'var(--hud-edge-b)',
+              right: 'var(--hud-edge-r)',
+            }}
           >
             <Eye className="h-4 w-4" aria-hidden="true" />
           </button>
         ) : (
-          <div className="pointer-events-auto absolute bottom-5 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-[6px] border border-sky-300/30 bg-[#050a16]/90 px-3 py-2 shadow-lg max-w-[96vw]">
+          <div
+            className="pointer-events-auto absolute left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-[6px] border border-sky-300/30 bg-[#050a16]/90 px-3 py-2 shadow-lg max-w-[94vw]"
+            style={{ bottom: 'var(--hud-edge-b)' }}
+          >
             <div className="flex items-center gap-1.5">
               <button
                 type="button"

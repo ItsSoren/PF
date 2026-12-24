@@ -150,41 +150,41 @@ function ridged4(x: number, y: number, z: number): number {
   return v / Math.max(norm, 1e-4);
 }
 
-/** Exact GPU-matched cellular crater height contribution (bowl depression + raised ejecta rim). */
+/** Fast staggered 2x2x2 cellular crater height contribution (bowl depression + gentle ejecta rim). */
 function craterField(px: number, py: number, pz: number): number {
-  const ix = Math.floor(px);
-  const iy = Math.floor(py);
-  const iz = Math.floor(pz);
+  const ix = Math.floor(px - 0.5);
+  const iy = Math.floor(py - 0.5);
+  const iz = Math.floor(pz - 0.5);
   const fx = px - ix;
   const fy = py - iy;
   const fz = pz - iz;
 
   let minD = 2.0;
-  for (let dz = -1; dz <= 1; dz++) {
-    for (let dy = -1; dy <= 1; dy++) {
-      for (let dx = -1; dx <= 1; dx++) {
+  for (let dz = 0; dz <= 1; dz++) {
+    for (let dy = 0; dy <= 1; dy++) {
+      for (let dx = 0; dx <= 1; dx++) {
         const cx = ix + dx;
         const cy = iy + dy;
         const cz = iz + dz;
-        if (hash31(cx, cy, cz) > 0.44) continue;
-        const ptx = hash31(cx + 7.1, cy + 1.3, cz + 2.9) * 0.72 + 0.14;
-        const pty = hash31(cx + 2.4, cy + 9.7, cz + 4.1) * 0.72 + 0.14;
-        const ptz = hash31(cx + 5.3, cy + 3.8, cz + 8.2) * 0.72 + 0.14;
+        if (hash31(cx, cy, cz) > 0.28) continue;
+        const ptx = hash31(cx + 7.1, cy + 1.3, cz + 2.9) * 0.48 + 0.26;
+        const pty = hash31(cx + 2.4, cy + 9.7, cz + 4.1) * 0.48 + 0.26;
+        const ptz = hash31(cx + 5.3, cy + 3.8, cz + 8.2) * 0.48 + 0.26;
         const d = Math.hypot(dx + ptx - fx, dy + pty - fy, dz + ptz - fz);
         if (d < minD) minD = d;
       }
     }
   }
 
-  const r = minD / 0.42;
-  if (r > 1.35) return 0;
+  const r = minD / 0.40;
+  if (r > 1.38) return 0;
   if (r < 0.85) {
     const t = r / 0.85;
-    return Math.max(-0.72, t * t - 1.0) * 0.52;
+    return Math.max(-0.68, t * t - 1.0) * 0.44;
   }
-  const rimT = (r - 0.85) / 0.50;
+  const rimT = (r - 0.85) / 0.53;
   const bell = Math.sin(rimT * Math.PI);
-  return bell * bell * 0.22;
+  return bell * bell * 0.16;
 }
 
 function clamp01(v: number): number {
@@ -270,8 +270,11 @@ export function samplePlanetTerrain(
 
   // Rocky arid / cratered moon
   const c1 = craterField(dx * 3.9 + sOffX, dy * 3.9 + sOffY, dz * 3.9 + sOffZ);
-  const c2 = craterField(dx * 9.5 + sOffX * 1.7, dy * 9.5 + sOffY * 1.7, dz * 9.5 + sOffZ * 1.7) * 0.42;
-  const rockNorm = clamp01(0.44 + cont * 0.26 + ridges * 0.22 + (c1 + c2) * 0.42 + micro);
+  const c2 =
+    detailOctaves >= 6
+      ? craterField(dx * 9.5 + sOffX * 1.7, dy * 9.5 + sOffY * 1.7, dz * 9.5 + sOffZ * 1.7) * 0.28
+      : 0;
+  const rockNorm = clamp01(0.44 + cont * 0.26 + ridges * 0.22 + (c1 + c2) * 0.34 + micro);
   return { height: rockNorm * heightScale * 0.95, norm: rockNorm, r: 0.42, g: 0.39, b: 0.37, isOcean: false };
 }
 

@@ -632,13 +632,26 @@ export const WorkshopModal: React.FC<WorkshopModalProps> = ({
 
           {tab === 'fleet' && (
             <div className="space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-sky-200/75">
-                <span>
-                  Le Hangar 3D est <strong className="font-semibold text-sky-50">entièrement gratuit</strong> : sculptez librement chaque appareil de votre flotte.
-                </span>
-                <span className="font-telemetry text-sky-300 shrink-0">
-                  {fleet.ships.length} / {fleet.unlockedSlots} emplacements actifs
-                </span>
+              <div className="holo-card rounded-[3px] border border-sky-300/25 bg-sky-950/30 p-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-display text-xs sm:text-sm font-semibold tracking-wide text-sky-50">
+                    À quoi sert la Flotte et comment changer de vaisseau
+                  </span>
+                  <span className="font-telemetry text-[11px] text-sky-300 shrink-0">
+                    {fleet.ships.length} / {fleet.unlockedSlots} emplacements actifs
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs leading-relaxed text-sky-100/80">
+                  <p>
+                    <strong className="font-semibold text-sky-50">Utilité :</strong> conservez plusieurs appareils spécialisés (un chasseur agile pour explorer et esquiver, ou un croiseur / porte-vaisseaux pour les combats) sans écraser vos créations. Vos améliorations et votre soute restent partagées.
+                  </p>
+                  <p>
+                    <strong className="font-semibold text-sky-50">Changer de vaisseau :</strong> appuyez sur{' '}
+                    <span className="font-semibold text-sky-200">« Piloter »</span> sur une autre carte pour basculer immédiatement en vol (le vaisseau actif indique{' '}
+                    <span className="font-semibold text-amber-300">« En vol »</span>). Appuyez sur{' '}
+                    <span className="font-semibold text-sky-200">« Modifier »</span> pour le retoucher gratuitement dans le Hangar 3D.
+                  </p>
+                </div>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 landscape:lg:grid-cols-3 gap-2.5 sm:gap-3">
