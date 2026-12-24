@@ -170,7 +170,9 @@ const INITIAL_TELEMETRY: FlightTelemetry = {
   localOffset: '16 200 · 0 · 0 km',
   sectorJumpCount: 0,
   originShifts: 0,
-  audioEnabled: false,
+  audioEnabled: true,
+  musicVolume: 0.45,
+  sfxVolume: 0.72,
   cameraMode: 'chase',
   pointerSteer: false,
   gyroEnabled: false,
@@ -1008,6 +1010,25 @@ function AstraeaApp() {
   const handleToggleAudio = useCallback(() => {
     engineRef.current?.toggleAudio();
   }, []);
+  const handleChangeMusicVolume = useCallback((volume: number) => {
+    engineRef.current?.setMusicVolume(volume);
+  }, []);
+  const handleChangeSfxVolume = useCallback((volume: number) => {
+    engineRef.current?.setSfxVolume(volume);
+  }, []);
+
+  // Subtle cockpit tactile click on all interactive UI buttons
+  useEffect(() => {
+    const onDocClick = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      const btn = target?.closest('button');
+      if (!btn || btn.disabled || btn.hasAttribute('data-silent-ui')) return;
+      engineRef.current?.playUiClick('tap');
+    };
+    document.addEventListener('click', onDocClick, { capture: true, passive: true });
+    return () => document.removeEventListener('click', onDocClick, true);
+  }, []);
+
   const handleChangeQuality = useCallback((mode: QualityMode) => {
     engineRef.current?.setQualityMode(mode);
   }, []);
@@ -1134,6 +1155,8 @@ function AstraeaApp() {
         onTogglePointerSteer={handleTogglePointerSteer}
         onToggleCameraMode={handleToggleCameraMode}
         onToggleAudio={handleToggleAudio}
+        onChangeMusicVolume={handleChangeMusicVolume}
+        onChangeSfxVolume={handleChangeSfxVolume}
         onChangeQuality={handleChangeQuality}
         onOpenMap={handleOpenMap}
         onOpenNetwork={handleOpenNetwork}

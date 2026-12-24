@@ -1,0 +1,25 @@
+{
+  "id": "./",
+  "name": "AiSpaceSlop",
+  "short_name": "AiSpaceSlop",
+  "description": "Exploration galactique 3D, construction de vaisseaux sur mesure et combat spatial en temps réel.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#03060c",
+  "theme_color": "#03060c",
+  "icons": [
+    {
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

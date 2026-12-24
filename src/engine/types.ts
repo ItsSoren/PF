@@ -225,6 +225,8 @@ export interface FlightTelemetry {
   sectorJumpCount: number;
   originShifts: number;
   audioEnabled: boolean;
+  musicVolume?: number;
+  sfxVolume?: number;
   cameraMode: CameraMode;
   pointerSteer: boolean;
   gyroEnabled: boolean;

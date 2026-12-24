@@ -1241,7 +1241,12 @@ export class SpaceEngine {
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
     window.addEventListener('blur', this.handleBlur);
+    window.addEventListener('pagehide', this.handlePageHide);
+    window.addEventListener('pageshow', this.handlePageShow);
     document.addEventListener('visibilitychange', this.handleVisibilityChange);
+    window.addEventListener('touchstart', this.handleAudioGestureUnlock, { passive: true, capture: true });
+    window.addEventListener('pointerdown', this.handleAudioGestureUnlock, { passive: true, capture: true });
+    window.addEventListener('keydown', this.handleAudioGestureUnlock, { passive: true, capture: true });
 
     const dom = this.renderer?.domElement;
     if (dom) {
@@ -1266,7 +1271,12 @@ export class SpaceEngine {
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
     window.removeEventListener('blur', this.handleBlur);
+    window.removeEventListener('pagehide', this.handlePageHide);
+    window.removeEventListener('pageshow', this.handlePageShow);
     document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+    window.removeEventListener('touchstart', this.handleAudioGestureUnlock, true);
+    window.removeEventListener('pointerdown', this.handleAudioGestureUnlock, true);
+    window.removeEventListener('keydown', this.handleAudioGestureUnlock, true);
     window.removeEventListener('deviceorientation', this.handleDeviceOrientation);
 
     const dom = this.renderer?.domElement;
@@ -1299,8 +1309,24 @@ export class SpaceEngine {
     this.touchInput.fireLaser = false;
   }
 
+  private handleAudioGestureUnlock = (): void => {
+    if (this.disposed || this.tabHidden) return;
+    this.audio.unlockFromGesture();
+  };
+
+  private handlePageHide = (): void => {
+    this.audio.setBackgroundPaused(true);
+  };
+
+  private handlePageShow = (): void => {
+    if (!document.hidden && !this.disposed) {
+      this.audio.setBackgroundPaused(false);
+    }
+  };
+
   private handleVisibilityChange = (): void => {
     this.tabHidden = document.hidden;
+    this.audio.setBackgroundPaused(this.tabHidden);
     if (this.tabHidden) {
       cancelAnimationFrame(this.frameId);
       window.clearTimeout(this.frameId);
@@ -1756,6 +1782,23 @@ export class SpaceEngine {
     this.markActive();
     this.publishTelemetry(true);
     return next;
+  }
+
+  public setMusicVolume(volume: number): void {
+    this.audio.setMusicVolume(volume);
+    this.markActive();
+    this.publishTelemetry(true);
+  }
+
+  public setSfxVolume(volume: number): void {
+    this.audio.setSfxVolume(volume);
+    this.markActive();
+    this.publishTelemetry(true);
+  }
+
+  public playUiClick(variant: 'tap' | 'confirm' = 'tap'): void {
+    this.audio.unlockFromGesture();
+    this.audio.playUiClick(variant);
   }
 
   public togglePointerSteer(): void {
@@ -2490,6 +2533,7 @@ export class SpaceEngine {
       this.autoCruiseToTargetActive = false;
       this.autoPursuitActive = false;
       this.combatWorld?.setAutoPursuitActive(false);
+      this.audio.playJumpCharge();
       this.markActive();
       this.publishTelemetry(true);
       return;
@@ -2509,6 +2553,7 @@ export class SpaceEngine {
     this.autoCruiseToTargetActive = false;
     this.autoPursuitActive = false;
     this.combatWorld?.setAutoPursuitActive(false);
+    this.audio.playJumpCharge();
     this.markActive();
     this.publishTelemetry(true);
   }
@@ -2897,11 +2942,12 @@ export class SpaceEngine {
       this.hyperspaceFlash = Math.pow(p, 3.2) * 0.35;
 
       this.hyperspaceFx.update('charge', p, this.shipLocalPos, this.shipQuat, dt, p * 0.5);
-      this.audio.update(0.8, 1.0, true, p * 0.65);
+      this.audio.update(0.8, 1.0, true, p * 0.65, false);
 
       if (this.hyperspaceTimer >= CHARGE_DUR) {
         this.hyperspacePhase = 'tunnel';
         this.hyperspaceTimer = 0;
+        this.audio.playJumpEnter();
       }
     } else if (this.hyperspacePhase === 'tunnel') {
       const p = Math.min(1, this.hyperspaceTimer / TUNNEL_DUR);
@@ -2922,11 +2968,12 @@ export class SpaceEngine {
       }
 
       this.hyperspaceFx.update('tunnel', p, this.shipLocalPos, this.shipQuat, dt, 0.95);
-      this.audio.update(1.0, 1.0, true, 1.0);
+      this.audio.update(1.0, 1.0, true, 1.0, false);
 
       if (this.hyperspaceTimer >= TUNNEL_DUR) {
         this.hyperspacePhase = 'exit';
         this.hyperspaceTimer = 0;
+        this.audio.playJumpExit();
       }
     } else if (this.hyperspacePhase === 'exit') {
       const p = Math.min(1, this.hyperspaceTimer / EXIT_DUR);
@@ -2939,7 +2986,7 @@ export class SpaceEngine {
       this.shipLocalPos.addScaledVector(this.shipVel, dt);
 
       this.hyperspaceFx.update('exit', p, this.shipLocalPos, this.shipQuat, dt, (1 - p) * 0.6);
-      this.audio.update(0.5 * (1 - p), 0.3, false, (1 - p) * 0.5);
+      this.audio.update(0.5 * (1 - p), 0.3, false, (1 - p) * 0.5, false);
 
       if (this.hyperspaceTimer >= EXIT_DUR) {
         this.hyperspacePhase = 'idle';
@@ -4354,7 +4401,29 @@ export class SpaceEngine {
       this.angVel,
     );
 
-    this.audio.update(speedRatio, throttleVisual, cruiseActive, 0);
+    const thrustAudioInput = Math.min(
+      1,
+      Math.max(
+        Math.abs(effectiveFwd),
+        Math.abs(right) * 0.65,
+        Math.abs(up) * 0.65,
+        this.touchInput.analogMove ? Math.hypot(this.touchInput.moveX, this.touchInput.moveY) : 0,
+      ),
+    );
+    const throttleAudio = brake
+      ? speed > 8
+        ? 0.32
+        : 0.02
+      : Math.min(
+          1,
+          Math.max(
+            thrustAudioInput,
+            this.autoCruiseToTargetActive ? 0.55 : 0,
+            rampBoost * 0.5,
+          ),
+        );
+    const inCombatAudio = Boolean(this.combatWorld?.isInCombat());
+    this.audio.update(speedRatio, throttleAudio, cruiseActive, 0, inCombatAudio);
   }
 
   private updateCamera(dt: number): void {
@@ -4762,6 +4831,8 @@ export class SpaceEngine {
       sectorJumpCount: this.sectorJumpCount,
       originShifts: this.originShifts,
       audioEnabled: this.audio.isEnabled(),
+      musicVolume: this.audio.getMusicVolume(),
+      sfxVolume: this.audio.getSfxVolume(),
       cameraMode: this.cameraMode,
       pointerSteer: this.pointerSteer,
       gyroEnabled: this.gyroEnabled,

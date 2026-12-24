@@ -81,6 +81,8 @@ interface FlightHudProps {
   onTogglePointerSteer: () => void;
   onToggleCameraMode: () => void;
   onToggleAudio: () => void;
+  onChangeMusicVolume: (volume: number) => void;
+  onChangeSfxVolume: (volume: number) => void;
   onChangeQuality: (mode: QualityMode) => void;
   onOpenMap: () => void;
   onOpenNetwork: () => void;
@@ -138,6 +140,8 @@ function FlightHudInner({
   onTogglePointerSteer,
   onToggleCameraMode,
   onToggleAudio,
+  onChangeMusicVolume,
+  onChangeSfxVolume,
   onChangeQuality,
   onOpenMap,
   onOpenNetwork,
@@ -1812,6 +1816,7 @@ function FlightHudInner({
                     <button
                       type="button"
                       onClick={onToggleAudio}
+                      aria-pressed={!telemetry.audioEnabled}
                       className={`flex min-h-[42px] items-center justify-center gap-2 rounded-[2px] border px-3 text-xs font-medium transition-colors whitespace-nowrap ${
                         telemetry.audioEnabled
                           ? 'border-sky-300/55 bg-sky-400/12 text-sky-100'
@@ -1821,10 +1826,78 @@ function FlightHudInner({
                       {telemetry.audioEnabled ? (
                         <Volume2 className="h-3.5 w-3.5 shrink-0 text-sky-300" aria-hidden="true" />
                       ) : (
-                        <VolumeX className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <VolumeX className="h-3.5 w-3.5 shrink-0 text-rose-300" aria-hidden="true" />
                       )}
-                      <span>Audio</span>
+                      <span>{telemetry.audioEnabled ? 'Son actif' : 'Muet'}</span>
                     </button>
+                  </div>
+
+                  {/* Audio mixer: Music slider, SFX slider, and quick Mute */}
+                  <div className="mt-3.5 rounded-[2px] border border-sky-300/20 bg-sky-950/28 p-2.5">
+                    <div className="mb-2.5 flex items-center justify-between gap-2">
+                      <span className="font-display text-[11px] font-semibold tracking-[0.12em] uppercase text-sky-300/85">
+                        Audio
+                      </span>
+                      <button
+                        type="button"
+                        onClick={onToggleAudio}
+                        aria-pressed={!telemetry.audioEnabled}
+                        className={`inline-flex items-center gap-1.5 rounded-[2px] border px-2 py-1 text-[11px] font-medium transition-colors ${
+                          telemetry.audioEnabled
+                            ? 'border-sky-300/45 bg-sky-400/14 text-sky-100 hover:bg-sky-400/22'
+                            : 'border-rose-400/50 bg-rose-500/18 text-rose-100 hover:bg-rose-500/28'
+                        }`}
+                      >
+                        {telemetry.audioEnabled ? (
+                          <Volume2 className="h-3 w-3 text-sky-300" aria-hidden="true" />
+                        ) : (
+                          <VolumeX className="h-3 w-3 text-rose-300" aria-hidden="true" />
+                        )}
+                        <span>{telemetry.audioEnabled ? 'Couper' : 'Muet'}</span>
+                      </button>
+                    </div>
+                    <div className="space-y-2.5">
+                      <label className="block">
+                        <div className="mb-1 flex items-center justify-between text-[11px] text-sky-100/85">
+                          <span>Musique</span>
+                          <span className="font-telemetry text-sky-200/80">
+                            {telemetry.audioEnabled
+                              ? `${Math.round((telemetry.musicVolume ?? 0.45) * 100)}%`
+                              : 'Muet'}
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={100}
+                          step={1}
+                          value={Math.round((telemetry.musicVolume ?? 0.45) * 100)}
+                          onChange={(e) => onChangeMusicVolume(Number(e.target.value) / 100)}
+                          aria-label="Volume de la musique"
+                          className="h-2 w-full cursor-pointer accent-sky-400"
+                        />
+                      </label>
+                      <label className="block">
+                        <div className="mb-1 flex items-center justify-between text-[11px] text-sky-100/85">
+                          <span>Effets</span>
+                          <span className="font-telemetry text-sky-200/80">
+                            {telemetry.audioEnabled
+                              ? `${Math.round((telemetry.sfxVolume ?? 0.72) * 100)}%`
+                              : 'Muet'}
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={100}
+                          step={1}
+                          value={Math.round((telemetry.sfxVolume ?? 0.72) * 100)}
+                          onChange={(e) => onChangeSfxVolume(Number(e.target.value) / 100)}
+                          aria-label="Volume des effets"
+                          className="h-2 w-full cursor-pointer accent-sky-400"
+                        />
+                      </label>
+                    </div>
                   </div>
 
                   {/* Quality tier selector */}
