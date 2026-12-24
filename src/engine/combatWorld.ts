@@ -303,16 +303,6 @@ interface MuzzleFlash {
   color: THREE.Color;
 }
 
-interface TrailPuff {
-  active: boolean;
-  pos: THREE.Vector3;
-  vel: THREE.Vector3;
-  age: number;
-  duration: number;
-  baseScale: number;
-  color: THREE.Color;
-}
-
 interface LootPod {
   active: boolean;
   id: string;
@@ -627,7 +617,6 @@ export class CombatWorld {
   private fighterPlumeInst: THREE.InstancedMesh | null = null;
   private carrierCapacity = 0;
   private fightersRecalling = false;
-  private fightersDeployedDesired = false;
 
   // Combat loot tracking, 60s disengage countdown & situational flee cost
   private playerCargoSnapshot: ResourceCargo = {
@@ -1393,7 +1382,6 @@ export class CombatWorld {
     const anyOut = this.escortFighters.slice(0, cap).some((f) => f.state !== 'docked');
     if (!anyOut || this.fightersRecalling) {
       this.fightersRecalling = false;
-      this.fightersDeployedDesired = true;
       for (let i = 0; i < cap; i++) {
         const f = this.escortFighters[i];
         if (f.state === 'docked') {
@@ -1413,7 +1401,6 @@ export class CombatWorld {
       return 'launched';
     } else {
       this.fightersRecalling = true;
-      this.fightersDeployedDesired = false;
       for (let i = 0; i < cap; i++) {
         const f = this.escortFighters[i];
         if (f.state !== 'docked') f.state = 'returning';
@@ -3127,7 +3114,6 @@ export class CombatWorld {
       camera,
       fireLaser,
       fireMissile,
-      mineBeam,
       inHyperspace,
       planetCtx,
       pvpTargets,

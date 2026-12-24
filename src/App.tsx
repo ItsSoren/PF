@@ -1149,7 +1149,6 @@ function AstraeaApp() {
         onToggleGyro={handleToggleGyro}
         onToggleZen={handleToggleZen}
         onEnterPhotoMode={handleEnterPhotoMode}
-        onToggleCruise={handleToggleCruise}
         onSetSpeedMode={handleSetSpeedMode}
         onToggleAssist={handleToggleAssist}
         onTogglePointerSteer={handleTogglePointerSteer}

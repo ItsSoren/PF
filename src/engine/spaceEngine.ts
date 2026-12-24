@@ -14,7 +14,6 @@ import {
   formatEta,
   formatLocalOffset,
   formatSpeed,
-  LY_METERS,
   ORIGIN_RECENTER_THRESHOLD,
   type FloatVec3,
   type HierarchicalCoords,
@@ -551,7 +550,6 @@ export class SpaceEngine {
   private pointerNdcY = 0;
   private throttleLimit = 1.0;
   private currentCruiseBlend = 0;
-  private boostDuration = 0;
   private brakeActive = false;
   private autoSlowdownActive = false;
   private nearEntityMode: 'none' | 'player' | 'combat' = 'none';
@@ -1068,7 +1066,6 @@ export class SpaceEngine {
     const system = { x: rng.int(400, 412), y: rng.int(8, 14), z: rng.int(400, 412) };
     this.closestBody = null;
     this.inGasGiant = false;
-    this.boostDuration = 0;
     const galaxy = { x: 0, y: 0, z: 0 };
     this.systemManager.loadSystem(galaxy, sector, system);
     this.env.setGalaxyOffset(galaxy);
@@ -1153,7 +1150,6 @@ export class SpaceEngine {
     this.angVel.set(0, 0, 0);
     this.cruiseToggle = false;
     this.currentCruiseBlend = 0;
-    this.boostDuration = 0;
     this.inGasGiant = false;
 
     this.ship.group.position.copy(this.shipLocalPos);
@@ -1204,7 +1200,6 @@ export class SpaceEngine {
     this.angVel.set(0, 0, 0);
     this.cruiseToggle = false;
     this.currentCruiseBlend = 0;
-    this.boostDuration = 0;
     this.inGasGiant = false;
 
     this.ship.group.position.copy(this.shipLocalPos);
@@ -3019,7 +3014,6 @@ export class SpaceEngine {
     this.selectedTargetId = null;
 
     try {
-      this.boostDuration = 0;
       // Preserve incoming flight direction so arrival never whips the player backward or sideways
       const arrivalFwd = _vecForward.set(0, 0, -1).applyQuaternion(this.shipQuat).clone().normalize();
 
@@ -3544,7 +3538,6 @@ export class SpaceEngine {
 
     let autoCruiseFwd = 0;
     let autoCruiseCap = Infinity;
-    let autoCruiseBlendBoost = false;
     let approachActiveVelocityControl = false;
     let approachTargetSpeed = 0;
     let approachShouldBrake = false;
@@ -3649,7 +3642,6 @@ export class SpaceEngine {
             approachTargetSpeed = brakeEnvelopeSpeed * rampEase * alignFactor;
             approachActiveVelocityControl = true;
             autoCruiseFwd = 1;
-            autoCruiseBlendBoost = remDist > 1_200;
 
             // Show braking state when speed is actively tapering down toward arrival
             if (curSpeed > brakeEnvelopeSpeed * 1.02 || (rampT >= 0.98 && remDist < safeStop * 3.5)) {
@@ -4001,7 +3993,6 @@ export class SpaceEngine {
       this.fastThrustHoldSec = Math.max(0, this.fastThrustHoldSec - dt * 6);
       this.continuousThrustSec = Math.max(0, this.continuousThrustSec - dt * 9);
     }
-    this.boostDuration = fastModeActive || approachActiveVelocityControl ? this.continuousThrustSec : 0;
 
     // Progressive left-stick curve for "Lent" mode: calm near center, strictly 1 000 m/s (1 km/s) at full stick
     const stickSlowSpeedFromMag = (m: number): number => {
@@ -5059,7 +5050,6 @@ export class SpaceEngine {
     this.shipLocalPos.set(0, 0, 0);
     this.shipVel.set(0, 0, 0);
     this.angVel.set(0, 0, 0);
-    this.boostDuration = 0;
     this.continuousThrustSec = 0;
     this.cruiseToggle = false;
     this.brakeActive = false;

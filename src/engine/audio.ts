@@ -72,7 +72,6 @@ function saveSettings(settings: AudioSettings): void {
 
 export class SpaceAudio {
   private ctx: AudioContext | null = null;
-  private compressor: DynamicsCompressorNode | null = null;
   private masterOutput: GainNode | null = null;
 
   // Separate user-adjustable buses
@@ -316,7 +315,6 @@ export class SpaceAudio {
       compressor.ratio.value = 6;
       compressor.attack.value = 0.004;
       compressor.release.value = 0.14;
-      this.compressor = compressor;
 
       const masterOutput = ctx.createGain();
       masterOutput.gain.value = 0;
@@ -1247,7 +1245,6 @@ export class SpaceAudio {
     }
 
     this.ctx = null;
-    this.compressor = null;
     this.masterOutput = null;
     this.musicBus = null;
     this.sfxBus = null;

@@ -14,7 +14,6 @@ import {
   emptyGrid,
   enforceSymmetry,
   SHIP_GRID,
-  SHIP_HALF,
   withBlueprintStyle,
 } from './shipBlueprint';
 import { hashInt } from './hash';

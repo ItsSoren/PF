@@ -75,7 +75,6 @@ interface FlightHudProps {
   onToggleGyro: () => void;
   onToggleZen: () => void;
   onEnterPhotoMode: () => void;
-  onToggleCruise: () => void;
   onSetSpeedMode: (mode: SpeedMode) => void;
   onToggleAssist: () => void;
   onTogglePointerSteer: () => void;
@@ -106,13 +105,6 @@ interface FlightHudProps {
   onResetOrigin: () => void;
 }
 
-const MODE_LABELS: Record<FlightTelemetry['mode'], string> = {
-  maneuver: 'Manœuvre',
-  cruise: 'Croisière',
-  brake: 'Freinage',
-  hyperspace: 'Hyperespace',
-};
-
 function KeyCap({ children }: { children: string }) {
   return (
     <kbd className="inline-flex min-w-[24px] items-center justify-center rounded-[2px] border border-sky-300/28 bg-sky-950/50 px-1.5 py-0.5 font-telemetry text-[10px] font-medium text-sky-100">
@@ -134,7 +126,6 @@ function FlightHudInner({
   onToggleGyro,
   onToggleZen,
   onEnterPhotoMode,
-  onToggleCruise,
   onSetSpeedMode,
   onToggleAssist,
   onTogglePointerSteer,
