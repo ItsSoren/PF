@@ -28,6 +28,9 @@ attribute vec3 aSmoothNormal;
 
 uniform float uShellOffset;
 uniform float uBreakFlash;
+uniform float uDistantOutline;
+uniform float uLocalizedImpact;
+uniform float uShipRadius;
 uniform vec3 uBoundsCenter;
 uniform vec3 uHitDir0;
 uniform float uHitAge0;
@@ -41,14 +44,23 @@ varying vec3 vLocalDir;
 varying vec3 vLocalNormal;
 varying vec3 vViewPos;
 varying vec3 vViewNormal;
+varying float vCamDist;
 
 float evalVertWave(vec3 dir, vec3 hitDir, float age) {
-  if (age >= 1.1) return 0.0;
+  float maxAge = uLocalizedImpact > 0.5 ? 0.78 : 0.42;
+  if (age >= maxAge) return 0.0;
   float cosAng = clamp(dot(dir, normalize(hitDir)), -1.0, 1.0);
   float angDist = acos(cosAng);
-  float waveRadius = age * 2.55;
-  float ring = exp(-pow((angDist - waveRadius) * 6.0, 2.0));
-  float fade = clamp(1.0 - age / 1.1, 0.0, 1.0);
+  if (uLocalizedImpact > 0.5) {
+    float waveRadius = age * 1.45;
+    float localMask = exp(-angDist * 2.85);
+    float ring = exp(-pow((angDist - waveRadius) * 8.2, 2.0)) * localMask;
+    float fade = clamp(1.0 - age / maxAge, 0.0, 1.0);
+    return ring * fade;
+  }
+  float waveRadius = age * 4.6;
+  float ring = exp(-pow((angDist - waveRadius) * 6.5, 2.0));
+  float fade = clamp(1.0 - age / 0.42, 0.0, 1.0);
   return ring * fade;
 }
 
@@ -62,8 +74,16 @@ void main() {
   impWave += evalVertWave(localDir, uHitDir1, uHitAge1);
   impWave += evalVertWave(localDir, uHitDir2, uHitAge2);
 
-  // Conformal offset outward along welded smooth hull normals + physical ripple on hit / shatter
-  float totalOffset = uShellOffset * (1.0 + clamp(impWave, 0.0, 1.6) * 0.95 + uBreakFlash * 3.6);
+  vec4 baseMv = modelViewMatrix * vec4(position, 1.0);
+  float camDist = length(baseMv.xyz);
+  float farExpand = 0.0;
+  if (uDistantOutline > 0.001) {
+    float farT = smoothstep(340.0, 2200.0, camDist);
+    farExpand = farT * min(uShipRadius * 0.24, camDist * 0.0020);
+  }
+
+  // Conformal offset outward along welded smooth hull normals + brief localized ripple
+  float totalOffset = uShellOffset * (1.0 + clamp(impWave, 0.0, 1.2) * 0.38 + uBreakFlash * 1.15) + farExpand;
   vec3 displaced = position + smoothNrm * totalOffset;
 
   vLocalPos = relPos;
@@ -72,6 +92,7 @@ void main() {
 
   vec4 mvPos = modelViewMatrix * vec4(displaced, 1.0);
   vViewPos = mvPos.xyz;
+  vCamDist = length(mvPos.xyz);
   vViewNormal = normalize(normalMatrix * smoothNrm);
   gl_Position = projectionMatrix * mvPos;
   #include <logdepthbuf_vertex>
@@ -87,6 +108,8 @@ uniform float uShieldRatio;
 uniform float uBaseOpacity;
 uniform float uBreakFlash;
 uniform float uRegenPulse;
+uniform float uDistantOutline;
+uniform float uLocalizedImpact;
 uniform float uHexScale;
 uniform float uShipRadius;
 uniform float uExtentZ;
@@ -105,6 +128,7 @@ varying vec3 vLocalDir;
 varying vec3 vLocalNormal;
 varying vec3 vViewPos;
 varying vec3 vViewNormal;
+varying float vCamDist;
 
 // Analytical hexagonal grid distance to cell border (0 at hex edge, ~0.5 at hex center)
 float hexEdgeDist(vec2 p) {
@@ -128,30 +152,39 @@ float sampleHexTriplanar(vec3 relPos, vec3 localNrm, float scale) {
   return hx * w.x + hy * w.y + hz * w.z;
 }
 
-// Localized expanding shockwave ring + bright impact core
+// Localized expanding shockwave ring + crisp impact core (<1s)
 float evalImpact(vec3 dir, vec3 hitDir, float age) {
-  if (age >= 1.15) return 0.0;
+  float maxAge = uLocalizedImpact > 0.5 ? 0.78 : 0.42;
+  if (age >= maxAge) return 0.0;
   float cosAng = clamp(dot(dir, normalize(hitDir)), -1.0, 1.0);
   float angDist = acos(cosAng);
-  float waveRadius = age * 2.55;
-  float ring = exp(-pow((angDist - waveRadius) * 5.8, 2.0));
-  float core = exp(-angDist * 3.8) * exp(-age * 4.4);
-  float fade = clamp(1.0 - age / 1.15, 0.0, 1.0);
-  return (ring * 1.2 + core * 1.4) * fade;
+  if (uLocalizedImpact > 0.5) {
+    float waveRadius = age * 1.45;
+    float localMask = exp(-angDist * 2.85);
+    float ring = exp(-pow((angDist - waveRadius) * 8.4, 2.0)) * localMask;
+    float core = exp(-angDist * 5.2) * exp(-age * 4.4);
+    float fade = pow(clamp(1.0 - age / maxAge, 0.0, 1.0), 1.25);
+    return (ring * 0.86 + core * 0.88) * fade;
+  }
+  float waveRadius = age * 4.6;
+  float ring = exp(-pow((angDist - waveRadius) * 6.4, 2.0));
+  float core = exp(-angDist * 4.8) * exp(-age * 9.2);
+  float fade = clamp(1.0 - age / 0.42, 0.0, 1.0);
+  return (ring * 0.65 + core * 0.72) * fade;
 }
 
 void main() {
   #include <logdepthbuf_fragment>
 
   float alive = smoothstep(0.0, 0.02, uShieldRatio);
-  if (alive <= 0.001 && uBreakFlash <= 0.005) discard;
+  if (alive <= 0.001 && uBreakFlash <= 0.005 && uDistantOutline <= 0.001) discard;
 
   vec3 dir = normalize(vLocalDir);
   vec3 viewDir = normalize(-vViewPos);
   vec3 nrm = normalize(vViewNormal);
   float ndv = clamp(dot(nrm, viewDir), 0.0, 1.0);
-  float fresnel = pow(1.0 - ndv, 2.15);
-  float tightRim = pow(1.0 - ndv, 4.2);
+  float fresnel = pow(1.0 - ndv, 2.35);
+  float tightRim = pow(1.0 - ndv, 3.6);
 
   // Crisp triplanar hex grid wrapping every wing, fin, canopy & nacelle
   float hDist = sampleHexTriplanar(vLocalPos, vLocalNormal, uHexScale);
@@ -176,43 +209,53 @@ void main() {
   imp += evalImpact(dir, uHitDir0, uHitAge0);
   imp += evalImpact(dir, uHitDir1, uHitAge1);
   imp += evalImpact(dir, uHitDir2, uHitAge2);
-  imp = clamp(imp, 0.0, 2.2);
+  imp = clamp(imp, 0.0, 1.35);
 
-  // Health-driven chromatic shift: cyan (full) -> amber (<45%) -> crimson (<20%)
+  // Health-driven chromatic shift (or pure blue when uLocalizedImpact is set)
   vec3 colHealthy = mix(uColorMid, uColorFull, smoothstep(0.35, 0.78, uShieldRatio));
-  vec3 baseColor = mix(uColorLow, colHealthy, smoothstep(0.12, 0.42, uShieldRatio));
+  vec3 baseColor = uLocalizedImpact > 0.5
+    ? uColorFull
+    : mix(uColorLow, colHealthy, smoothstep(0.12, 0.42, uShieldRatio));
 
-  // Low-shield instability flicker
+  // Low-shield instability flicker (enemies only; player localized shield vanishes at 0)
   float lowFlicker = 1.0;
-  if (uShieldRatio > 0.0 && uShieldRatio < 0.22) {
+  if (uLocalizedImpact < 0.5 && uShieldRatio > 0.0 && uShieldRatio < 0.22) {
     lowFlicker = 0.70 + 0.30 * sin(uTime * 26.0 + normZ * 14.0);
   }
 
-  // Shatter burst at 0% shield (preserves ship silhouette while fracturing into hex shards)
+  // Shatter burst at 0% shield (enemies only)
   float shatterMask = 0.0;
   if (uBreakFlash > 0.005) {
     float shards = smoothstep(0.05, 0.16, hDist);
-    shatterMask = uBreakFlash * (hexLine * 1.65 + (1.0 - shards) * 0.65 + tightRim * 1.35);
+    shatterMask = uBreakFlash * (hexLine * 1.05 + (1.0 - shards) * 0.35 + tightRim * 0.85);
   }
 
-  // Compose final energy skin: clean zero-glow hull outside combat; crisp conformal hex flash on impact/break
+  // Distant silhouette contour rim (strictly for remote enemy visibility, 0 on player)
+  float contourVis = 0.0;
+  if (uDistantOutline > 0.001) {
+    float farMask = smoothstep(320.0, 1450.0, vCamDist);
+    contourVis = farMask * uDistantOutline * pow(1.0 - ndv, 2.65) * 0.92;
+  }
+
+  // Compose final energy skin: invisible at rest when uBaseOpacity=0; localized blue hex ripple on impact
   float idleVis =
     alive *
     uBaseOpacity *
     lowFlicker *
-    (fresnel * 0.82 + tightRim * 0.68 + idleHex * (0.34 + fresnel * 0.88));
-  float hitVis = imp * (0.48 + hexLine * 1.65 + fresnel * 0.65 + hexCell * 0.22);
-  float regenVis = uBaseOpacity > 0.001 ? regenBand * 0.48 : 0.0;
-  float alpha = clamp(idleVis + hitVis * 0.92 + regenVis + shatterMask * 0.94, 0.0, 0.95);
+    (fresnel * 0.72 + tightRim * 0.58 + idleHex * (0.28 + fresnel * 0.72));
+  float hitVis = alive * imp * (0.26 + hexLine * 1.05 + fresnel * 0.34 + hexCell * 0.14);
+  float regenVis = uBaseOpacity > 0.001 ? regenBand * 0.36 : 0.0;
+  float alpha = clamp(idleVis + hitVis * 0.72 + regenVis + shatterMask * 0.62 + contourVis, 0.0, 0.76);
 
   if (alpha <= 0.004) discard;
 
-  vec3 hitTint = mix(baseColor, vec3(0.96, 0.99, 1.0), 0.58);
-  vec3 breakTint = mix(uColorLow, vec3(1.0, 0.82, 0.55), 0.45);
-  vec3 col = baseColor * (0.88 + fresnel * 1.05 + hexLine * 0.62);
-  col += hitTint * hitVis * 1.25;
-  col += uColorFull * regenVis * 1.6;
-  col = mix(col, breakTint * 1.7, clamp(uBreakFlash * 0.85, 0.0, 1.0));
+  vec3 hitTint = mix(baseColor, vec3(0.86, 0.96, 1.0), 0.25);
+  vec3 breakTint = mix(uColorLow, vec3(1.0, 0.72, 0.42), 0.32);
+  vec3 col = baseColor * (0.68 + fresnel * 0.75 + hexLine * 0.45);
+  col += hitTint * hitVis * 0.68;
+  col += uColorFull * regenVis * 0.72;
+  col += uColorFull * contourVis * 1.15;
+  col = mix(col, breakTint * 1.1, clamp(uBreakFlash * 0.62, 0.0, 1.0));
 
   gl_FragColor = vec4(col, alpha);
 }
@@ -231,10 +274,18 @@ export interface HexShieldOptions {
   colorLow?: number;
   /** Ambient visibility multiplier when shield is active (0.20..0.55). */
   baseOpacity?: number;
+  /** Distant grazing contour visibility (0 for player, 0.4..0.7 for enemies). */
+  distantOutline?: number;
   /** Hex grid frequency in ship-radius units (higher = finer hex cells). */
   hexScale?: number;
   /** Conformal outward standoff fraction of ship radius (default 0.026). */
   offsetFactor?: number;
+  /** Optional upper clamp on hull standoff distance in meters (default 0.36). */
+  maxOffset?: number;
+  /** Keep impact wave strictly localized around the hit point (<1s fade, pure blue). */
+  localizedImpact?: boolean;
+  /** Skip break flash and hide shield immediately when shield reaches 0. */
+  hideOnZero?: boolean;
 }
 
 interface ConformalHullData {
@@ -429,7 +480,12 @@ export class HexShieldRig {
   private readonly material: THREE.ShaderMaterial;
   private readonly fallbackRadii: [number, number, number];
   private readonly offsetFactor: number;
+  private readonly maxOffset: number;
+  private readonly minOffset: number;
   private readonly baseOpacity: number;
+  private readonly distantOutline: number;
+  private readonly localizedImpact: boolean;
+  private readonly hideOnZero: boolean;
   private ownedGeometry: THREE.BufferGeometry | null = null;
 
   private hitSlot = 0;
@@ -441,12 +497,17 @@ export class HexShieldRig {
   constructor(opts: HexShieldOptions) {
     this.fallbackRadii = opts.radii ? [...opts.radii] : [5.2, 2.6, 7.2];
     this.offsetFactor = opts.offsetFactor ?? 0.026;
+    this.maxOffset = opts.maxOffset ?? 0.36;
+    this.minOffset = opts.localizedImpact ? 0.24 : 0.08;
     this.baseOpacity = opts.baseOpacity ?? 0;
+    this.distantOutline = opts.distantOutline ?? 0;
+    this.localizedImpact = Boolean(opts.localizedImpact);
+    this.hideOnZero = Boolean(opts.hideOnZero);
 
     const hull = buildConformalHullData(opts.sourceGroup, this.fallbackRadii);
     this.ownedGeometry = hull.isOwned ? hull.geometry : null;
 
-    const shellOffset = Math.max(0.08, Math.min(0.36, hull.shipRadius * this.offsetFactor));
+    const shellOffset = Math.max(this.minOffset, Math.min(this.maxOffset, hull.shipRadius * this.offsetFactor));
 
     this.material = new THREE.ShaderMaterial({
       vertexShader: SHIELD_VERT,
@@ -466,6 +527,8 @@ export class HexShieldRig {
         uBaseOpacity: { value: this.baseOpacity },
         uBreakFlash: { value: 0 },
         uRegenPulse: { value: 0 },
+        uDistantOutline: { value: this.distantOutline },
+        uLocalizedImpact: { value: this.localizedImpact ? 1.0 : 0.0 },
         uHexScale: { value: opts.hexScale ?? 8.2 },
         uShellOffset: { value: shellOffset },
         uShipRadius: { value: hull.shipRadius },
@@ -486,7 +549,7 @@ export class HexShieldRig {
     this.mesh = new THREE.Mesh(hull.geometry, this.material);
     this.mesh.renderOrder = 6;
     this.mesh.frustumCulled = false;
-    this.mesh.visible = this.baseOpacity > 0.001;
+    this.mesh.visible = this.baseOpacity > 0.001 || this.distantOutline > 0.001;
   }
 
   /**
@@ -505,7 +568,7 @@ export class HexShieldRig {
     }
 
     const u = this.material.uniforms;
-    u.uShellOffset.value = Math.max(0.08, Math.min(0.36, nextHull.shipRadius * this.offsetFactor));
+    u.uShellOffset.value = Math.max(this.minOffset, Math.min(this.maxOffset, nextHull.shipRadius * this.offsetFactor));
     u.uShipRadius.value = nextHull.shipRadius;
     u.uExtentZ.value = nextHull.extentZ;
     (u.uBoundsCenter.value as THREE.Vector3).copy(nextHull.center);
@@ -513,6 +576,15 @@ export class HexShieldRig {
 
   /** Trigger a localized hexagonal ripple wave from an impact direction in ship-local space. */
   public triggerImpact(localDir: THREE.Vector3, shieldBroken = false): void {
+    if (this.hideOnZero && shieldBroken) {
+      this.breakFlash = 0;
+      this.hitAges[0] = 9;
+      this.hitAges[1] = 9;
+      this.hitAges[2] = 9;
+      this.mesh.visible = false;
+      return;
+    }
+
     const slot = this.hitSlot;
     this.hitSlot = (this.hitSlot + 1) % 3;
     this.hitAges[slot] = 0;
@@ -530,7 +602,7 @@ export class HexShieldRig {
       dirUniform.set(0, 0.2, -1).normalize();
     }
 
-    if (shieldBroken) {
+    if (shieldBroken && !this.hideOnZero) {
       this.breakFlash = 1.0;
     }
   }
@@ -539,7 +611,7 @@ export class HexShieldRig {
   public update(dt: number, elapsed: number, shieldRatio: number, isRegenerating = false): void {
     const clamped = Math.max(0, Math.min(1, shieldRatio));
 
-    if (this.prevShieldRatio > 0.01 && clamped <= 0.005) {
+    if (!this.hideOnZero && this.prevShieldRatio > 0.01 && clamped <= 0.005) {
       this.breakFlash = 1.0;
     }
     this.prevShieldRatio = clamped;
@@ -550,8 +622,8 @@ export class HexShieldRig {
       }
     }
 
-    this.breakFlash = Math.max(0, this.breakFlash - dt * 1.9);
-    const targetRegen = isRegenerating && clamped > 0.01 && clamped < 0.995 ? 0.85 : 0;
+    this.breakFlash = this.hideOnZero ? 0 : Math.max(0, this.breakFlash - dt * 3.8);
+    const targetRegen = isRegenerating && clamped > 0.01 && clamped < 0.995 ? 0.62 : 0;
     this.regenPulse += (targetRegen - this.regenPulse) * (1 - Math.exp(-5.0 * dt));
 
     const u = this.material.uniforms;
@@ -563,11 +635,15 @@ export class HexShieldRig {
     u.uHitAge1.value = this.hitAges[1];
     u.uHitAge2.value = this.hitAges[2];
 
+    const maxImpactAge = this.localizedImpact ? 0.78 : 0.42;
     const hasActiveImpact =
-      this.hitAges[0] < 1.15 || this.hitAges[1] < 1.15 || this.hitAges[2] < 1.15;
+      this.hitAges[0] < maxImpactAge ||
+      this.hitAges[1] < maxImpactAge ||
+      this.hitAges[2] < maxImpactAge;
     this.mesh.visible =
       (clamped > 0.005 && (hasActiveImpact || this.baseOpacity > 0.001)) ||
-      this.breakFlash > 0.008;
+      this.distantOutline > 0.001 ||
+      (!this.hideOnZero && this.breakFlash > 0.008);
   }
 
   public dispose(): void {

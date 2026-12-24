@@ -48,6 +48,7 @@ import {
   computeShipStats,
   DEFAULT_UPGRADES,
   type ComputedShipStats,
+  type ResourceCargo,
   type ShipUpgrades,
 } from './gameProgression';
 import {
@@ -487,6 +488,7 @@ export class SpaceEngine {
   private shipUpgrades: ShipUpgrades = { ...DEFAULT_UPGRADES };
   private shipStats: ComputedShipStats = computeShipStats(DEFAULT_UPGRADES);
   private combatCallbacks: CombatCallbacks | null = null;
+  private latestCargoSnapshot: ResourceCargo | null = null;
   private lastCombatTelemetry: CombatTelemetry | undefined = undefined;
   private pvpEnabled = false;
   private myMultiplayerSlot = -1;
@@ -857,17 +859,23 @@ export class SpaceEngine {
     );
     this.combatWorld.setPvpEnabled(this.pvpEnabled);
     this.combatWorld.setQualityMode(this.qualityMode);
+    if (this.latestCargoSnapshot) {
+      this.combatWorld.setPlayerCargo(this.latestCargoSnapshot);
+    }
     this.scene.add(this.combatWorld.group);
 
-    // Conformal ship-shaped 3D hexagonal energy shield (impact-only so the sculpted hull stays crystal clear!)
+    // Conformal ship-shaped 3D blue hexagonal energy shield (spaced off the hull, localized to hit point, invisible at rest & at 0%)
     this.playerShieldRig = new HexShieldRig({
       sourceGroup: this.ship.group,
       colorFull: 0x38bdf8,
-      colorMid: 0xf59e0b,
-      colorLow: 0xef4444,
+      colorMid: 0x38bdf8,
+      colorLow: 0x38bdf8,
       baseOpacity: 0,
-      hexScale: 8.2,
-      offsetFactor: 0.025,
+      hexScale: 8.8,
+      offsetFactor: 0.068,
+      maxOffset: 3.2,
+      localizedImpact: true,
+      hideOnZero: true,
     });
     this.scene.add(this.playerShieldRig.mesh);
 
@@ -1831,6 +1839,34 @@ export class SpaceEngine {
     this.combatCallbacks = cb;
   }
 
+  public setCargoSnapshot(cargo: ResourceCargo): void {
+    this.latestCargoSnapshot = { ...cargo };
+    this.combatWorld?.setPlayerCargo(cargo);
+  }
+
+  public requestCombatFlee(): void {
+    if (this.hyperspacePhase !== 'idle' || !this.combatWorld?.isInCombat()) return;
+    this.combatWorld.openFleeConfirm();
+    this.markActive();
+    this.publishTelemetry(true);
+  }
+
+  public confirmCombatFlee(): void {
+    if (this.hyperspacePhase !== 'idle' || !this.combatWorld?.isInCombat()) return;
+    this.autoPursuitActive = false;
+    this.combatWorld.setAutoPursuitActive(false);
+    this.combatWorld.confirmFlee();
+    this.markActive();
+    this.publishTelemetry(true);
+  }
+
+  public cancelCombatFlee(): void {
+    if (!this.combatWorld) return;
+    this.combatWorld.cancelFlee();
+    this.markActive();
+    this.publishTelemetry(true);
+  }
+
   public setShipUpgrades(upgrades: ShipUpgrades): void {
     this.shipUpgrades = { ...upgrades };
     this.shipStats = computeShipStats(this.shipUpgrades, this.shipMetrics);
@@ -2147,6 +2183,12 @@ export class SpaceEngine {
    * Launches a cinematic 3-phase hyperspace jump to the currently targeted ally, star, planet, or moon.
    */
   public triggerHyperspaceJump(): void {
+    if (this.combatWorld?.isInCombat()) {
+      this.combatWorld.openFleeConfirm();
+      this.markActive();
+      this.publishTelemetry(true);
+      return;
+    }
     const ally = this.resolveSelectedAlly();
     if (ally && this.hyperspacePhase === 'idle' && (ally.sameSystem || ally.hasCoords)) {
       this.hyperspaceAllyTarget = ally;
@@ -3159,7 +3201,7 @@ export class SpaceEngine {
       );
       if (pursuitTarget) {
         const dist = this.pursuitPosScratch.distanceTo(this.shipLocalPos);
-        const leadT = THREE.MathUtils.clamp(dist / 1450, 0, 0.85);
+        const leadT = THREE.MathUtils.clamp(dist / 2450, 0, 0.38);
         _alignDirScratch
           .copy(this.pursuitPosScratch)
           .addScaledVector(this.pursuitVelScratch, leadT)
@@ -3173,6 +3215,13 @@ export class SpaceEngine {
           }
           _alignRightScratch.crossVectors(_alignDirScratch, _alignUpScratch).normalize();
           _alignOrthoUpScratch.crossVectors(_alignRightScratch, _alignDirScratch).normalize();
+          // Gentle organic tracking wander so auto-pursuit lags and can miss evasive targets
+          _alignDirScratch
+            .addScaledVector(_alignRightScratch, Math.sin(this.elapsed * 1.85) * 0.024)
+            .addScaledVector(_alignOrthoUpScratch, Math.cos(this.elapsed * 1.42) * 0.018)
+            .normalize();
+          _alignRightScratch.crossVectors(_alignDirScratch, _alignUpScratch).normalize();
+          _alignOrthoUpScratch.crossVectors(_alignRightScratch, _alignDirScratch).normalize();
           _alignNegFwdScratch.copy(_alignDirScratch).negate();
           _alignMatScratch.makeBasis(
             _alignRightScratch,
@@ -3180,10 +3229,10 @@ export class SpaceEngine {
             _alignNegFwdScratch,
           );
           _alignQuatScratch.setFromRotationMatrix(_alignMatScratch);
-          this.shipQuat.slerp(_alignQuatScratch, 1 - Math.exp(-3.4 * dt)).normalize();
-          this.angVel.x = THREE.MathUtils.damp(this.angVel.x, 0, 9, dt);
-          this.angVel.y = THREE.MathUtils.damp(this.angVel.y, 0, 9, dt);
-          this.angVel.z = THREE.MathUtils.damp(this.angVel.z, 0, 9, dt);
+          this.shipQuat.slerp(_alignQuatScratch, 1 - Math.exp(-1.55 * dt)).normalize();
+          this.angVel.x = THREE.MathUtils.damp(this.angVel.x, 0, 7.5, dt);
+          this.angVel.y = THREE.MathUtils.damp(this.angVel.y, 0, 7.5, dt);
+          this.angVel.z = THREE.MathUtils.damp(this.angVel.z, 0, 7.5, dt);
         }
 
         // Smooth combat engagement speed matching when pilot isn't manually overriding throttle
@@ -3356,12 +3405,12 @@ export class SpaceEngine {
       this.nearEntityMode = 'player';
       const t = THREE.MathUtils.clamp((minAllyDist - 180) / 1220, 0, 1);
       proximityAccelMult = THREE.MathUtils.lerp(0.24, 0.62, t);
-      proximitySpeedCap = THREE.MathUtils.lerp(85, 950, t);
-    } else if (minEnemyDist < 2400) {
+      proximitySpeedCap = cruiseActive ? Infinity : THREE.MathUtils.lerp(85, 480, t);
+    } else if (minEnemyDist < 8000) {
       this.nearEntityMode = 'combat';
-      const t = THREE.MathUtils.clamp((minEnemyDist - 220) / 2180, 0, 1);
-      proximityAccelMult = THREE.MathUtils.lerp(0.32, 0.64, t);
-      proximitySpeedCap = THREE.MathUtils.lerp(190, 820, t);
+      const t = THREE.MathUtils.clamp((minEnemyDist - 220) / 1380, 0, 1);
+      proximityAccelMult = THREE.MathUtils.lerp(0.72, 1.0, t);
+      proximitySpeedCap = cruiseActive ? Infinity : THREE.MathUtils.lerp(260, 480, t);
     } else {
       this.nearEntityMode = 'none';
     }
@@ -3431,45 +3480,44 @@ export class SpaceEngine {
     }
 
     const surfDist = minAnySurfDist;
-    const C_LIGHT = 299_792_458;
-    const STICK_MAX_SPEED = C_LIGHT * 0.95; // ~284,802,835 m/s (near light speed)
-    const MAX_OVERDRIVE_SPEED = LY_METERS * 0.1; // kept for explicit interstellar cruise/auto-cruise
+    const MAX_OVERDRIVE_SPEED = LY_METERS * 0.1; // kept strictly for explicit Travel/Cruise button or auto-cruise
 
+    const travelActive = (cruiseActive || autoCruiseBlendBoost) && !brake;
     const analogMoveActive = Boolean(this.touchInput.analogMove) && !cruiseActive && autoCruiseFwd === 0;
     const stickMoveMag = analogMoveActive ? Math.min(1, Math.hypot(this.touchInput.moveX, this.touchInput.moveY)) : 0;
 
+    const inActiveCombat = Boolean(this.combatWorld?.isInCombat());
+    const combatFleeActive = Boolean(this.combatWorld?.isFleeActive());
     const MAX_THRUST_RAMP_SEC = 34;
-    const holdingForwardThrust = (fwd > 0.52 || cruiseActive) && !brake && !this.inGasGiant && !analogMoveActive;
-    if (holdingForwardThrust && surfDist > 3500 && this.nearEntityMode === 'none') {
+    const holdingTravelThrust = travelActive && !this.inGasGiant && !analogMoveActive && !inActiveCombat;
+    if (holdingTravelThrust && surfDist > 1200) {
       this.continuousThrustSec = Math.min(MAX_THRUST_RAMP_SEC, this.continuousThrustSec + dt);
-    } else if (brake || fwd < -0.1) {
-      this.continuousThrustSec = Math.max(0, this.continuousThrustSec - dt * 42);
-    } else if (surfDist <= 18_000 || this.nearEntityMode !== 'none') {
-      this.continuousThrustSec = Math.max(0, this.continuousThrustSec - dt * 14);
+    } else if (!travelActive || brake || fwd < -0.1) {
+      this.continuousThrustSec = Math.max(0, this.continuousThrustSec - dt * 28);
     } else {
-      this.continuousThrustSec = Math.max(0, this.continuousThrustSec - dt * 8);
+      this.continuousThrustSec = Math.max(0, this.continuousThrustSec - dt * 10);
     }
-    this.boostDuration = this.continuousThrustSec;
+    this.boostDuration = travelActive ? this.continuousThrustSec : 0;
 
-    // Gentler continuous exponential curve for keyboard/cruise mode
+    // Continuous exponential curve used ONLY when Travel/Cruise button is active
     let continuousEnvelope: number;
     if (this.continuousThrustSec <= 4.5) {
       const k = this.continuousThrustSec / 4.5;
-      continuousEnvelope = THREE.MathUtils.lerp(120, 1800, k * k);
+      continuousEnvelope = THREE.MathUtils.lerp(360, 2400, k * k);
     } else {
       const u = (this.continuousThrustSec - 4.5) / (MAX_THRUST_RAMP_SEC - 4.5);
       continuousEnvelope = Math.min(
         MAX_OVERDRIVE_SPEED,
-        1800 * Math.exp(Math.log(MAX_OVERDRIVE_SPEED / 1800) * u),
+        2400 * Math.exp(Math.log(MAX_OVERDRIVE_SPEED / 2400) * u),
       );
     }
 
-    // Gravity-well envelope near planets & stars
+    // Gravity-well envelope near planets & stars (applies strictly in Travel/Cruise mode)
     let gravityWellCap: number;
     if (this.inGasGiant) {
       gravityWellCap = 360;
     } else if (surfDist < 7000) {
-      gravityWellCap = THREE.MathUtils.lerp(180, 1200, surfDist / 7000);
+      gravityWellCap = THREE.MathUtils.lerp(240, 1200, surfDist / 7000);
     } else if (surfDist < 110_000) {
       const t = (surfDist - 7000) / 103_000;
       gravityWellCap = THREE.MathUtils.lerp(1200, 380_000, t * t);
@@ -3477,51 +3525,62 @@ export class SpaceEngine {
       gravityWellCap = MAX_OVERDRIVE_SPEED;
     }
 
-    // Progressive left-stick speed mapping:
-    // - Few mm (0..0.25): 1.5 -> 35 m/s
-    // - Mid push (0.25..0.56): 35 -> 3,500 m/s
-    // - Deep push (0.56..0.80): 3,500 -> 350,000 m/s
-    // - Full push (0.80..1.00): 350,000 -> 0.95 c
-    const stickTargetSpeedFromMag = (m: number): number => {
+    // Distance-independent tactical/combat speed cap (never scales up with planet or target distance!)
+    const baseManeuverSpeed = THREE.MathUtils.clamp(
+      340 * this.throttleLimit * this.shipStats.thrustMult,
+      120,
+      620,
+    );
+
+    // Progressive left-stick curve for normal/combat flight (fine precision near center, tactical top speed at edge)
+    const stickNormalSpeedFromMag = (m: number): number => {
       if (m <= 0.001) return 0;
       if (m <= 0.25) {
         return 1.5 + Math.pow(m / 0.25, 1.8) * 33.5;
       }
-      if (m <= 0.56) {
-        return 35 * Math.exp(Math.log(3500 / 35) * ((m - 0.25) / 0.31));
+      if (m <= 0.62) {
+        return 35 * Math.exp(Math.log(160 / 35) * ((m - 0.25) / 0.37));
       }
-      if (m <= 0.80) {
-        return 3500 * Math.exp(Math.log(350_000 / 3500) * ((m - 0.56) / 0.24));
-      }
-      return Math.min(
-        STICK_MAX_SPEED,
-        350_000 * Math.exp(Math.log(STICK_MAX_SPEED / 350_000) * ((m - 0.80) / 0.20)),
-      );
+      return 160 + ((m - 0.62) / 0.38) * Math.max(40, baseManeuverSpeed - 160);
     };
 
-    const baseManeuverSpeed =
-      THREE.MathUtils.clamp(160 + surfDist * 0.0024, 160, 3200) * this.throttleLimit * this.shipStats.thrustMult;
-    const overdriveCap = Math.min(
-      Math.max(baseManeuverSpeed, continuousEnvelope) * this.throttleLimit,
-      gravityWellCap,
+    const normalFlightCap = Math.min(
+      baseManeuverSpeed,
+      this.inGasGiant ? 260 : Infinity,
       proximitySpeedCap,
     );
+    const overdriveCap = travelActive
+      ? Math.min(
+          Math.max(baseManeuverSpeed, continuousEnvelope) * this.throttleLimit,
+          gravityWellCap,
+          proximitySpeedCap,
+        )
+      : normalFlightCap;
 
     const safeApproachCap = minSolidApproach < Infinity ? Math.max(220, minSolidApproach * 0.55) : Infinity;
     const combinedApproachCap = Math.min(safeApproachCap, destApproachCap);
-    const maxCruiseSpeed = Math.min(
-      Math.max(overdriveCap, Math.min(gravityWellCap, 160_000) * this.throttleLimit),
-      combinedApproachCap,
-      autoCruiseCap,
-      proximitySpeedCap < Infinity ? proximitySpeedCap * 1.4 : Infinity,
-    );
-    const overdriveVisual = THREE.MathUtils.clamp((this.continuousThrustSec - 2.6) / 9, 0, 1);
-    const activeBlend = Math.max(this.currentCruiseBlend, overdriveVisual, autoCruiseBlendBoost ? 1 : 0);
+    const maxCruiseSpeed = travelActive
+      ? Math.min(
+          Math.max(overdriveCap, Math.min(gravityWellCap, 160_000) * this.throttleLimit),
+          combinedApproachCap,
+          autoCruiseCap,
+          proximitySpeedCap,
+        )
+      : normalFlightCap;
+    const overdriveVisual = travelActive
+      ? THREE.MathUtils.clamp((this.continuousThrustSec - 2.2) / 8.5, 0, 1)
+      : 0;
+    const activeBlend = travelActive
+      ? Math.max(this.currentCruiseBlend, overdriveVisual, autoCruiseBlendBoost ? 1 : 0)
+      : 0;
+    const combatEscapeCap = inActiveCombat ? (combatFleeActive ? 620 : 480) : Infinity;
+
     const maxSpeed = Math.min(
+      combatEscapeCap,
       autoCruiseCap,
       combinedApproachCap,
       analogMoveActive
-        ? Math.min(gravityWellCap, proximitySpeedCap, STICK_MAX_SPEED)
+        ? normalFlightCap
         : THREE.MathUtils.lerp(overdriveCap, maxCruiseSpeed, activeBlend),
     );
 
@@ -3551,7 +3610,7 @@ export class SpaceEngine {
     } else if (analogMoveActive && keyFwd === 0 && keyRight === 0 && keyUp === 0) {
       // Progressive long-travel joystick velocity control (smooth, dosable acceleration & gentle release)
       const targetStickSpeed = Math.min(
-        stickTargetSpeedFromMag(stickMoveMag) * this.throttleLimit,
+        stickNormalSpeedFromMag(stickMoveMag),
         maxSpeed,
       );
       if (stickMoveMag > 0.001) {
@@ -3570,9 +3629,9 @@ export class SpaceEngine {
             : 4.2
           : targetStickSpeed <= 45
             ? 2.2
-            : targetStickSpeed <= 3500
-              ? 1.55
-              : 1.05;
+            : targetStickSpeed <= 180
+              ? 1.85
+              : 1.55;
         const dampRate = baseLambda * this.shipStats.accelMult * (isSlowing ? 1.0 : proximityAccelMult);
         this.shipVel.x = THREE.MathUtils.damp(this.shipVel.x, _vecWish.x, dampRate, dt);
         this.shipVel.y = THREE.MathUtils.damp(this.shipVel.y, _vecWish.y, dampRate, dt);
@@ -3598,21 +3657,17 @@ export class SpaceEngine {
       }
     } else {
       const maneuverAccel =
-        THREE.MathUtils.clamp(42 + surfDist * 0.0009, 42, 360) *
-        this.throttleLimit *
-        this.shipStats.accelMult *
-        proximityAccelMult;
+        68 * this.throttleLimit * this.shipStats.accelMult * proximityAccelMult;
       const dynamicAccel = Math.max(maneuverAccel, maxSpeed * 1.05 * proximityAccelMult);
-      const thrustAccel = THREE.MathUtils.lerp(
-        maneuverAccel,
-        dynamicAccel,
-        Math.max(activeBlend, this.continuousThrustSec > 3.2 ? 0.65 : 0),
-      );
+      const thrustAccel = travelActive
+        ? THREE.MathUtils.lerp(
+            maneuverAccel,
+            dynamicAccel,
+            Math.max(activeBlend, this.continuousThrustSec > 2.2 ? 0.65 : 0),
+          )
+        : maneuverAccel;
       const strafeAccel =
-        THREE.MathUtils.clamp(34 + surfDist * 0.0006, 34, 230) *
-        this.throttleLimit *
-        this.shipStats.accelMult *
-        proximityAccelMult;
+        50 * this.throttleLimit * this.shipStats.accelMult * proximityAccelMult;
 
       _vecWish.set(0, 0, 0);
       _vecWish.addScaledVector(_vecForward, effectiveFwd * thrustAccel);
@@ -3973,7 +4028,23 @@ export class SpaceEngine {
     angleDeg: number;
   } {
     const base = this.projectToScreen(worldPos);
-    if (base.onScreen) {
+    let behindOrOverShip = false;
+    if (this.cameraMode === 'chase') {
+      _vecForward.set(0, 0, -1).applyQuaternion(this.shipQuat).normalize();
+      _camOffset.copy(worldPos).sub(this.shipLocalPos);
+      const d = _camOffset.length();
+      const fwdDot = d > 1e-4 ? _camOffset.dot(_vecForward) / d : 0;
+      if (fwdDot <= 0.03) {
+        behindOrOverShip = true;
+      } else if (d < 95 && fwdDot < 0.35 && base.onScreen) {
+        const shipProj = this.projectToScreen(this.shipLocalPos);
+        if (shipProj.onScreen && Math.hypot(base.x - shipProj.x, base.y - shipProj.y) < 9.5) {
+          behindOrOverShip = true;
+        }
+      }
+    }
+
+    if (base.onScreen && !behindOrOverShip) {
       return { onScreen: true, x: base.x, y: base.y, edgeX: base.x, edgeY: base.y, angleDeg: 0 };
     }
 
@@ -3982,23 +4053,23 @@ export class SpaceEngine {
     let dx = _camLocalVec.x;
     let dy = -_camLocalVec.y; // screen +Y is downward
     const len = Math.hypot(dx, dy);
-    if (len < 1e-4) {
+    if (len < 1e-3 || (behindOrOverShip && len < 0.12)) {
       dx = 0;
-      dy = -1;
+      dy = 1;
     } else {
       dx /= len;
       dy /= len;
     }
 
-    // Intersect ray from screen center (50, 50) with safe inner margin box
-    const halfW = 42; // 8% .. 92%
-    const halfH = 36; // 14% .. 86%
+    // Intersect ray from screen center (50, 50) with border box
+    const halfW = 47;
+    const halfH = 44;
     const tx = Math.abs(dx) > 1e-4 ? halfW / Math.abs(dx) : Infinity;
     const ty = Math.abs(dy) > 1e-4 ? halfH / Math.abs(dy) : Infinity;
     const t = Math.min(tx, ty);
 
-    const edgeX = THREE.MathUtils.clamp(50 + dx * t, 8, 92);
-    const edgeY = THREE.MathUtils.clamp(50 + dy * t, 14, 86);
+    const edgeX = THREE.MathUtils.clamp(50 + dx * t, 3, 97);
+    const edgeY = THREE.MathUtils.clamp(50 + dy * t, 6, 94);
     const angleDeg = (Math.atan2(dy, dx) * 180) / Math.PI;
 
     return { onScreen: false, x: base.x, y: base.y, edgeX, edgeY, angleDeg };

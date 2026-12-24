@@ -9,6 +9,7 @@ import {
   Globe,
   Hammer,
   HelpCircle,
+  LogOut,
   Map as MapIcon,
   MousePointer2,
   Navigation,
@@ -86,6 +87,9 @@ interface FlightHudProps {
   onSpawnCombatWave: () => void;
   onToggleAutoPursuit: () => void;
   onToggleCarrierFighters?: () => void;
+  onRequestFlee?: () => void;
+  onConfirmFlee?: () => void;
+  onCancelFlee?: () => void;
   onCycleEnemyTarget: () => void;
   onSelectWeapon: (id: PlayerWeaponId) => void;
   onCycleTarget: () => void;
@@ -139,6 +143,9 @@ function FlightHudInner({
   onSpawnCombatWave,
   onToggleAutoPursuit,
   onToggleCarrierFighters,
+  onRequestFlee,
+  onConfirmFlee,
+  onCancelFlee,
   onCycleEnemyTarget,
   onSelectWeapon,
   onCycleTarget,
@@ -253,10 +260,13 @@ function FlightHudInner({
   }, []);
 
   const hasHostiles = Boolean(combat && combat.hostileCount > 0);
+  const fleeOverlayOpen = Boolean(
+    !hudHidden && combat?.inCombat && (combat.fleeConfirmOpen || combat.fleeActive),
+  );
   const showPriorityBanner = Boolean(
     !hudHidden &&
       combat &&
-      (combat.recentLootText || hostileToast || combat.autoPursuitActive),
+      (combat.recentLootText || combat.fleeFinishedNotice || hostileToast || combat.autoPursuitActive),
   );
 
   return (
@@ -329,7 +339,7 @@ function FlightHudInner({
                     : 'calc(18px + var(--safe-bottom))',
                 }
               : {
-                  top: 'calc(76px + var(--safe-top))',
+                  top: fleeOverlayOpen ? 'calc(168px + var(--safe-top))' : 'calc(76px + var(--safe-top))',
                 }
           }
         >
@@ -349,11 +359,192 @@ function FlightHudInner({
               {hostileToast.text}
             </div>
           )}
+          {combat.fleeFinishedNotice && (
+            <div className="hud-holo rounded-[2px] border-amber-300/55 px-3 py-1 font-telemetry text-[10.5px] text-amber-100 whitespace-nowrap">
+              {combat.fleeFinishedNotice}
+            </div>
+          )}
           {combat.recentLootText && (
             <div className="hud-holo rounded-[2px] border-emerald-300/45 px-3 py-1 font-telemetry text-[10.5px] text-emerald-200 holo-text whitespace-nowrap">
               {combat.recentLootText}
             </div>
           )}
+        </div>
+      )}
+
+      {/* Compact Mobile "Fuir" Button (touch-safe, zero overlap with radar or sticks) */}
+      {!hudHidden &&
+        touchControlsVisible &&
+        combat?.inCombat &&
+        !combat.fleeActive &&
+        !combat.fleeConfirmOpen &&
+        onRequestFlee && (
+          <button
+            type="button"
+            {...tapProps(onRequestFlee)}
+            aria-label="Quitter le combat"
+            className="hud-holo pointer-events-auto absolute z-20 flex min-h-[38px] touch-manipulation items-center gap-1.5 rounded-[3px] border-amber-300/60 bg-amber-500/14 px-3 text-[11px] font-medium text-amber-100 hover:bg-amber-500/24 whitespace-nowrap"
+            style={
+              isLandscapeMobile
+                ? {
+                    right: 'calc(10px + var(--safe-right))',
+                    top: 'calc(48px + var(--safe-top))',
+                  }
+                : {
+                    left: 'calc(10px + var(--safe-left))',
+                    top: telemetry.targetId ? 'calc(158px + var(--safe-top))' : 'calc(114px + var(--safe-top))',
+                  }
+            }
+          >
+            <LogOut className="h-3.5 w-3.5 shrink-0 text-amber-300" aria-hidden="true" />
+            <span>Fuir</span>
+          </button>
+        )}
+
+      {/* Pre-Flee Estimated Loss Confirmation Panel */}
+      {!hudHidden && combat?.inCombat && combat.fleeConfirmOpen && !combat.fleeActive && (
+        <div
+          className="pointer-events-auto absolute left-1/2 z-30 w-[min(92vw,376px)] -translate-x-1/2"
+          style={
+            isLandscapeMobile
+              ? { top: 'calc(50px + var(--safe-top))' }
+              : isPortraitMobile
+                ? { top: telemetry.targetId ? 'calc(162px + var(--safe-top))' : 'calc(118px + var(--safe-top))' }
+                : { top: 'calc(76px + var(--safe-top))' }
+          }
+        >
+          <div className="modal-shell rounded-[4px] border-amber-300/55 p-3.5 text-sky-100 space-y-2.5 shadow-xl">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <div className="font-display text-xs font-semibold tracking-[0.14em] uppercase text-amber-200">
+                  Quitter le combat (~{Math.round(combat.fleeTotalSec ?? 60)} s)
+                </div>
+                <div className="mt-0.5 font-telemetry text-[10.5px] text-sky-200/75">
+                  Coque endommagée : {combat.fleeHullDamagePct ?? 0} % · {combat.fleeEngagedCount ?? combat.hostileCount} ennemi(s)
+                </div>
+              </div>
+              {onCancelFlee && (
+                <button
+                  type="button"
+                  {...tapProps(onCancelFlee)}
+                  aria-label="Fermer l'alerte de fuite"
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[2px] border border-sky-300/25 text-sky-200/80 hover:border-sky-300/60 hover:text-white"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+
+            <div className="holo-card rounded-[2px] border-amber-300/40 bg-amber-500/10 px-2.5 py-2 space-y-1">
+              <div className="text-[11px] font-medium text-amber-100">
+                Perte estimée en cas de fuite :{' '}
+                <span className="font-telemetry text-amber-200">
+                  {combat.fleeEstimatedSummary || 'Aucune ressource'}
+                </span>
+              </div>
+              <div className="font-telemetry text-[10px] text-amber-200/80">
+                {combat.fleeLootLossPct ?? 35} % du butin du combat · {combat.fleeCargoLossPct ?? 3} % de la soute
+              </div>
+            </div>
+
+            <p className="text-[10.5px] leading-snug text-slate-300">
+              Terminer le combat rapporte 100 % du butin sans perte de soute. Éloignez-vous pendant 1 min pour valider la fuite (figé si touché ou rattrapé).
+            </p>
+
+            <div className="flex items-center gap-2 pt-0.5">
+              {onConfirmFlee && (
+                <button
+                  type="button"
+                  {...tapProps(onConfirmFlee)}
+                  className="flex-1 min-h-[34px] rounded-[2px] border border-amber-300/75 bg-amber-500/24 px-3 text-[11px] font-semibold text-amber-50 hover:bg-amber-500/34 transition-colors"
+                >
+                  Lancer la fuite
+                </button>
+              )}
+              {onCancelFlee && (
+                <button
+                  type="button"
+                  {...tapProps(onCancelFlee)}
+                  className="min-h-[34px] rounded-[2px] border border-sky-300/35 bg-sky-500/12 px-3 text-[11px] font-medium text-sky-100 hover:border-sky-300/65 transition-colors"
+                >
+                  Rester
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Active ~60s Disengage Countdown Banner */}
+      {!hudHidden && combat?.inCombat && combat.fleeActive && (
+        <div
+          className="pointer-events-auto absolute left-1/2 z-30 w-[min(92vw,360px)] -translate-x-1/2"
+          style={
+            isLandscapeMobile
+              ? { top: 'calc(50px + var(--safe-top))' }
+              : isPortraitMobile
+                ? { top: telemetry.targetId ? 'calc(162px + var(--safe-top))' : 'calc(118px + var(--safe-top))' }
+                : { top: 'calc(76px + var(--safe-top))' }
+          }
+        >
+          {(() => {
+            const total = Math.max(1, combat.fleeTotalSec ?? 60);
+            const rem = Math.max(0, combat.fleeRemainingSec ?? total);
+            const pct = Math.min(100, Math.max(0, Math.round(((total - rem) / total) * 100)));
+            const status = combat.fleeStatus ?? 'stalled';
+            const statusText =
+              status === 'advancing'
+                ? 'Éloignement · Compte à rebours actif'
+                : status === 'hit'
+                  ? `Touché · Figé (${(combat.fleeHitFreezeSec ?? 0).toFixed(1)} s)`
+                  : status === 'caught'
+                    ? 'Rattrapé · Éloignez-vous'
+                    : 'En pause · Prenez de la distance';
+            const statusTone =
+              status === 'advancing'
+                ? 'text-emerald-300'
+                : status === 'hit'
+                  ? 'text-rose-300'
+                  : 'text-amber-300';
+            const barTone =
+              status === 'advancing'
+                ? 'bg-emerald-400'
+                : status === 'hit'
+                  ? 'bg-rose-400'
+                  : 'bg-amber-400';
+
+            return (
+              <div className="hud-holo rounded-[3px] border-amber-300/60 px-3 py-2 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="font-display text-[11px] font-semibold tracking-[0.12em] uppercase text-amber-200">
+                        Fuite : {Math.ceil(rem)} s
+                      </span>
+                      <span className={`font-telemetry text-[10px] truncate ${statusTone}`}>
+                        {statusText}
+                      </span>
+                    </div>
+                    <div className="font-telemetry text-[9.5px] text-amber-100/75 truncate">
+                      Perte est. : {combat.fleeEstimatedSummary || 'Aucune ressource'}
+                    </div>
+                  </div>
+                  {onCancelFlee && (
+                    <button
+                      type="button"
+                      {...tapProps(onCancelFlee)}
+                      className="shrink-0 rounded-[2px] border border-sky-300/35 bg-sky-500/12 px-2 py-1 text-[10px] font-medium text-sky-100 hover:border-sky-300/70"
+                    >
+                      Annuler
+                    </button>
+                  )}
+                </div>
+                <div className="holo-bar-track w-full !h-[4px]">
+                  <div className={`holo-bar-fill ${barTone}`} style={{ width: `${pct}%` }} />
+                </div>
+              </div>
+            );
+          })()}
         </div>
       )}
 
@@ -1133,6 +1324,23 @@ function FlightHudInner({
                     >
                       <Target className="h-3 w-3 shrink-0" aria-hidden="true" />
                       <span>Poursuite (P)</span>
+                    </button>
+                  )}
+
+                  {combat.inCombat && !combat.fleeActive && onRequestFlee && (
+                    <button
+                      type="button"
+                      {...tapProps(onRequestFlee)}
+                      aria-pressed={Boolean(combat.fleeConfirmOpen)}
+                      title="Quitter le combat (~60 s, perte estimée affichée avant confirmation)"
+                      className={`flex h-6 items-center gap-1 rounded-[2px] border px-2 text-[10px] font-medium transition-colors whitespace-nowrap ${
+                        combat.fleeConfirmOpen
+                          ? 'border-amber-300/90 bg-amber-500/24 text-amber-50'
+                          : 'border-amber-300/55 bg-amber-500/12 text-amber-100 hover:border-amber-300/85 hover:bg-amber-500/20'
+                      }`}
+                    >
+                      <LogOut className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      <span>Fuir</span>
                     </button>
                   )}
                 </div>

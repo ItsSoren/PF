@@ -170,6 +170,19 @@ export interface CombatTelemetry {
   deployedFighterCount?: number;
   fighterBayCapacity?: number;
   fightersRecalling?: boolean;
+  inCombat?: boolean;
+  fleeConfirmOpen?: boolean;
+  fleeActive?: boolean;
+  fleeStatus?: 'idle' | 'advancing' | 'hit' | 'caught' | 'stalled';
+  fleeRemainingSec?: number;
+  fleeTotalSec?: number;
+  fleeHitFreezeSec?: number;
+  fleeEstimatedSummary?: string;
+  fleeLootLossPct?: number;
+  fleeCargoLossPct?: number;
+  fleeHullDamagePct?: number;
+  fleeEngagedCount?: number;
+  fleeFinishedNotice?: string;
   markers: TacticalScreenMarker[];
   radarBlips: RadarTacticalBlip[];
 }

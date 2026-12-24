@@ -410,6 +410,9 @@ function AstraeaApp() {
         setProgression((prev) => ({ ...prev, cargo: remaining }));
         return { lost, summary: formatLootSummary(lost) };
       },
+      onCombatFled: (loss) => {
+        setProgression((prev) => ({ ...prev, cargo: spendResources(prev.cargo, loss) }));
+      },
       onPlayerRespawn: () => {
         // Handled cleanly inside SpaceEngine
       },
@@ -420,6 +423,7 @@ function AstraeaApp() {
         // Broadcast automatically via SpaceEngine outbox
       },
     });
+    engine.setCargoSnapshot(progressionRef.current.cargo);
     engine.setShipUpgrades(progressionRef.current.upgrades);
     engine.setPvpEnabled(pvpEnabledRef.current);
 
@@ -479,6 +483,10 @@ function AstraeaApp() {
   useEffect(() => {
     engineRef.current?.setShipUpgrades(progression.upgrades);
   }, [progression.upgrades]);
+
+  useEffect(() => {
+    engineRef.current?.setCargoSnapshot(progression.cargo);
+  }, [progression.cargo]);
 
   useEffect(() => {
     engineRef.current?.setPvpEnabled(pvpEnabled);
@@ -940,6 +948,9 @@ function AstraeaApp() {
   const handleSpawnCombatWave = useCallback(() => engineRef.current?.spawnCombatWave(), []);
   const handleToggleAutoPursuit = useCallback(() => engineRef.current?.toggleAutoPursuit(), []);
   const handleToggleCarrierFighters = useCallback(() => engineRef.current?.toggleCarrierFighters(), []);
+  const handleRequestFlee = useCallback(() => engineRef.current?.requestCombatFlee(), []);
+  const handleConfirmFlee = useCallback(() => engineRef.current?.confirmCombatFlee(), []);
+  const handleCancelFlee = useCallback(() => engineRef.current?.cancelCombatFlee(), []);
   const handleFireMissile = useCallback(() => engineRef.current?.fireMissileOnce(), []);
   const handleCycleEnemyTarget = useCallback(() => engineRef.current?.cycleEnemyTarget(), []);
   const handleSelectWeapon = useCallback((id: 'laser' | 'burst' | 'heavy') => {
@@ -1121,6 +1132,9 @@ function AstraeaApp() {
         onSpawnCombatWave={handleSpawnCombatWave}
         onToggleAutoPursuit={handleToggleAutoPursuit}
         onToggleCarrierFighters={handleToggleCarrierFighters}
+        onRequestFlee={handleRequestFlee}
+        onConfirmFlee={handleConfirmFlee}
+        onCancelFlee={handleCancelFlee}
         onCycleEnemyTarget={handleCycleEnemyTarget}
         onSelectWeapon={handleSelectWeapon}
         onCycleTarget={handleCycleTarget}

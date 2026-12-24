@@ -5,8 +5,8 @@ export interface TacticalReticleHandle {
   draw: (frame: ReticleFrameData) => void;
 }
 
-const FONT_MONO = '600 10px "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace';
-const FONT_MONO_SM = '500 9px "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace';
+const FONT_MONO = '500 8.5px "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace';
+const FONT_MONO_SM = '500 8px "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace';
 const MAX_LABEL_BOXES = 48;
 
 interface LabelPool {
@@ -70,10 +70,10 @@ function drawDeclutteredLabel(
   bottomSafeY: number,
 ): boolean {
   ctx.font = font;
-  const tw = Math.ceil(ctx.measureText(text).width) + 10;
-  const th = 14;
+  const tw = Math.ceil(ctx.measureText(text).width) + 6;
+  const th = 11;
   const halfW = tw * 0.5;
-  const cx = Math.max(halfW + 8, Math.min(w - halfW - 8, anchorX));
+  const cx = Math.max(halfW + 6, Math.min(w - halfW - 6, anchorX));
 
   const baseTop = preferAbove ? anchorY - th : anchorY;
   const minY = topSafeY;
@@ -120,7 +120,7 @@ function drawDeclutteredLabel(
     }
   }
 
-  ctx.fillStyle = 'rgba(3, 8, 18, 0.76)';
+  ctx.fillStyle = 'rgba(3, 8, 18, 0.38)';
   ctx.fillRect(cx - halfW, chosenY, tw, th);
   ctx.fillStyle = color;
   ctx.textAlign = 'center';
@@ -145,8 +145,8 @@ function drawOffscreenChevron(
   subLabel?: string,
   required = false,
 ): void {
-  const x = Math.max(16, Math.min(w - 16, rawX));
-  const y = Math.max(topSafeY + 10, Math.min(bottomSafeY - 14, rawY));
+  const x = Math.max(10, Math.min(w - 10, rawX));
+  const y = Math.max(topSafeY + 6, Math.min(bottomSafeY - 8, rawY));
   const rad = (angleDeg * Math.PI) / 180;
 
   ctx.save();
@@ -307,82 +307,49 @@ export const TacticalReticleOverlay = forwardRef<TacticalReticleHandle>(
           }
         }
 
-        // 3. Gimbal aim assist tether & diamond pip
+        // 3. Gimbal aim point (minimal open crosshair, zero diamond or distracting tether)
         const gx = (frame.gimbalX / 100) * w;
         const gy = (frame.gimbalY / 100) * h;
         if (frame.gimbalActive) {
           const gColor = frame.autoPursuitActive
-            ? 'rgba(52, 211, 153, 0.92)'
-            : 'rgba(56, 189, 248, 0.92)';
-
-          ctx.save();
-          ctx.strokeStyle = frame.autoPursuitActive
-            ? 'rgba(52, 211, 153, 0.36)'
-            : 'rgba(56, 189, 248, 0.36)';
-          ctx.lineWidth = 1;
-          ctx.setLineDash([4, 4]);
-          ctx.beginPath();
-          ctx.moveTo(cx, cy);
-          ctx.lineTo(gx, gy);
-          ctx.stroke();
-          ctx.restore();
-
+            ? 'rgba(52, 211, 153, 0.78)'
+            : 'rgba(56, 189, 248, 0.78)';
           ctx.strokeStyle = gColor;
-          ctx.lineWidth = 1.5;
-          const dr = compact ? 7 : 8.5;
+          ctx.lineWidth = 1.0;
+          const arm = compact ? 4.5 : 5.5;
+          const gap = 2;
           ctx.beginPath();
-          ctx.moveTo(gx, gy - dr);
-          ctx.lineTo(gx + dr, gy);
-          ctx.lineTo(gx, gy + dr);
-          ctx.lineTo(gx - dr, gy);
-          ctx.closePath();
+          ctx.moveTo(gx - arm, gy);
+          ctx.lineTo(gx - gap, gy);
+          ctx.moveTo(gx + gap, gy);
+          ctx.lineTo(gx + arm, gy);
+          ctx.moveTo(gx, gy - arm);
+          ctx.lineTo(gx, gy - gap);
+          ctx.moveTo(gx, gy + gap);
+          ctx.lineTo(gx, gy + arm);
           ctx.stroke();
-
-          ctx.fillStyle = '#ffffff';
-          ctx.beginPath();
-          ctx.arc(gx, gy, 1.5, 0, Math.PI * 2);
-          ctx.fill();
         }
 
-        // 4. Predictive lead-pip & contracting missile lock-on ring (label placed via declutter pool)
-        let lockLabelX = 0;
-        let lockLabelY = 0;
-        let showLockBadge = false;
+        // 4. Minimalist predictive lead pip (open micro-crosshair, zero circle/ring)
         if (frame.leadPipOnScreen) {
           const lx = (frame.leadPipX / 100) * w;
           const ly = (frame.leadPipY / 100) * h;
-
           ctx.strokeStyle = frame.lockedOn
-            ? 'rgba(248, 113, 113, 0.95)'
-            : 'rgba(251, 191, 36, 0.85)';
-          ctx.lineWidth = 1.4;
+            ? 'rgba(248, 113, 113, 0.86)'
+            : 'rgba(251, 191, 36, 0.76)';
+          ctx.lineWidth = 1.0;
+          const pArm = compact ? 4.5 : 5.5;
+          const pGap = 2.2;
           ctx.beginPath();
-          ctx.arc(lx, ly, compact ? 6 : 7, 0, Math.PI * 2);
+          ctx.moveTo(lx - pArm, ly);
+          ctx.lineTo(lx - pGap, ly);
+          ctx.moveTo(lx + pGap, ly);
+          ctx.lineTo(lx + pArm, ly);
+          ctx.moveTo(lx, ly - pArm);
+          ctx.lineTo(lx, ly - pGap);
+          ctx.moveTo(lx, ly + pGap);
+          ctx.lineTo(lx, ly + pArm);
           ctx.stroke();
-
-          ctx.fillStyle = frame.lockedOn ? '#f87171' : '#fbbf24';
-          ctx.beginPath();
-          ctx.arc(lx, ly, 1.6, 0, Math.PI * 2);
-          ctx.fill();
-
-          if (frame.lockProgress > 0.03) {
-            const p = Math.min(1, frame.lockProgress);
-            const lockR = (compact ? 22 : 28) - p * (compact ? 11 : 14);
-            ctx.strokeStyle = frame.lockedOn
-              ? 'rgba(239, 68, 68, 0.96)'
-              : 'rgba(245, 158, 11, 0.88)';
-            ctx.lineWidth = frame.lockedOn ? 2.1 : 1.5;
-            ctx.beginPath();
-            ctx.arc(lx, ly, lockR, -Math.PI * 0.5, -Math.PI * 0.5 + p * Math.PI * 2);
-            ctx.stroke();
-
-            if (frame.lockedOn) {
-              drawCornerBrackets(ctx, lx, ly, lockR + 3, 5);
-              lockLabelX = lx;
-              lockLabelY = ly + lockR + 6;
-              showLockBadge = true;
-            }
-          }
         }
 
         // 5. Crisp hit-marker X
@@ -406,13 +373,9 @@ export const TacticalReticleOverlay = forwardRef<TacticalReticleHandle>(
           ctx.stroke();
         }
 
-        // 6. Tactical 3D markers — draw geometry first, then place labels in strict priority order
+        // 6. Tactical 3D markers — single clean 4-corner marker per target, open center, hairline bars
         const markers = frame.combatMarkers;
-        let lockedMarkerX = 0;
-        let lockedMarkerY = 0;
-        let hasLockedOnScreen = false;
 
-        // First draw all brackets & micro health bars (locked on top)
         for (let pass = 0; pass < 2; pass++) {
           const wantLocked = pass === 1;
           for (let i = 0; i < markers.length; i++) {
@@ -425,101 +388,50 @@ export const TacticalReticleOverlay = forwardRef<TacticalReticleHandle>(
             const mx = (m.screenX / 100) * w;
             const my = (m.screenY / 100) * h;
             if (isWeakpoint) {
-              const wr = compact ? 7.5 : 9.5;
+              const wr = compact ? 6 : 7.5;
               ctx.strokeStyle = m.colorHex;
-              ctx.lineWidth = 1.65;
-              ctx.beginPath();
-              ctx.moveTo(mx, my - wr);
-              ctx.lineTo(mx + wr, my);
-              ctx.lineTo(mx, my + wr);
-              ctx.lineTo(mx - wr, my);
-              ctx.closePath();
-              ctx.stroke();
+              ctx.lineWidth = 1.0;
+              drawCornerBrackets(ctx, mx, my, wr, 2.5);
 
-              ctx.fillStyle = m.colorHex;
-              ctx.beginPath();
-              ctx.arc(mx, my, 2.0, 0, Math.PI * 2);
-              ctx.fill();
-
-              const barW = compact ? 22 : 28;
+              const barW = compact ? 16 : 20;
               const bx = mx - barW * 0.5;
-              const by = my - wr - 6;
-              ctx.fillStyle = 'rgba(2, 6, 14, 0.85)';
-              ctx.fillRect(bx - 1, by - 1, barW + 2, 4);
+              const by = my - wr - 4;
+              ctx.fillStyle = 'rgba(2, 6, 14, 0.48)';
+              ctx.fillRect(bx, by, barW, 1.5);
               ctx.fillStyle = m.colorHex;
-              ctx.fillRect(bx, by, barW * Math.max(0, Math.min(1, m.hpRatio)), 2);
+              ctx.fillRect(bx, by, barW * Math.max(0, Math.min(1, m.hpRatio)), 1.5);
               continue;
             }
-            if (m.isLocked) {
-              lockedMarkerX = mx;
-              lockedMarkerY = my;
-              hasLockedOnScreen = true;
-            }
+
             const r = m.isCapital
-              ? m.isLocked
-                ? compact ? 30 : 38
-                : compact ? 24 : 30
+              ? compact ? 20 : 25
               : m.isLocked
-                ? compact ? 21 : 26
+                ? compact ? 14 : 18
                 : isHostile
-                  ? compact ? 14 : 17
-                  : 11;
+                  ? compact ? 11 : 14
+                  : 9.5;
 
-            if (m.isLocked) {
-              // Crisp double-layer lock frame: outer bold crimson brackets + inner amber/red diamond
-              ctx.strokeStyle = frame.lockedOn ? '#ff4d4f' : '#fbbf24';
-              ctx.lineWidth = frame.lockedOn ? 2.6 : 2.1;
-              drawCornerBrackets(ctx, mx, my, r, Math.max(6, r * 0.4));
-
-              ctx.strokeStyle = frame.lockedOn ? 'rgba(255, 210, 210, 0.92)' : 'rgba(254, 243, 199, 0.85)';
-              ctx.lineWidth = 1.25;
-              const dr = r * 0.62;
-              ctx.beginPath();
-              ctx.moveTo(mx, my - dr);
-              ctx.lineTo(mx + dr, my);
-              ctx.lineTo(mx, my + dr);
-              ctx.lineTo(mx - dr, my);
-              ctx.closePath();
-              ctx.stroke();
-
-              // Corner ticks projecting slightly outside brackets when missile lock is achieved
-              if (frame.lockedOn) {
-                const tIn = r + 2;
-                const tOut = r + 7;
-                ctx.strokeStyle = '#ff4d4f';
-                ctx.lineWidth = 2.0;
-                ctx.beginPath();
-                ctx.moveTo(mx - tOut, my);
-                ctx.lineTo(mx - tIn, my);
-                ctx.moveTo(mx + tIn, my);
-                ctx.lineTo(mx + tOut, my);
-                ctx.moveTo(mx, my - tOut);
-                ctx.lineTo(mx, my - tIn);
-                ctx.moveTo(mx, my + tIn);
-                ctx.lineTo(mx, my + tOut);
-                ctx.stroke();
-              }
-            } else {
-              ctx.strokeStyle = m.colorHex;
-              ctx.lineWidth = m.isCapital ? 2.1 : isHostile ? 1.55 : 1.25;
-              drawCornerBrackets(ctx, mx, my, r, Math.max(4, r * 0.36));
-            }
+            ctx.strokeStyle = m.isLocked
+              ? frame.lockedOn ? '#ff4d4f' : '#fbbf24'
+              : m.colorHex;
+            ctx.lineWidth = m.isLocked ? 1.35 : 1.05;
+            drawCornerBrackets(ctx, mx, my, r, Math.max(3.5, r * 0.28));
 
             if (isHostile) {
-              const barW = m.isCapital ? (compact ? 48 : 66) : m.isLocked ? (compact ? 38 : 48) : (compact ? 28 : 36);
-              const barH = m.isCapital ? 4 : m.isLocked ? 3.5 : 2.5;
+              const barW = m.isCapital ? (compact ? 34 : 44) : m.isLocked ? (compact ? 24 : 30) : (compact ? 18 : 24);
+              const barH = m.isCapital ? 2 : 1.5;
               const bx = mx - barW * 0.5;
-              let by = my - r - (m.isLocked ? 12 : 9);
+              let by = my - r - 6;
 
-              ctx.fillStyle = 'rgba(2, 6, 14, 0.84)';
-              ctx.fillRect(bx - 1, by - 1, barW + 2, barH + 2);
+              ctx.fillStyle = 'rgba(2, 6, 14, 0.48)';
+              ctx.fillRect(bx, by, barW, barH);
               ctx.fillStyle = '#f87171';
               ctx.fillRect(bx, by, barW * Math.max(0, Math.min(1, m.hpRatio)), barH);
 
               if (m.shieldRatio > 0.01) {
-                by -= barH + 3;
-                ctx.fillStyle = 'rgba(2, 6, 14, 0.84)';
-                ctx.fillRect(bx - 1, by - 1, barW + 2, barH + 2);
+                by -= barH + 1.5;
+                ctx.fillStyle = 'rgba(2, 6, 14, 0.48)';
+                ctx.fillRect(bx, by, barW, barH);
                 ctx.fillStyle = '#38bdf8';
                 ctx.fillRect(bx, by, barW * Math.max(0, Math.min(1, m.shieldRatio)), barH);
               }
@@ -527,42 +439,21 @@ export const TacticalReticleOverlay = forwardRef<TacticalReticleHandle>(
           }
         }
 
-        // Dotted vector connecting locked target to its predictive lead-pip
-        if (hasLockedOnScreen && frame.leadPipOnScreen) {
-          const lx = (frame.leadPipX / 100) * w;
-          const ly = (frame.leadPipY / 100) * h;
-          if (Math.hypot(lx - lockedMarkerX, ly - lockedMarkerY) > 16) {
-            ctx.save();
-            ctx.strokeStyle = frame.lockedOn
-              ? 'rgba(248, 113, 113, 0.42)'
-              : 'rgba(251, 191, 36, 0.36)';
-            ctx.lineWidth = 1;
-            ctx.setLineDash([2, 3]);
-            ctx.beginPath();
-            ctx.moveTo(lockedMarkerX, lockedMarkerY);
-            ctx.lineTo(lx, ly);
-            ctx.stroke();
-            ctx.restore();
-          }
-        }
-
-        // Label Priority 1: Locked combat target (unmistakable VERROUILLÉ badge + target name + distance)
+        // Label Priority 1: Locked combat target (compact name + distance below brackets)
         for (let i = 0; i < markers.length; i++) {
           const m = markers[i];
           if (!m.isLocked) continue;
           if (m.onScreen) {
             const mx = (m.screenX / 100) * w;
             const my = (m.screenY / 100) * h;
-            const r = compact ? 21 : 26;
-            const tag = frame.lockedOn
-              ? `VERROUILLÉ · ${m.label} · ${m.distanceLabel}`
-              : `CIBLE · ${m.label} · ${m.distanceLabel}`;
+            const r = m.isCapital ? (compact ? 20 : 25) : (compact ? 14 : 18);
+            const tag = `${m.label} · ${m.distanceLabel}`;
             drawDeclutteredLabel(
               ctx,
               pool,
               tag,
               mx,
-              my + r + 8,
+              my + r + 4,
               FONT_MONO,
               frame.lockedOn ? '#ffe4e6' : '#fef3c7',
               false,
@@ -571,7 +462,6 @@ export const TacticalReticleOverlay = forwardRef<TacticalReticleHandle>(
               topSafeY,
               bottomSafeY,
             );
-            showLockBadge = false; // Already integrated cleanly into locked target tag
           } else {
             drawOffscreenChevron(
               ctx,
@@ -580,34 +470,16 @@ export const TacticalReticleOverlay = forwardRef<TacticalReticleHandle>(
               (m.edgeY / 100) * h,
               m.angleDeg,
               '#ff4d4f',
-              10.5,
+              8.5,
               w,
               h,
               topSafeY,
               bottomSafeY,
-              frame.lockedOn ? `VERROU · ${m.label}` : m.label,
+              m.label,
               m.distanceLabel,
               true,
             );
           }
-        }
-
-        // Fallback standalone VERROU badge only if lead-pip is locked without a matching on-screen combat marker
-        if (showLockBadge) {
-          drawDeclutteredLabel(
-            ctx,
-            pool,
-            'VERROU',
-            lockLabelX,
-            lockLabelY,
-            FONT_MONO_SM,
-            'rgba(248, 113, 113, 0.96)',
-            false,
-            true,
-            w,
-            topSafeY,
-            bottomSafeY,
-          );
         }
 
         // Label Priority 2: Multiplayer allies (placed cleanly above hull with collision avoidance)
@@ -709,7 +581,7 @@ export const TacticalReticleOverlay = forwardRef<TacticalReticleHandle>(
           }
         }
 
-        // Label Priority 4: Non-locked combat/mining markers (only placed if 100% collision-free!)
+        // Label Priority 4: Non-locked combat markers (compact distance/name below corners)
         for (let i = 0; i < markers.length; i++) {
           const m = markers[i];
           if (m.isLocked) continue;
@@ -719,13 +591,13 @@ export const TacticalReticleOverlay = forwardRef<TacticalReticleHandle>(
             if (!isHostile && !isWeakpoint && compact) continue;
             const mx = (m.screenX / 100) * w;
             const my = (m.screenY / 100) * h;
-            const r = isWeakpoint ? (compact ? 8 : 10) : m.isCapital ? (compact ? 24 : 30) : isHostile ? (compact ? 13 : 16) : 11;
+            const r = isWeakpoint ? (compact ? 6 : 7.5) : m.isCapital ? (compact ? 20 : 25) : isHostile ? (compact ? 11 : 14) : 9.5;
             drawDeclutteredLabel(
               ctx,
               pool,
-              isWeakpoint ? m.label : m.isCapital ? `${m.label} · ${m.distanceLabel}` : m.distanceLabel,
+              isWeakpoint ? m.label : m.isCapital ? `${m.label} · ${m.distanceLabel}` : compact ? m.distanceLabel : `${m.label} · ${m.distanceLabel}`,
               mx,
-              my + r + 4,
+              my + r + 3,
               FONT_MONO_SM,
               m.colorHex,
               false,
@@ -742,7 +614,7 @@ export const TacticalReticleOverlay = forwardRef<TacticalReticleHandle>(
               (m.edgeY / 100) * h,
               m.angleDeg,
               m.colorHex,
-              6,
+              6.5,
               w,
               h,
               topSafeY,
