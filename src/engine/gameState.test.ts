@@ -15,16 +15,22 @@ import {
   generateEnemyShipSpec,
   resolveClassCounterMultiplier,
   SHIP_CLASS_ORDER,
+  SHIP_CLASSES,
 } from './enemyShipGenerator';
 import {
   AI_FORMATIONS,
   applyDestroyerPartLoss,
   buildChainExplosionSchedule,
+  CINEMATIC_COMBAT_ENVELOPE,
   computeFormationOffset,
+  computeHitstopDuration,
+  computeHullClearanceDist,
+  computeSafeSpawnDist,
   createBaseDestroyerModifiers,
   DESTROYER_PART_DEFS,
   pickAiTargetByRole,
   resolveAiRoleForArch,
+  stepHitstopTimer,
   stepTacticalAiState,
 } from './destroyerAndAi';
 import {
@@ -62,6 +68,7 @@ import {
   MAX_FLEET_SLOTS,
   shiftEnemyAlert,
   SHIP_BLUEPRINT_PLANS,
+  spendResources,
 } from './gameProgression';
 import {
   formatFleeReportHeadline,
@@ -2243,6 +2250,151 @@ test('mappe les manettes WebXR, la rotation crantée, la vignette et la stabilis
   assertEqual(clean.vignetteLevel, 'strong', 'niveau vignette conservé');
   assertEqual(clean.snapTurn, true, 'snapTurn conservé');
   assertEqual(clean.horizonLock, DEFAULT_VR_COMFORT_SETTINGS.horizonLock, 'valeurs manquantes complétées');
+});
+
+test('Stock marchand fini par secteur et persistance des échanges', () => {
+  const storage = new MemoryStorage();
+  let state = createDefaultGameState();
+  state.resources.credits = 20_000;
+  const sectorKey = makeSectorKey({
+    galaxy: { x: 0, y: 0, z: 0 },
+    sector: { x: 1, y: 0, z: -2 },
+    system: { x: 0, y: 0, z: 0 },
+  });
+
+  const initialQuotes = getSectorMarketQuotes(
+    sectorKey,
+    state.sectors.universeSeed,
+    state.sectors.marketStockDeltaBySector,
+  );
+  const target = initialQuotes.find((q) => q.key === 'metaux');
+  assert(target && target.stock > 0 && target.maxStock >= target.stock, 'cotation initiale avec stock fini valide');
+
+  // Cannot buy more than available merchant stock
+  const overBuy = buyMarketResource(state, 'metaux', target.stock + 5, sectorKey);
+  assert(!overBuy.ok, 'achat supérieur au stock marchand refusé');
+
+  // Buying decrements merchant stock and persists delta across save/load
+  const qtyToBuy = Math.min(4, target.stock);
+  const bought = buyMarketResource(state, 'metaux', qtyToBuy, sectorKey);
+  assert(bought.ok, 'achat dans la limite du stock accepté');
+  state = bought.state;
+
+  const afterBuyQuotes = getSectorMarketQuotes(
+    sectorKey,
+    state.sectors.universeSeed,
+    state.sectors.marketStockDeltaBySector,
+  );
+  const afterBuyTarget = afterBuyQuotes.find((q) => q.key === 'metaux');
+  assertEqual(afterBuyTarget?.stock, target.stock - qtyToBuy, 'stock marchand décrémenté après achat');
+
+  saveGameState(state, storage);
+  const reloaded = loadGameState(storage);
+  const reloadedTarget = getSectorMarketQuotes(
+    sectorKey,
+    reloaded.sectors.universeSeed,
+    reloaded.sectors.marketStockDeltaBySector,
+  ).find((q) => q.key === 'metaux');
+  assertEqual(reloadedTarget?.stock, target.stock - qtyToBuy, 'delta de stock conservé après sauvegarde/rechargement');
+
+  // Selling increments sector merchant stock
+  const sold = sellMarketResource(reloaded, 'metaux', 2, sectorKey);
+  assert(sold.ok, 'vente au marché réussie');
+  const afterSellTarget = getSectorMarketQuotes(
+    sectorKey,
+    sold.state.sectors.universeSeed,
+    sold.state.sectors.marketStockDeltaBySector,
+  ).find((q) => q.key === 'metaux');
+  assertEqual(afterSellTarget?.stock, target.stock - qtyToBuy + 2, 'stock marchand réapprovisionné après vente');
+});
+
+test('Déduction exacte des pertes de fuite en hypersaut sur la soute réelle', () => {
+  const initialCargo = {
+    titane: 15,
+    silicium: 8,
+    plasma: 5,
+    quantique: 2,
+    credits: 240,
+    metaux: 20,
+    cristaux: 12,
+    gaz: 10,
+    alliages: 7,
+    composants: 6,
+    carburant: 18,
+  };
+  const fleeLoss = {
+    titane: 3,
+    silicium: 1,
+    plasma: 1,
+    quantique: 0,
+    credits: 72,
+    metaux: 6,
+    cristaux: 4,
+    gaz: 3,
+    alliages: 2,
+    composants: 1,
+    carburant: 5,
+  };
+  const next = spendResources(initialCargo, fleeLoss);
+  assertEqual(next.titane, 12, 'titane déduit après fuite');
+  assertEqual(next.silicium, 7, 'silicium déduit après fuite');
+  assertEqual(next.plasma, 4, 'plasma déduit après fuite');
+  assertEqual(next.credits, 168, 'crédits déduits après fuite');
+  assertEqual(next.metaux, 14, 'métaux bruts déduits après fuite');
+  assertEqual(next.cristaux, 8, 'cristaux bruts déduits après fuite');
+  assertEqual(next.gaz, 7, 'gaz bruts déduits après fuite');
+  assertEqual(next.alliages, 5, 'alliages déduits après fuite');
+  assertEqual(next.composants, 5, 'composants déduits après fuite');
+  assertEqual(next.carburant, 13, 'carburant déduit après fuite');
+
+  // Clamping at 0 when loss exceeds current balance
+  const clamped = spendResources(next, { credits: 9999, titane: 50, alliages: 50 });
+  assertEqual(clamped.credits, 0, 'aucun crédit négatif');
+  assertEqual(clamped.titane, 0, 'aucun titane négatif');
+  assertEqual(clamped.alliages, 0, 'aucun alliage négatif');
+});
+
+test('Combats cinématiques 80–250 m, échelles agrandies, formations serrées et hitstop plafonné', () => {
+  // 1. Safe hull clearance spawn distances never clip even enlarged dreadnought hulls
+  for (const unitT of [0, 0.5, 1]) {
+    const centerDist = computeSafeSpawnDist(
+      CINEMATIC_COMBAT_ENVELOPE.capitalSpawnClearanceMinM,
+      CINEMATIC_COMBAT_ENVELOPE.capitalSpawnClearanceMaxM,
+      105, // enlarged dreadnought collision radius
+      14,
+      unitT,
+    );
+    const clearance = computeHullClearanceDist(centerDist, 105, 14);
+    assert(
+      clearance >= CINEMATIC_COMBAT_ENVELOPE.minHullClearanceM &&
+        clearance <= CINEMATIC_COMBAT_ENVELOPE.maxDuelClearanceM,
+      `dégagement coque cuirassé dans 80–250 m (${clearance} m)`,
+    );
+  }
+
+  // 2. Enlarged ship class scale hierarchy preserved cleanly
+  assert(SHIP_CLASSES.dreadnought.scaleRange[0] > SHIP_CLASSES.destroyer.scaleRange[0], 'cuirassé > destroyer');
+  assert(SHIP_CLASSES.destroyer.scaleRange[0] > SHIP_CLASSES.carrier.scaleRange[0], 'destroyer > porte-vaisseaux');
+  assert(SHIP_CLASSES.carrier.scaleRange[0] > SHIP_CLASSES.cruiser.scaleRange[0], 'porte-vaisseaux > croiseur');
+  assert(SHIP_CLASSES.cruiser.scaleRange[0] > SHIP_CLASSES.frigate.scaleRange[0], 'croiseur > frégate');
+  assert(SHIP_CLASSES.frigate.scaleRange[0] > SHIP_CLASSES.corvette.scaleRange[0], 'frégate > corvette');
+  assert(SHIP_CLASSES.corvette.scaleRange[0] > SHIP_CLASSES.bomber.scaleRange[0], 'corvette > bombardier');
+  assert(SHIP_CLASSES.bomber.scaleRange[0] > SHIP_CLASSES.fighter.scaleRange[0], 'bombardier > chasseur');
+  assert(SHIP_CLASSES.dreadnought.scaleRange[1] >= 20, 'cuirassé agrandi de façon monumentale');
+
+  // 3. Default formation spacing is compact for close-range fleet lines
+  const f1 = computeFormationOffset('line', 0, 3);
+  const f2 = computeFormationOffset('line', 2, 3);
+  assert(Math.abs(f2.x - f1.x) <= 220, 'ligne de front compacte lisible à l’écran');
+
+  // 4. Capped arcade hitstop never freezes controls and recovers smoothly to 1.0
+  const capHs = computeHitstopDuration('kill_capital');
+  assert(capHs > 0 && capHs <= CINEMATIC_COMBAT_ENVELOPE.maxHitstopSec, 'hitstop capital borné <= 0.14 s');
+  const mid = stepHitstopTimer(capHs, 0.04);
+  assert(mid.timeScale >= CINEMATIC_COMBAT_ENVELOPE.minHitstopTimeScale && mid.timeScale < 1, 'ralenti actif');
+  const done = stepHitstopTimer(mid.remainingSec, 0.25);
+  assertEqual(done.remainingSec, 0, 'hitstop terminé');
+  assertEqual(done.timeScale, 1.0, 'vitesse revenue à 1.0');
 });
 
 // Execute all tests

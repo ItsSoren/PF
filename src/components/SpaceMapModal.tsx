@@ -1134,11 +1134,11 @@ export function SpaceMapModal({
       onClick={onClose}
     >
       <div
-        className="modal-shell relative flex h-full w-full flex-col overflow-hidden rounded-none text-sky-50 sm:h-[min(90%,720px)] sm:w-[min(96%,960px)] sm:rounded-[4px]"
+        className="modal-shell relative flex h-full max-h-[100dvh] w-full flex-col overflow-hidden rounded-none text-sky-50 sm:h-[min(92dvh,720px)] sm:w-[min(96%,960px)] sm:rounded-[4px]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 bg-sky-950/20 px-3 py-2 sm:px-5 sm:py-3">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-1.5 bg-sky-950/20 px-3 py-1.5 sm:gap-2 sm:px-5 sm:py-3">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <Compass className="h-4 w-4 shrink-0 text-sky-300" aria-hidden="true" />
@@ -1182,7 +1182,7 @@ export function SpaceMapModal({
         <div className="holo-hairline shrink-0" />
 
         {/* Interactive 3D Map Viewport */}
-        <div className="relative flex-1 overflow-hidden">
+        <div className="relative min-h-[110px] flex-1 overflow-hidden">
           <canvas
             ref={canvasRef}
             onPointerDown={handleCanvasPointerDown}
@@ -1256,7 +1256,7 @@ export function SpaceMapModal({
 
         {/* Horizontal Quick-Select Celestial Bar (Mobile Friendly) */}
         {quickChips.length > 0 && (
-          <div className="flex items-center gap-1.5 overflow-x-auto border-t border-sky-300/14 bg-sky-950/20 px-3.5 py-2 no-scrollbar">
+          <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-t border-sky-300/14 bg-sky-950/20 px-3 py-1.5 sm:px-3.5 sm:py-2 no-scrollbar">
             {quickChips.map((chip) => {
               const isSelected = activeId === chip.id;
               return (
@@ -1264,7 +1264,7 @@ export function SpaceMapModal({
                   key={chip.id}
                   type="button"
                   onClick={() => focusAndSelect(chip.id)}
-                  className={`flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-[2px] border px-2.5 text-[11px] transition-colors ${
+                  className={`flex min-h-[30px] sm:min-h-[34px] shrink-0 items-center gap-1.5 rounded-[2px] border px-2 sm:px-2.5 text-[10.5px] sm:text-[11px] transition-colors ${
                     isSelected
                       ? 'border-sky-300/70 bg-sky-400/16 text-sky-50'
                       : 'holo-card text-sky-100/80 hover:text-white'
@@ -1283,12 +1283,12 @@ export function SpaceMapModal({
           </div>
         )}
 
-        <div className="holo-hairline" />
+        <div className="holo-hairline shrink-0" />
 
         {/* Bottom Selection Action Bar */}
         <div
-          className="flex shrink-0 flex-wrap items-center justify-between gap-2 bg-sky-950/20 px-3 py-2 sm:px-5 sm:py-3"
-          style={{ paddingBottom: 'max(0.5rem, env(safe-area-inset-bottom))' }}
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2 bg-sky-950/20 px-3 py-1.5 sm:px-5 sm:py-3"
+          style={{ paddingBottom: 'max(0.45rem, env(safe-area-inset-bottom))' }}
         >
           {selectedSummary ? (
             <>

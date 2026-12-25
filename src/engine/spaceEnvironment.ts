@@ -8,6 +8,7 @@ export interface SpaceEnvironment {
   dustLines: THREE.LineSegments;
   bakeIfNeeded: (renderer: THREE.WebGLRenderer) => void;
   setHighQuality: (high: boolean, maxTextureSize?: number) => void;
+  setLowQuality: (low: boolean) => void;
   updateDust: (velocity: THREE.Vector3, dt: number, cruiseFactor: number) => void;
   setGalaxyOffset: (galaxy: IntVec3) => void;
   dispose: () => void;
@@ -290,7 +291,7 @@ export function buildSpaceEnvironment(
   let dirtyBake = true;
 
   // Runtime sky dome (1 fast texture sample per pixel)
-  const domeGeo = trackGeo(new THREE.SphereGeometry(1.85e8, 40, 28));
+  const domeGeo = trackGeo(new THREE.SphereGeometry(1.85e8, 22, 14));
   const domeMat = trackMat(
     new THREE.ShaderMaterial({
       vertexShader: COSMIC_SKY_VERT,
@@ -352,6 +353,8 @@ export function buildSpaceEnvironment(
   dustLines.frustumCulled = false;
   skyGroup.add(dustLines);
 
+  let lowQuality = isMobile;
+
   const bakeIfNeeded = (renderer: THREE.WebGLRenderer) => {
     if (!dirtyBake) return;
     dirtyBake = false;
@@ -366,7 +369,7 @@ export function buildSpaceEnvironment(
 
   const updateDust = (velocity: THREE.Vector3, dt: number, cruiseFactor: number) => {
     const speed = velocity.length();
-    if (speed < 4 || cruiseFactor > 0.35) {
+    if (lowQuality || speed < 4 || cruiseFactor > 0.35) {
       dustLines.visible = false;
       return;
     }
@@ -431,11 +434,19 @@ export function buildSpaceEnvironment(
     dirtyBake = true;
   };
 
+  const setLowQuality = (low: boolean) => {
+    lowQuality = low;
+    if (low) {
+      dustLines.visible = false;
+    }
+  };
+
   return {
     skyGroup,
     dustLines,
     bakeIfNeeded,
     setHighQuality,
+    setLowQuality,
     updateDust,
     setGalaxyOffset,
     dispose: () => {

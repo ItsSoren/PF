@@ -36,6 +36,8 @@ import {
   type FleetState,
   type PlayerProgressionState,
   type ResourceCargo,
+  type ResourceKey,
+  RESOURCE_ORDER,
   type ShipUpgrades,
 } from './gameProgression';
 import {
@@ -110,6 +112,7 @@ export interface SectorsState {
   totalJumps: number;
   controlByKey?: Record<string, SectorControlState>;
   strandedUnitsBySector?: Record<string, string[]>;
+  marketStockDeltaBySector?: Record<string, Partial<Record<ResourceKey, number>>>;
 }
 
 export interface ProgressionState {
@@ -606,6 +609,26 @@ function sanitizeSectors(raw: unknown): SectorsState {
     }
   }
 
+  const marketStockDeltaBySector: Record<string, Partial<Record<ResourceKey, number>>> = {};
+  if (isRecord(raw.marketStockDeltaBySector)) {
+    const validKeys = new Set<string>(RESOURCE_ORDER);
+    for (const [secKey, stockMap] of Object.entries(raw.marketStockDeltaBySector)) {
+      if (!isRecord(stockMap)) continue;
+      const cleanSec = secKey.slice(0, 48);
+      const entry: Partial<Record<ResourceKey, number>> = {};
+      for (const [resKey, val] of Object.entries(stockMap)) {
+        if (!validKeys.has(resKey) || resKey === 'credits') continue;
+        const delta = clampInt(val, -2000, 2000, 0);
+        if (delta !== 0) {
+          entry[resKey as ResourceKey] = delta;
+        }
+      }
+      if (Object.keys(entry).length > 0) {
+        marketStockDeltaBySector[cleanSec] = entry;
+      }
+    }
+  }
+
   return {
     universeSeed: sanitizeString(raw.universeSeed, 32, DEFAULT_UNIVERSE_SEED),
     current,
@@ -615,6 +638,7 @@ function sanitizeSectors(raw: unknown): SectorsState {
     totalJumps: clampInt(raw.totalJumps, 0, MAX_STAT_COUNT, 0),
     ...(Object.keys(controlByKey).length > 0 ? { controlByKey } : {}),
     ...(Object.keys(strandedUnitsBySector).length > 0 ? { strandedUnitsBySector } : {}),
+    ...(Object.keys(marketStockDeltaBySector).length > 0 ? { marketStockDeltaBySector } : {}),
   };
 }
 

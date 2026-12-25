@@ -158,7 +158,7 @@ export const CruiserRepairModal: React.FC<CruiserRepairModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-2 backdrop-blur-sm sm:p-5"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/90 p-2 sm:p-5"
       role="dialog"
       aria-modal="true"
       aria-label="Atelier de réparation du croiseur"

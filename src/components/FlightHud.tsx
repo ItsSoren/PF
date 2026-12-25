@@ -148,6 +148,7 @@ interface FlightHudProps {
   onTriggerHyperspace: () => void;
   onGoToLowOrbit: () => void;
   onResetOrigin: () => void;
+  onOverlayOpenChange?: (open: boolean) => void;
 }
 
 function KeyCap({ children }: { children: string }) {
@@ -219,6 +220,7 @@ function FlightHudInner({
   onTriggerHyperspace,
   onGoToLowOrbit,
   onResetOrigin,
+  onOverlayOpenChange,
 }: FlightHudProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuTab, setMenuTab] = useState<'options' | 'destinations'>('options');
@@ -228,8 +230,9 @@ function FlightHudInner({
   const [tutorialHidden, setTutorialHidden] = useState<boolean>(() => readTutorialDismissed());
   const [tutorialStepIdx, setTutorialStepIdx] = useState(0);
 
-  const isLandscapeMobile = touchControlsVisible && viewportMode === 'mobile-landscape';
-  const isPortraitMobile = touchControlsVisible && !isLandscapeMobile;
+  const isCompactHud = touchControlsVisible || viewportMode !== 'desktop';
+  const isLandscapeMobile = isCompactHud && viewportMode === 'mobile-landscape';
+  const isPortraitMobile = isCompactHud && !isLandscapeMobile;
 
   const combat = telemetry.combat;
   const inHyperspace = telemetry.hyperspacePhase !== 'idle';
@@ -365,6 +368,17 @@ function FlightHudInner({
     };
   }, []);
 
+  useEffect(() => {
+    if (zenMode) {
+      setHelpOpen(false);
+      setMenuOpen(false);
+    }
+  }, [zenMode]);
+
+  useEffect(() => {
+    onOverlayOpenChange?.(helpOpen || menuOpen);
+  }, [helpOpen, menuOpen, onOverlayOpenChange]);
+
   const hasHostiles = Boolean(combat && combat.hostileCount > 0);
   const fleeOverlayOpen = Boolean(
     !hudHidden && combat?.inCombat && (combat.fleeConfirmOpen || combat.fleeActive),
@@ -417,6 +431,22 @@ function FlightHudInner({
         />
       )}
 
+      {/* Compact Hyperspace Transit Readout (prevents perceived HUD loss during slow-GL jump frames) */}
+      {inHyperspace && !zenMode && !photoMode && (
+        <div
+          className="pointer-events-none absolute left-1/2 z-40 -translate-x-1/2"
+          style={{ top: 'calc(var(--hud-edge-t) + 8px)' }}
+        >
+          <div className="hud-holo flex items-center gap-2 rounded-[3px] border-sky-300/60 px-3 py-1.5 text-[11px] font-medium text-sky-50">
+            <Navigation className="h-3.5 w-3.5 shrink-0 text-sky-300" aria-hidden="true" />
+            <span>
+              Hyperespace · {telemetry.hyperspacePhase === 'charge' ? 'Charge' : telemetry.hyperspacePhase === 'tunnel' ? 'Transit' : 'Sortie'}
+              {telemetry.targetName ? ` · ${telemetry.targetName}` : ''}
+            </span>
+          </div>
+        </div>
+      )}
+
       {/* Shield / Hull impact perimeter flashes */}
       {combat && combat.shieldFlash > 0.02 && (
         <div
@@ -441,12 +471,12 @@ function FlightHudInner({
       {showPriorityBanner && combat && (
         <div
           className={`pointer-events-none absolute left-1/2 -translate-x-1/2 flex flex-col items-center gap-1 ${
-            isLandscapeMobile ? 'max-w-[42%]' : touchControlsVisible ? 'max-w-[64%]' : 'max-w-[82%]'
+            isLandscapeMobile ? 'max-w-[42%]' : isCompactHud ? 'max-w-[68%]' : 'max-w-[82%]'
           }`}
           style={
-            touchControlsVisible
+            isCompactHud
               ? {
-                  bottom: 'var(--hud-edge-b)',
+                  bottom: touchControlsVisible ? 'var(--hud-edge-b)' : 'calc(var(--hud-edge-b) + 8px)',
                 }
               : {
                   top: fleeOverlayOpen ? 'calc(168px + var(--hud-edge-t))' : 'calc(76px + var(--hud-edge-t))',
@@ -455,7 +485,7 @@ function FlightHudInner({
         >
           {combat.autoPursuitActive && (
             <div className="hud-holo rounded-[2px] px-2.5 py-0.5 text-[10px] font-medium text-sky-100 holo-glow-cyan whitespace-nowrap">
-              Auto-poursuite{touchControlsVisible ? '' : ' · P pour désactiver'}
+              Auto-poursuite{isCompactHud ? '' : ' · P pour désactiver'}
             </div>
           )}
           {hostileToast && (
@@ -903,7 +933,7 @@ function FlightHudInner({
           style={{ top: 'calc(var(--hud-edge-t) + 64px)' }}
         >
           {combat.telegraphedAttack && (
-            <div className="w-72 rounded-[2px] border border-rose-400/75 bg-[#1b060a]/90 px-3 py-1.5 backdrop-blur-sm">
+            <div className="w-72 rounded-[2px] border border-rose-400/75 bg-[#1b060a]/94 px-3 py-1.5">
               <div className="flex items-center justify-between gap-2 text-[10.5px] font-semibold uppercase tracking-wider text-rose-100">
                 <span className="truncate">{combat.telegraphedAttack.sourceName} · Salve lourde</span>
                 <span className="font-telemetry tabular-nums text-amber-300">
@@ -949,7 +979,7 @@ function FlightHudInner({
       {/* Prompt 15 & 16 — Active destroyer destructible parts & hostile AI formation */}
       {!hudHidden && !isPortraitMobile && combat?.activeDestroyerParts && combat.activeDestroyerParts.length > 0 && (
         <div
-          className="pointer-events-none absolute right-3 z-20 w-52 rounded-[2px] border border-rose-400/35 bg-[#060d18]/84 px-2.5 py-2 backdrop-blur-sm"
+          className="pointer-events-none absolute right-3 z-20 w-52 rounded-[2px] border border-rose-400/35 bg-[#060d18]/92 px-2.5 py-2"
           style={{ top: 'calc(var(--hud-edge-t) + 124px)' }}
         >
           <div className="mb-1.5 flex items-center justify-between gap-2 border-b border-rose-300/15 pb-1">
@@ -1000,7 +1030,7 @@ function FlightHudInner({
       {/* Combat reserve / economy warning notice (never blocks incoming enemy attacks) */}
       {!hudHidden && economyNotice && (
         <div
-          className="pointer-events-auto absolute left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-[2px] border border-amber-400/55 bg-[#120b04]/88 px-3 py-1.5 text-[11px] font-medium text-amber-100 backdrop-blur-sm"
+          className="pointer-events-auto absolute left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-[2px] border border-amber-400/55 bg-[#120b04]/94 px-3 py-1.5 text-[11px] font-medium text-amber-100"
           style={{ top: 'calc(var(--hud-edge-t) + 128px)' }}
         >
           <span>{economyNotice}</span>
@@ -1015,60 +1045,6 @@ function FlightHudInner({
           )}
         </div>
       )}
-
-      {/* Compact in-flight escort control (visible when departed ship or cruiser is nearby) */}
-      {!hudHidden &&
-        !isPortraitMobile &&
-        (telemetry.fleetOps?.escortCount ?? 0) > 0 &&
-        onSetEscortBehavior &&
-        onSetEscortDistance && (
-          <div
-            className="pointer-events-auto absolute z-20 flex items-center gap-2 rounded-[2px] border border-sky-300/24 bg-[#040a16]/75 px-2.5 py-1.5 backdrop-blur-sm"
-            style={{
-              bottom: 'calc(var(--hud-edge-b) + 52px)',
-              left: '50%',
-              transform: 'translateX(-50%)',
-            }}
-          >
-            <div className="flex rounded-[2px] border border-sky-300/20 overflow-hidden">
-              <button
-                type="button"
-                onClick={() => onSetEscortBehavior('follow')}
-                className={`h-6 px-2 text-[10.5px] font-medium transition-colors ${
-                  telemetry.fleetOps?.escortBehavior === 'follow'
-                    ? 'bg-emerald-400/22 text-emerald-100'
-                    : 'text-sky-200/70 hover:text-white'
-                }`}
-              >
-                Suivre
-              </button>
-              <button
-                type="button"
-                onClick={() => onSetEscortBehavior('hold_distance')}
-                className={`h-6 px-2 text-[10.5px] font-medium transition-colors border-l border-sky-300/20 ${
-                  telemetry.fleetOps?.escortBehavior === 'hold_distance'
-                    ? 'bg-sky-400/24 text-sky-50'
-                    : 'text-sky-200/70 hover:text-white'
-                }`}
-              >
-                Distance
-              </button>
-            </div>
-            <input
-              type="range"
-              min={80}
-              max={1200}
-              step={20}
-              value={telemetry.fleetOps?.escortDistanceM ?? 320}
-              onChange={(e) => onSetEscortDistance(Number(e.target.value))}
-              aria-label="Distance d'escorte"
-              className="h-1 w-24 accent-sky-300 cursor-pointer"
-            />
-            <span className="font-telemetry text-[10.5px] text-sky-100 tabular-nums w-12 text-right">
-              {telemetry.fleetOps?.escortDistanceM ?? 320} m
-            </span>
-          </div>
-        )}
 
       {/* Ship Destroyed & Safe Nearby Respawn Transition */}
       {combat && combat.destroyedTimer > 0 && (
@@ -1422,7 +1398,7 @@ function FlightHudInner({
         </header>
       )}
 
-      {!hudHidden && !touchControlsVisible && (
+      {!hudHidden && !isCompactHud && (
         <header
           className="absolute flex items-start justify-between gap-2"
           style={{
@@ -1560,19 +1536,11 @@ function FlightHudInner({
         </header>
       )}
 
-      {/* ================= CONTEXTUAL TARGET ACTION BAR (Landscape Mobile top-center & Desktop bottom-center) ================= */}
-      {!hudHidden && !isPortraitMobile && (telemetry.targetId || (isLandscapeMobile && combat?.inCombat && !combat.fleeActive && !combat.fleeConfirmOpen)) && (
+      {/* ================= CONTEXTUAL TARGET ACTION BAR (Landscape Mobile top-center) ================= */}
+      {!hudHidden && isLandscapeMobile && (telemetry.targetId || (combat?.inCombat && !combat.fleeActive && !combat.fleeConfirmOpen)) && (
         <div
           className="pointer-events-auto absolute left-1/2 -translate-x-1/2 z-20 flex items-center gap-1"
-          style={
-            isLandscapeMobile
-              ? {
-                  top: 'calc(var(--hud-edge-t) + 38px)',
-                }
-              : {
-                  bottom: 'calc(var(--hud-edge-b) + 114px)',
-                }
-          }
+          style={{ top: 'calc(var(--hud-edge-t) + 38px)' }}
         >
           {telemetry.targetId && (!isAllyTarget || telemetry.targetSameSystem !== false) && (
             <button
@@ -1580,9 +1548,7 @@ function FlightHudInner({
               {...tapProps(onAlignTarget)}
               aria-pressed={telemetry.autoAlignActive}
               aria-label={`Aligner le vaisseau vers ${telemetry.targetName}`}
-              className={`hud-holo flex touch-manipulation items-center gap-1 rounded-[3px] font-medium transition-colors whitespace-nowrap ${
-                isLandscapeMobile ? 'h-7 px-2 text-[10px]' : 'min-h-[36px] px-3 text-[11px]'
-              } ${
+              className={`hud-holo flex touch-manipulation items-center gap-1 rounded-[3px] font-medium transition-colors whitespace-nowrap h-7 px-2 text-[10px] ${
                 telemetry.autoAlignActive && !telemetry.autoCruiseActive
                   ? 'border-sky-300/75 text-sky-100 holo-glow-cyan'
                   : 'text-sky-100/85 hover:border-sky-300/55 hover:text-white'
@@ -1599,9 +1565,7 @@ function FlightHudInner({
               {...tapProps(onToggleAutoCruise)}
               aria-pressed={Boolean(telemetry.autoCruiseActive)}
               aria-label={`Approche automatique vers ${telemetry.targetName}`}
-              className={`hud-holo flex touch-manipulation items-center gap-1 rounded-[3px] font-medium transition-colors whitespace-nowrap ${
-                isLandscapeMobile ? 'h-7 px-2 text-[10px]' : 'min-h-[36px] px-3 text-[11px]'
-              } ${
+              className={`hud-holo flex touch-manipulation items-center gap-1 rounded-[3px] font-medium transition-colors whitespace-nowrap h-7 px-2 text-[10px] ${
                 telemetry.autoCruiseActive
                   ? 'border-emerald-300/85 bg-emerald-400/20 text-emerald-50'
                   : 'text-sky-100/85 hover:border-emerald-300/55 hover:text-emerald-100'
@@ -1623,9 +1587,7 @@ function FlightHudInner({
               type="button"
               {...tapProps(onTriggerHyperspace)}
               aria-label={`Saut hyperespace vers ${telemetry.targetName}`}
-              className={`hud-holo flex touch-manipulation items-center gap-1 rounded-[3px] font-medium transition-colors whitespace-nowrap ${
-                isLandscapeMobile ? 'h-7 px-2 text-[10px]' : 'min-h-[36px] px-3 text-[11px]'
-              } ${
+              className={`hud-holo flex touch-manipulation items-center gap-1 rounded-[3px] font-medium transition-colors whitespace-nowrap h-7 px-2 text-[10px] ${
                 isStarTarget
                   ? 'border-amber-300/65 text-amber-100 hover:bg-amber-400/18'
                   : isGalaxyTarget
@@ -1636,7 +1598,7 @@ function FlightHudInner({
               }`}
             >
               <Navigation className="h-3 w-3 shrink-0" aria-hidden="true" />
-              <span>{touchControlsVisible ? 'Saut' : `Saut · ${telemetry.targetName}`}</span>
+              <span>Saut</span>
             </button>
           ) : (
             telemetry.targetId &&
@@ -1645,9 +1607,7 @@ function FlightHudInner({
                 type="button"
                 {...tapProps(onGoToLowOrbit)}
                 aria-label="Rejoindre l’orbite basse"
-                className={`hud-holo flex touch-manipulation items-center gap-1 rounded-[3px] border-sky-300/55 font-medium text-sky-100 hover:bg-sky-400/16 transition-colors whitespace-nowrap ${
-                  isLandscapeMobile ? 'h-7 px-2 text-[10px]' : 'min-h-[36px] px-3 text-[11px]'
-                }`}
+                className="hud-holo flex touch-manipulation items-center gap-1 rounded-[3px] border-sky-300/55 font-medium text-sky-100 hover:bg-sky-400/16 transition-colors whitespace-nowrap h-7 px-2 text-[10px]"
               >
                 <Globe className="h-3 w-3 shrink-0 text-sky-300" aria-hidden="true" />
                 <span>Orbite</span>
@@ -1655,7 +1615,7 @@ function FlightHudInner({
             )
           )}
 
-          {isLandscapeMobile && combat?.inCombat && !combat.fleeActive && !combat.fleeConfirmOpen && onRequestFlee && (
+          {combat?.inCombat && !combat.fleeActive && !combat.fleeConfirmOpen && onRequestFlee && (
             <button
               type="button"
               {...tapProps(onRequestFlee)}
@@ -1670,7 +1630,7 @@ function FlightHudInner({
       )}
 
       {/* ================= BOTTOM-LEFT (Desktop): Open Minimalist Holographic Velocity Instrument ================= */}
-      {!hudHidden && !touchControlsVisible && (
+      {!hudHidden && !isCompactHud && (
         <div
           className="pointer-events-auto absolute min-w-[220px] pl-3 border-l border-sky-300/45"
           style={{
@@ -1774,7 +1734,7 @@ function FlightHudInner({
                   ? 'text-sky-100/80 hover:text-sky-300'
                   : 'text-amber-300 hover:text-amber-200'
               }`}
-              title="Basculer la stabilisation inertielle (Z)"
+              title="Basculer la stabilisation inertielle (²)"
             >
               {telemetry.flightAssist ? 'Stab. ON' : 'Dérive libre'}
             </button>
@@ -1792,11 +1752,131 @@ function FlightHudInner({
       )}
 
       {/* ================= BOTTOM-CENTER (Desktop): Holographic Horizon Vitals + Command Rail ================= */}
-      {!hudHidden && !touchControlsVisible && (
+      {!hudHidden && !isCompactHud && (
         <div
-          className="pointer-events-auto absolute left-1/2 -translate-x-1/2 flex flex-col items-center gap-2"
+          className="pointer-events-auto absolute left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5 max-w-[min(94vw,860px)]"
           style={{ bottom: 'var(--hud-edge-b)' }}
         >
+          {/* Desktop Contextual Target Action Bar (stacked cleanly inside flex column) */}
+          {telemetry.targetId && (
+            <div className="flex flex-wrap items-center justify-center gap-1">
+              {(!isAllyTarget || telemetry.targetSameSystem !== false) && (
+                <button
+                  type="button"
+                  {...tapProps(onAlignTarget)}
+                  aria-pressed={telemetry.autoAlignActive}
+                  aria-label={`Aligner le vaisseau vers ${telemetry.targetName}`}
+                  className={`hud-holo flex touch-manipulation items-center gap-1 rounded-[3px] min-h-[32px] px-2.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                    telemetry.autoAlignActive && !telemetry.autoCruiseActive
+                      ? 'border-sky-300/75 text-sky-100 holo-glow-cyan'
+                      : 'text-sky-100/85 hover:border-sky-300/55 hover:text-white'
+                  }`}
+                >
+                  <Crosshair className="h-3 w-3 shrink-0 text-sky-300" aria-hidden="true" />
+                  <span>{telemetry.autoAlignActive && !telemetry.autoCruiseActive ? 'Aligné' : 'Cap'}</span>
+                </button>
+              )}
+              {(!isAllyTarget || telemetry.targetSameSystem !== false) && (
+                <button
+                  type="button"
+                  {...tapProps(onToggleAutoCruise)}
+                  aria-pressed={Boolean(telemetry.autoCruiseActive)}
+                  aria-label={`Approche automatique vers ${telemetry.targetName}`}
+                  className={`hud-holo flex touch-manipulation items-center gap-1 rounded-[3px] min-h-[32px] px-2.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                    telemetry.autoCruiseActive
+                      ? 'border-emerald-300/85 bg-emerald-400/20 text-emerald-50'
+                      : 'text-sky-100/85 hover:border-emerald-300/55 hover:text-emerald-100'
+                  }`}
+                >
+                  <Gauge className="h-3 w-3 shrink-0 text-emerald-300" aria-hidden="true" />
+                  <span>
+                    {telemetry.autoCruiseActive
+                      ? telemetry.approachBraking
+                        ? `Freinage${etaLabel ? ` · ${etaLabel}` : ''}`
+                        : `Approche${etaLabel ? ` · ${etaLabel}` : ''}`
+                      : 'Approche'}
+                  </span>
+                </button>
+              )}
+              {telemetry.canHyperspace ? (
+                <button
+                  type="button"
+                  {...tapProps(onTriggerHyperspace)}
+                  aria-label={`Saut hyperespace vers ${telemetry.targetName}`}
+                  className={`hud-holo flex touch-manipulation items-center gap-1 rounded-[3px] min-h-[32px] px-2.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                    isStarTarget
+                      ? 'border-amber-300/65 text-amber-100 hover:bg-amber-400/18'
+                      : isGalaxyTarget
+                        ? 'border-violet-300/65 text-violet-100 hover:bg-violet-400/18'
+                        : isAllyTarget
+                          ? 'border-emerald-300/65 text-emerald-100 hover:bg-emerald-400/18'
+                          : 'border-sky-300/65 text-sky-100 hover:bg-sky-400/18'
+                  }`}
+                >
+                  <Navigation className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <span>{`Saut · ${telemetry.targetName}`}</span>
+                </button>
+              ) : (
+                telemetry.targetKind === 'planet' && (
+                  <button
+                    type="button"
+                    {...tapProps(onGoToLowOrbit)}
+                    aria-label="Rejoindre l’orbite basse"
+                    className="hud-holo flex touch-manipulation items-center gap-1 rounded-[3px] border-sky-300/55 min-h-[32px] px-2.5 text-[11px] font-medium text-sky-100 hover:bg-sky-400/16 transition-colors whitespace-nowrap"
+                  >
+                    <Globe className="h-3 w-3 shrink-0 text-sky-300" aria-hidden="true" />
+                    <span>Orbite</span>
+                  </button>
+                )
+              )}
+            </div>
+          )}
+
+          {/* Compact in-flight escort control (stacked cleanly above vitals, never covering Éq./Arm./Bou./Mot.) */}
+          {(telemetry.fleetOps?.escortCount ?? 0) > 0 &&
+            onSetEscortBehavior &&
+            onSetEscortDistance && (
+              <div className="flex items-center gap-2 rounded-[2px] border border-sky-300/24 bg-[#040a16]/84 px-2.5 py-1">
+                <div className="flex rounded-[2px] border border-sky-300/20 overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => onSetEscortBehavior('follow')}
+                    className={`h-6 px-2 text-[10.5px] font-medium transition-colors ${
+                      telemetry.fleetOps?.escortBehavior === 'follow'
+                        ? 'bg-emerald-400/22 text-emerald-100'
+                        : 'text-sky-200/70 hover:text-white'
+                    }`}
+                  >
+                    Suivre
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onSetEscortBehavior('hold_distance')}
+                    className={`h-6 px-2 text-[10.5px] font-medium transition-colors border-l border-sky-300/20 ${
+                      telemetry.fleetOps?.escortBehavior === 'hold_distance'
+                        ? 'bg-sky-400/24 text-sky-50'
+                        : 'text-sky-200/70 hover:text-white'
+                    }`}
+                  >
+                    Distance
+                  </button>
+                </div>
+                <input
+                  type="range"
+                  min={80}
+                  max={1200}
+                  step={20}
+                  value={telemetry.fleetOps?.escortDistanceM ?? 320}
+                  onChange={(e) => onSetEscortDistance(Number(e.target.value))}
+                  aria-label="Distance d'escorte"
+                  className="h-1 w-24 accent-sky-300 cursor-pointer"
+                />
+                <span className="font-telemetry text-[10.5px] text-sky-100 tabular-nums w-12 text-right">
+                  {telemetry.fleetOps?.escortDistanceM ?? 320} m
+                </span>
+              </div>
+            )}
+
           {/* Weightless Holographic Ship Vitals & Armament Telemetry */}
           {combat && (
             <div className="hud-holo flex flex-col gap-2 rounded-[3px] px-4 py-2">
@@ -2093,7 +2173,7 @@ function FlightHudInner({
           {/* Minimalist Holographic Command Rail (simplified per mode: exploration / corvette / cruiser) */}
           <nav
             aria-label="Commandes principales"
-            className="hud-holo flex items-center gap-0.5 rounded-[3px] p-1"
+            className="hud-holo flex flex-wrap items-center justify-center gap-0.5 rounded-[3px] p-1"
           >
             <span
               title={uiModeMeta.shortDesc}
@@ -2338,7 +2418,7 @@ function FlightHudInner({
           className="hud-holo pointer-events-auto absolute z-20 w-[min(320px,calc(100vw-2rem))] rounded-[4px] border border-sky-300/35 bg-[#040B16]/90 p-3 text-sky-100"
           style={{
             left: 'var(--hud-edge-l)',
-            bottom: touchControlsVisible ? '7.5rem' : '4.75rem',
+            bottom: touchControlsVisible ? '7.5rem' : isCompactHud ? '1.25rem' : '4.75rem',
           }}
           aria-label="Guide rapide"
         >
@@ -3131,6 +3211,20 @@ function FlightHudInner({
                         {repairQueueCount > 0 ? `Réparations (${repairQueueCount})` : 'Réparations'}
                       </span>
                     </button>
+
+                    {onOpenEconomy && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onOpenEconomy();
+                          setMenuOpen(false);
+                        }}
+                        className="flex min-h-[42px] items-center justify-center gap-2 rounded-[2px] border border-emerald-300/45 bg-emerald-400/12 px-3 text-xs font-medium text-emerald-50 hover:bg-emerald-400/22 transition-colors whitespace-nowrap"
+                      >
+                        <Store className="h-3.5 w-3.5 shrink-0 text-emerald-300" aria-hidden="true" />
+                        <span>Marché</span>
+                      </button>
+                    )}
 
                     {onQuickSwitchShip && (
                       <button

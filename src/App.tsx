@@ -328,13 +328,20 @@ function AstraeaApp() {
     }
   });
   const [factionsTestOpen, setFactionsTestOpen] = useState(false);
+  const [hudOverlayOpen, setHudOverlayOpen] = useState(false);
   const [editingShipId, setEditingShipId] = useState<string | null>(null);
   const [pvpEnabled, setPvpEnabled] = useState(false);
   const [gameState, setGameState] = useState<GameState>(() => ensureRescueCorvette(loadGameState()).state);
   const progression = useMemo(() => toPlayerProgressionView(gameState), [gameState]);
+  const manualTouchOverrideRef = useRef<boolean | null>(null);
   const [touchControlsVisible, setTouchControlsVisible] = useState<boolean>(() => detectTouchPrimary());
   const [contextLost, setContextLost] = useState(false);
   const [sceneReady, setSceneReady] = useState(false);
+
+  useEffect(() => {
+    if (manualTouchOverrideRef.current !== null) return;
+    setTouchControlsVisible(viewport.mode !== 'desktop' || detectTouchPrimary());
+  }, [viewport.mode]);
 
   const activeFleetShip = getActiveFleetShip(gameState.fleet);
   const shipBlueprint = activeFleetShip.blueprint;
@@ -638,21 +645,53 @@ function AstraeaApp() {
       setPhotoZoom(z);
     });
 
+    const closeAllInKey = () => {
+      setMapOpen(false);
+      setNetworkOpen(false);
+      setHangarOpen(false);
+      setWorkshopOpen(false);
+      setFleetOpen(false);
+      setSystemsOpen(false);
+      setRepairOpen(false);
+      setEconomyOpen(false);
+      setFactionsTestOpen(false);
+    };
+
     const onKey = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       if (e.code === 'KeyH') {
         setZenMode((prev) => !prev);
       } else if (e.code === 'KeyM') {
-        setMapOpen((prev) => !prev);
+        setMapOpen((prev) => {
+          const next = !prev;
+          if (next) closeAllInKey();
+          return next;
+        });
       } else if (e.code === 'KeyK') {
-        setWorkshopOpen((prev) => !prev);
+        setWorkshopOpen((prev) => {
+          const next = !prev;
+          if (next) closeAllInKey();
+          return next;
+        });
       } else if (e.code === 'KeyL') {
-        setFleetOpen((prev) => !prev);
+        setFleetOpen((prev) => {
+          const next = !prev;
+          if (next) closeAllInKey();
+          return next;
+        });
       } else if (e.code === 'KeyO') {
-        setSystemsOpen((prev) => !prev);
+        setSystemsOpen((prev) => {
+          const next = !prev;
+          if (next) closeAllInKey();
+          return next;
+        });
       } else if (e.code === 'KeyI') {
         setRepairFeedback(null);
-        setRepairOpen((prev) => !prev);
+        setRepairOpen((prev) => {
+          const next = !prev;
+          if (next) closeAllInKey();
+          return next;
+        });
       } else if (e.code === 'KeyY') {
         triggerQuickShipSwitchRef.current();
       } else if (e.code === 'KeyN') {
@@ -664,13 +703,7 @@ function AstraeaApp() {
         }
         setPhotoMode(false);
         setPhotoBarHidden(false);
-        setMapOpen(false);
-        setNetworkOpen(false);
-        setWorkshopOpen(false);
-        setFleetOpen(false);
-        setSystemsOpen(false);
-        setRepairOpen(false);
-        setFactionsTestOpen(false);
+        closeAllInKey();
       }
     };
     window.addEventListener('keydown', onKey);
@@ -698,9 +731,21 @@ function AstraeaApp() {
         systemsOpen ||
         repairOpen ||
         economyOpen ||
-        factionsTestOpen,
+        factionsTestOpen ||
+        hudOverlayOpen,
     );
-  }, [mapOpen, networkOpen, hangarOpen, workshopOpen, fleetOpen, systemsOpen, repairOpen, economyOpen, factionsTestOpen]);
+  }, [
+    mapOpen,
+    networkOpen,
+    hangarOpen,
+    workshopOpen,
+    fleetOpen,
+    systemsOpen,
+    repairOpen,
+    economyOpen,
+    factionsTestOpen,
+    hudOverlayOpen,
+  ]);
 
   // Real-time tick for docked cruiser repair bay queue
   useEffect(() => {
@@ -1560,7 +1605,13 @@ function AstraeaApp() {
     engineRef.current?.pickTargetAtClientPoint(clientX, clientY, isTouch);
   }, []);
 
-  const handleToggleTouchControls = useCallback(() => setTouchControlsVisible((prev) => !prev), []);
+  const handleToggleTouchControls = useCallback(() => {
+    setTouchControlsVisible((prev) => {
+      const next = !prev;
+      manualTouchOverrideRef.current = next;
+      return next;
+    });
+  }, []);
   const handleToggleGyro = useCallback(() => {
     void engineRef.current?.toggleGyro();
   }, []);
@@ -1640,47 +1691,76 @@ function AstraeaApp() {
   }, []);
   const handleGoToLowOrbit = useCallback(() => engineRef.current?.goToLowOrbit(), []);
   const handleResetOrigin = useCallback(() => engineRef.current?.resetToOrigin(), []);
-  const handleOpenMap = useCallback(() => setMapOpen(true), []);
+  const closeAllModals = useCallback(() => {
+    setMapOpen(false);
+    setNetworkOpen(false);
+    setHangarOpen(false);
+    setWorkshopOpen(false);
+    setFleetOpen(false);
+    setSystemsOpen(false);
+    setRepairOpen(false);
+    setEconomyOpen(false);
+    setFactionsTestOpen(false);
+  }, []);
+
+  const handleOpenMap = useCallback(() => {
+    closeAllModals();
+    setMapOpen(true);
+  }, [closeAllModals]);
   const handleCloseMap = useCallback(() => setMapOpen(false), []);
   const handleOpenNetwork = useCallback(() => {
+    closeAllModals();
     refreshStats();
     setNetworkOpen(true);
-  }, [refreshStats]);
+  }, [closeAllModals, refreshStats]);
   const handleCloseNetwork = useCallback(() => setNetworkOpen(false), []);
   const handleOpenHangar = useCallback(() => {
+    closeAllModals();
     setEditingShipId(gameStateRef.current.fleet.activeId);
     setHangarOpen(true);
-  }, []);
+  }, [closeAllModals]);
   const handleCloseHangar = useCallback(() => {
     setHangarOpen(false);
     setEditingShipId(null);
   }, []);
-  const handleOpenWorkshop = useCallback(() => setWorkshopOpen(true), []);
+  const handleOpenWorkshop = useCallback(() => {
+    closeAllModals();
+    setWorkshopOpen(true);
+  }, [closeAllModals]);
   const handleCloseWorkshop = useCallback(() => setWorkshopOpen(false), []);
   const handleOpenFleet = useCallback(() => {
+    closeAllModals();
     setFleetFeedback(null);
     setFleetOpen(true);
-  }, []);
+  }, [closeAllModals]);
   const handleCloseFleet = useCallback(() => {
     setFleetFeedback(null);
     setFleetOpen(false);
   }, []);
   const handleClearFleetFeedback = useCallback(() => setFleetFeedback(null), []);
-  const handleOpenSystems = useCallback(() => setSystemsOpen(true), []);
+  const handleOpenSystems = useCallback(() => {
+    closeAllModals();
+    setSystemsOpen(true);
+  }, [closeAllModals]);
   const handleCloseSystems = useCallback(() => setSystemsOpen(false), []);
-  const handleOpenRepairBay = useCallback((shipId?: string) => {
-    setRepairFeedback(null);
-    setRepairInitialShipId(shipId ?? null);
-    setRepairOpen(true);
-  }, []);
+  const handleOpenRepairBay = useCallback(
+    (shipId?: string) => {
+      closeAllModals();
+      setRepairFeedback(null);
+      setRepairInitialShipId(shipId ?? null);
+      setRepairOpen(true);
+    },
+    [closeAllModals],
+  );
   const handleCloseRepairBay = useCallback(() => {
     setRepairFeedback(null);
     setRepairOpen(false);
   }, []);
   const handleOpenEconomy = useCallback(() => {
+    closeAllModals();
     setEconomyFeedback(null);
     setEconomyOpen(true);
-  }, []);
+  }, [closeAllModals]);
   const handleCloseEconomy = useCallback(() => {
     setEconomyOpen(false);
   }, []);
@@ -1846,7 +1926,10 @@ function AstraeaApp() {
     setRepairInitialShipId(shipId);
     setRepairOpen(true);
   }, []);
-  const handleOpenFactionsTest = useCallback(() => setFactionsTestOpen(true), []);
+  const handleOpenFactionsTest = useCallback(() => {
+    closeAllModals();
+    setFactionsTestOpen(true);
+  }, [closeAllModals]);
   const handleCloseFactionsTest = useCallback(() => setFactionsTestOpen(false), []);
   const handleGetMapSnapshot = useCallback(() => engineRef.current?.getMapSnapshot() ?? null, []);
 
@@ -1862,17 +1945,17 @@ function AstraeaApp() {
       {/* Isolated WebGPU / WebGL2 mount container */}
       <div
         ref={mountRef}
-        className="absolute inset-0 h-full w-full touch-none cursor-grab active:cursor-grabbing"
+        className="absolute inset-0 z-0 h-full w-full touch-none cursor-grab active:cursor-grabbing"
       />
 
       {/* Keep HUD & overlays hidden until the first 3D frame has actually rendered (zero HUD-on-black flash) */}
       <div
-        className={`pointer-events-none absolute inset-0 transition-opacity duration-300 ${
+        className={`pointer-events-none absolute inset-0 z-10 transition-opacity duration-300 ${
           sceneReady ? 'opacity-100' : 'opacity-0'
         }`}
       >
       {/* 60 FPS Canvas 2D Holographic Reticle, Gimbal, Lead-Pip & Tactical Brackets */}
-      {sceneReady && !zenMode && !photoMode && !mapOpen && !networkOpen && !hangarOpen && !workshopOpen && !fleetOpen && !systemsOpen && !repairOpen && !factionsTestOpen && (
+      {sceneReady && !zenMode && !photoMode && !mapOpen && !networkOpen && !hangarOpen && !workshopOpen && !fleetOpen && !systemsOpen && !repairOpen && !economyOpen && !factionsTestOpen && !hudOverlayOpen && (
         <TacticalReticleOverlay ref={reticleRef} />
       )}
 
@@ -1897,7 +1980,9 @@ function AstraeaApp() {
           !fleetOpen &&
           !systemsOpen &&
           !repairOpen &&
+          !economyOpen &&
           !factionsTestOpen &&
+          !hudOverlayOpen &&
           telemetry.hyperspacePhase === 'idle'
         }
         viewportMode={viewport.mode}
@@ -1989,10 +2074,11 @@ function AstraeaApp() {
         onTriggerHyperspace={handleTriggerHyperspace}
         onGoToLowOrbit={handleGoToLowOrbit}
         onResetOrigin={handleResetOrigin}
+        onOverlayOpenChange={setHudOverlayOpen}
       />
 
       <MiniRadar
-        visible={!zenMode && !photoMode && !mapOpen && !networkOpen && !hangarOpen && !workshopOpen && !fleetOpen && !systemsOpen && !repairOpen && !factionsTestOpen && telemetry.hyperspacePhase === 'idle'}
+        visible={!zenMode && !photoMode && !mapOpen && !networkOpen && !hangarOpen && !workshopOpen && !fleetOpen && !systemsOpen && !repairOpen && !economyOpen && !factionsTestOpen && !hudOverlayOpen && telemetry.hyperspacePhase === 'idle'}
         touchLayout={touchControlsVisible}
         viewportMode={viewport.mode}
         getSnapshot={handleGetMapSnapshot}
@@ -2239,6 +2325,7 @@ function AstraeaApp() {
         gameState={gameState}
         sectorKey={currentSectorKey}
         systemName={telemetry.systemName || gameState.sectors.currentSystemName}
+        inCombat={Boolean(telemetry.combat?.inCombat)}
         feedback={economyFeedback}
         onClearFeedback={() => setEconomyFeedback(null)}
         onClose={handleCloseEconomy}

@@ -827,20 +827,6 @@ export function ShipStudioModal({
     }
 
     setPreviewLost(false);
-    const dpr = Math.min(window.devicePixelRatio || 1, 1.75);
-    renderer.setPixelRatio(dpr);
-    renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.setClearColor(0x060a12, 1);
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.16;
-    renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.VSMShadowMap;
-    maxAnisoRef.current = Math.min(8, renderer.capabilities.getMaxAnisotropy());
-    mount.appendChild(renderer.domElement);
-    renderer.domElement.style.width = '100%';
-    renderer.domElement.style.height = '100%';
-    renderer.domElement.style.display = 'block';
-
     const glCtx = renderer.getContext();
     let isSoftwareGl = false;
     try {
@@ -851,14 +837,33 @@ export function ShipStudioModal({
       isSoftwareGl = false;
     }
 
+    const dpr = isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 1.75);
+    renderer.setPixelRatio(dpr);
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.setClearColor(0x060a12, 1);
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.16;
+    renderer.shadowMap.enabled = !isSoftwareGl;
+    renderer.shadowMap.type = THREE.VSMShadowMap;
+    maxAnisoRef.current = isSoftwareGl ? 1 : Math.min(8, renderer.capabilities.getMaxAnisotropy());
+    mount.appendChild(renderer.domElement);
+    renderer.domElement.style.width = '100%';
+    renderer.domElement.style.height = '100%';
+    renderer.domElement.style.display = 'block';
+
     const scene = new THREE.Scene();
     scene.fog = new THREE.FogExp2(0x060a12, 0.00045);
 
-    // Procedural RoomEnvironment studio reflection map (makes metallic hulls & cockpit glass gleam!)
-    const pmrem = new THREE.PMREMGenerator(renderer);
-    const envTarget = pmrem.fromScene(new RoomEnvironment(), 0.04);
-    scene.environment = envTarget.texture;
-    pmrem.dispose();
+    // Procedural RoomEnvironment studio reflection map (skipped on software WebGL to avoid UI freeze)
+    let envTarget: THREE.WebGLRenderTarget | null = null;
+    if (!isSoftwareGl) {
+      const pmrem = new THREE.PMREMGenerator(renderer);
+      const roomEnv = new RoomEnvironment();
+      envTarget = pmrem.fromScene(roomEnv, 0.04);
+      scene.environment = envTarget.texture;
+      roomEnv.dispose();
+      pmrem.dispose();
+    }
 
     // Flat hangar deck assembly: planar reflection strictly on flat hangar floor + VSM shadow catcher + subtle grid
     const hangarDeck = new THREE.Group();
@@ -955,7 +960,7 @@ export function ShipStudioModal({
       });
       const fallbackDeck = new THREE.Mesh(deckGeo, fallbackDeckMat);
       fallbackDeck.rotation.x = -Math.PI / 2;
-      fallbackDeck.receiveShadow = true;
+      fallbackDeck.receiveShadow = !isSoftwareGl;
       hangarDeck.add(fallbackDeck);
     }
 
@@ -970,8 +975,9 @@ export function ShipStudioModal({
     const shadowCatcher = new THREE.Mesh(shadowCatcherGeo, shadowCatcherMat);
     shadowCatcher.rotation.x = -Math.PI / 2;
     shadowCatcher.position.y = 0.014;
-    shadowCatcher.receiveShadow = true;
+    shadowCatcher.receiveShadow = !isSoftwareGl;
     shadowCatcher.castShadow = false;
+    shadowCatcher.visible = !isSoftwareGl;
     hangarDeck.add(shadowCatcher);
 
     // Subtle semi-transparent hangar deck scale grid
@@ -989,7 +995,7 @@ export function ShipStudioModal({
     const key = new THREE.DirectionalLight(0xfff3de, 2.35);
     key.name = 'hangarKeyLight';
     key.position.set(16, 20, -14);
-    key.castShadow = true;
+    key.castShadow = !isSoftwareGl;
     key.shadow.mapSize.set(1024, 1024);
     key.shadow.bias = -0.0004;
     key.shadow.normalBias = 0.025;
@@ -1045,15 +1051,17 @@ export function ShipStudioModal({
     renderer.domElement.addEventListener('webglcontextrestored', onRestored);
 
     let rafId = 0;
+    let timerId = 0;
+    let disposed = false;
     const t0 = performance.now();
     const zeroRcs = { forward: 0, right: 0, up: 0, pitch: 0, yaw: 0, roll: 0 };
 
     const tick = (now: number) => {
-      rafId = requestAnimationFrame(tick);
+      if (disposed) return;
       const elapsed = (now - t0) * 0.001;
       const orb = orbitRef.current;
       if (!orb.dragging) {
-        orb.yaw += 0.0038;
+        orb.yaw += isSoftwareGl ? 0.02 : 0.0038;
       }
       const cp = Math.cos(orb.pitch);
       camera.position.set(
@@ -1065,11 +1073,24 @@ export function ShipStudioModal({
 
       activeAssemblyRef.current?.updateThrusters(0.62, 0.16, 0, zeroRcs, elapsed);
       renderer?.render(scene, camera);
+
+      if (disposed) return;
+      if (isSoftwareGl) {
+        timerId = window.setTimeout(() => tick(performance.now()), 180);
+      } else {
+        rafId = requestAnimationFrame(tick);
+      }
     };
-    rafId = requestAnimationFrame(tick);
+    if (isSoftwareGl) {
+      timerId = window.setTimeout(() => tick(performance.now()), 60);
+    } else {
+      rafId = requestAnimationFrame(tick);
+    }
 
     return () => {
+      disposed = true;
       cancelAnimationFrame(rafId);
+      window.clearTimeout(timerId);
       ro.disconnect();
       renderer?.domElement.removeEventListener('webglcontextlost', onLost);
       renderer?.domElement.removeEventListener('webglcontextrestored', onRestored);
@@ -1095,7 +1116,7 @@ export function ShipStudioModal({
       shadowCatcherMat.dispose();
       grid.geometry.dispose();
       for (const gm of gridMats) gm.dispose();
-      envTarget.dispose();
+      envTarget?.dispose();
       if (renderer) {
         renderer.dispose();
         if (renderer.domElement.parentElement === mount) {
@@ -2399,7 +2420,7 @@ export function ShipStudioModal({
       {/* Unsaved-changes confirmation dialog */}
       {confirmCloseOpen && (
         <div
-          className="pointer-events-auto absolute inset-0 z-[70] flex items-center justify-center bg-[#02050C]/80 p-4 backdrop-blur-sm"
+          className="pointer-events-auto absolute inset-0 z-[70] flex items-center justify-center bg-[#02050C]/88 p-4"
           role="alertdialog"
           aria-modal="true"
           aria-label="Modifications non enregistrées"

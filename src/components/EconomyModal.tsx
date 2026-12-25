@@ -33,6 +33,7 @@ interface EconomyModalProps {
   gameState: GameState;
   sectorKey: string;
   systemName: string;
+  inCombat?: boolean;
   feedback?: { tone: 'ok' | 'error'; text: string } | null;
   onClearFeedback: () => void;
   onClose: () => void;
@@ -51,6 +52,7 @@ export const EconomyModal: React.FC<EconomyModalProps> = ({
   gameState,
   sectorKey,
   systemName,
+  inCombat = false,
   feedback = null,
   onClearFeedback,
   onClose,
@@ -68,8 +70,13 @@ export const EconomyModal: React.FC<EconomyModalProps> = ({
   const storage = useMemo(() => getStorageSummary(cargo, gameState), [cargo, gameState]);
   const reserve = useMemo(() => checkCombatReserve(cargo), [cargo]);
   const quotes = useMemo(
-    () => getSectorMarketQuotes(sectorKey, gameState.sectors.universeSeed),
-    [sectorKey, gameState.sectors.universeSeed],
+    () =>
+      getSectorMarketQuotes(
+        sectorKey,
+        gameState.sectors.universeSeed,
+        gameState.sectors.marketStockDeltaBySector,
+      ),
+    [sectorKey, gameState.sectors.universeSeed, gameState.sectors.marketStockDeltaBySector],
   );
   const pilotableCount = useMemo(
     () => gameState.fleet.ships.filter((s) => isShipPilotable(s)).length,
@@ -84,7 +91,7 @@ export const EconomyModal: React.FC<EconomyModalProps> = ({
 
   return (
     <div
-      className="pointer-events-auto fixed inset-0 z-[58] flex items-center justify-center bg-[#02050c]/82 p-3 backdrop-blur-sm sm:p-5"
+      className="pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-[#02050c]/88 p-3 sm:p-5"
       role="dialog"
       aria-modal="true"
       aria-label="Raffinerie et Marché"
@@ -353,9 +360,14 @@ export const EconomyModal: React.FC<EconomyModalProps> = ({
 
           {tab === 'market' && (
             <div className="space-y-3">
+              {inCombat && (
+                <div className="rounded-[2px] border border-rose-400/55 bg-rose-500/15 px-3 py-2 text-[11px] font-medium text-rose-100">
+                  Combat actif : les transactions du marché sont verrouillées jusqu’à la fin de l’alerte.
+                </div>
+              )}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="text-[11px] text-slate-300">
-                  Les cours varient selon le secteur visité. Acheter consomme de la soute, vendre libère de la place.
+                  Les cours et stocks varient selon le secteur visité. Acheter consomme de la soute, vendre libère de la place.
                 </div>
                 <div className="flex items-center gap-1">
                   <span className="mr-1 text-[10.5px] text-slate-400">Qté</span>
@@ -381,8 +393,8 @@ export const EconomyModal: React.FC<EconomyModalProps> = ({
                   const have = getResourceAmount(cargo, q.key);
                   const totalBuy = q.buyPrice * tradeQty;
                   const totalSell = q.sellPrice * tradeQty;
-                  const canBuy = credits >= totalBuy && storage.free >= tradeQty;
-                  const canSell = have >= tradeQty;
+                  const canBuy = !inCombat && q.stock >= tradeQty && credits >= totalBuy && storage.free >= tradeQty;
+                  const canSell = !inCombat && have >= tradeQty;
                   const trendColor =
                     q.trend === 'shortage'
                       ? 'text-rose-300'
@@ -410,7 +422,11 @@ export const EconomyModal: React.FC<EconomyModalProps> = ({
                             </span>
                           </div>
                           <div className="font-telemetry text-[10.5px] tabular-nums text-slate-400">
-                            En soute : <span className="text-slate-200">{have}</span> · Achat {q.buyPrice} Cr · Vente {q.sellPrice} Cr
+                            En soute : <span className="text-slate-200">{have}</span> · Stock :{' '}
+                            <span className={q.stock <= 0 ? 'text-rose-300 font-semibold' : 'text-sky-200'}>
+                              {q.stock}
+                            </span>{' '}
+                            · Achat {q.buyPrice} Cr · Vente {q.sellPrice} Cr
                           </div>
                         </div>
                       </div>

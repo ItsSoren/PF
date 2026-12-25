@@ -46,6 +46,7 @@ import {
   type PlanetAtmosphereContext,
   type PvpTargetProxy,
 } from './combatWorld';
+import { stepHitstopTimer } from './destroyerAndAi';
 import { HexShieldRig } from './shieldDome';
 import {
   computeShipStats,
@@ -492,6 +493,10 @@ export class SpaceEngine {
   private shipMetrics: CustomShipMetrics = computeShipMetrics(this.shipBlueprint);
   private continuousThrustSec = 0;
   private weaponShake = 0;
+  private hitstopRemainingSec = 0;
+  private prefersReducedMotion =
+    typeof window !== 'undefined' &&
+    Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
   private reticleFrameScratch: ReticleFrameData = {
     width: 1280,
     height: 720,
@@ -591,6 +596,7 @@ export class SpaceEngine {
 
   // Flight control state
   private keys = new Set<string>();
+  private charKeys = new Set<string>();
   private flightAssist = true;
   private cruiseToggle = false;
   private speedMode: SpeedMode = 'slow';
@@ -883,6 +889,7 @@ export class SpaceEngine {
     this.textures = createSpaceTextures(this.seedInt, maxAniso);
     const startLowSky = this.isSoftwareGl || this.qualityMode === 'eco' || (this.qualityMode === 'auto' && this.isMobile);
     this.env = buildSpaceEnvironment(this.seedInt, this.textures, startLowSky);
+    this.env.setLowQuality(startLowSky);
     if (!startLowSky && this.maxTextureSize < 4096) {
       this.env.setHighQuality(true, this.maxTextureSize);
     }
@@ -1099,6 +1106,9 @@ export class SpaceEngine {
         onSubsystemsChanged: (subsystems, hitId, disabledCruiser) => {
           this.combatCallbacks?.onSubsystemsChanged?.(subsystems, hitId, disabledCruiser);
         },
+        onCombatFled: (loss, summary, report) => {
+          this.combatCallbacks?.onCombatFled?.(loss, summary, report);
+        },
       },
       {
         plumeTexture: this.textures.thrusterPlume,
@@ -1242,28 +1252,28 @@ export class SpaceEngine {
     this.keyLight.color.setHex(star.lightHex);
     this.keyLight.intensity = star.lightIntensity * this.currentEclipseFactor;
 
-    // Spectral-class Kelvin-calibrated rim & hemisphere ship fill
+    // Spectral-class Kelvin-calibrated dramatic cinematic rim & hemisphere ship fill
     const sc = star.spectralClass;
     if (sc === 'O' || sc === 'B') {
       _hemiBaseSky.setHex(0x4a78c2);
-      _rimSpectralColor.setHex(0x9bc4ff);
-      this.rimLight.intensity = 0.36;
+      _rimSpectralColor.setHex(0xa8d0ff);
+      this.rimLight.intensity = 0.92;
     } else if (sc === 'A') {
       _hemiBaseSky.setHex(0x5276a8);
-      _rimSpectralColor.setHex(0xb8d4f8);
-      this.rimLight.intensity = 0.34;
+      _rimSpectralColor.setHex(0xc4deff);
+      this.rimLight.intensity = 0.86;
     } else if (sc === 'K') {
       _hemiBaseSky.setHex(0x5a5068);
-      _rimSpectralColor.setHex(0xe8a878);
-      this.rimLight.intensity = 0.28;
+      _rimSpectralColor.setHex(0xf2b57f);
+      this.rimLight.intensity = 0.74;
     } else if (sc === 'M') {
       _hemiBaseSky.setHex(0x543a44);
-      _rimSpectralColor.setHex(0xd87a5c);
-      this.rimLight.intensity = 0.26;
+      _rimSpectralColor.setHex(0xe88a68);
+      this.rimLight.intensity = 0.68;
     } else {
       _hemiBaseSky.setHex(0x45668f);
-      _rimSpectralColor.setHex(0x7ca2d6);
-      this.rimLight.intensity = 0.30;
+      _rimSpectralColor.setHex(0x8ec0ff);
+      this.rimLight.intensity = 0.82;
     }
     this.hemiFill.color.copy(_hemiBaseSky);
     this.rimLight.color.copy(_rimSpectralColor);
@@ -1474,6 +1484,7 @@ export class SpaceEngine {
         window.clearTimeout(this.frameId);
       }
       this.keys.clear();
+      this.charKeys.clear();
       this.resetTouchInput();
       this.lastPerfMetrics = { ...this.lastPerfMetrics, paused: true, fps: 0 };
     } else if (!this.disposed && !this.mapOpen && !this.xrSessionActive) {
@@ -1494,6 +1505,8 @@ export class SpaceEngine {
       cancelAnimationFrame(this.frameId);
       window.clearTimeout(this.frameId);
       this.keys.clear();
+      this.charKeys.clear();
+      this.hitstopRemainingSec = 0;
       this.resetTouchInput();
       this.lastPerfMetrics = { ...this.lastPerfMetrics, paused: true, fps: 0 };
       this.publishTelemetry(true);
@@ -1564,11 +1577,10 @@ export class SpaceEngine {
 
     if (!this.keys.has(code)) {
       if (code === 'KeyF') this.toggleCruise();
-      if (code === 'KeyZ') this.toggleFlightAssist();
+      if (code === 'Backquote') this.toggleFlightAssist();
       if (code === 'KeyT') this.alignToTarget();
       if (code === 'KeyJ' || code === 'Enter') this.triggerHyperspaceJump();
       if (code === 'KeyR') this.resetToOrigin();
-      if (code === 'KeyO') this.goToLowOrbit();
       if (code === 'KeyU') this.toggleAudio();
       if (code === 'KeyV') this.togglePointerSteer();
       if (code === 'KeyB') {
@@ -1609,15 +1621,22 @@ export class SpaceEngine {
     }
 
     this.keys.add(code);
+    if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key && e.key.length === 1) {
+      this.charKeys.add(e.key.toLowerCase());
+    }
     this.markActive();
   };
 
   private handleKeyUp = (e: KeyboardEvent): void => {
     this.keys.delete(e.code);
+    if (e.key && e.key.length === 1) {
+      this.charKeys.delete(e.key.toLowerCase());
+    }
   };
 
   private handleBlur = (): void => {
     this.keys.clear();
+    this.charKeys.clear();
     this.resetTouchInput();
     this.isDragging = false;
     this.activeDragPointerId = null;
@@ -2468,7 +2487,9 @@ export class SpaceEngine {
       }
     }
     const highSky = !this.isSoftwareGl && (mode === 'high' || (mode === 'auto' && !this.isMobile));
+    const lowSky = this.isSoftwareGl || mode === 'eco' || (mode === 'auto' && this.isMobile);
     this.env?.setHighQuality(highSky, this.maxTextureSize);
+    this.env?.setLowQuality(lowSky);
     this.systemManager?.setQualityMode(mode, this.isMobile);
     this.combatWorld?.setQualityMode(mode);
     this.applyAutoTier(true);
@@ -2551,6 +2572,17 @@ export class SpaceEngine {
 
   public spawnCombatWave(): void {
     if (!this.combatWorld) return;
+    // Stage battles cinematically in low orbit above the nearest sunlit planet limb when far out in deep space
+    const anchorPlanet = this.closestBody ?? this.systemManager.planets[0] ?? null;
+    if (
+      anchorPlanet &&
+      anchorPlanet.params.biome !== 'gas-giant' &&
+      this.hyperspacePhase === 'idle' &&
+      this.closestSurfaceDist > anchorPlanet.params.radius * 0.55
+    ) {
+      this.placeShipAtPlanet(anchorPlanet, 'low-orbit', 14);
+      this.updateSystemState();
+    }
     _vecForward.set(0, 0, -1).applyQuaternion(this.shipQuat);
     this.combatWorld.spawnCombatWave(this.shipLocalPos, this.buildPlanetAtmoCtx(), _vecForward);
     this.markActive();
@@ -4100,11 +4132,21 @@ export class SpaceEngine {
     }
 
     const t0 = performance.now();
-    this.lastDt = dt;
+    // Apply capped arcade hitstop slow-mo strictly outside hyperspace & pauses
+    let simDt = dt;
+    if (this.hyperspacePhase === 'idle' && this.hitstopRemainingSec > 0) {
+      const hs = stepHitstopTimer(this.hitstopRemainingSec, dt);
+      this.hitstopRemainingSec = hs.remainingSec;
+      simDt = Math.max(0.001, dt * hs.timeScale);
+    } else if (this.hyperspacePhase !== 'idle') {
+      this.hitstopRemainingSec = 0;
+    }
+    this.lastDt = simDt;
     if (this.hyperspacePhase !== 'idle') {
-      this.stepHyperspace(dt);
+      const hsDt = Math.min(1.2, Math.max(dt, rawDt));
+      this.stepHyperspace(hsDt);
     } else {
-      this.stepPhysics(dt);
+      this.stepPhysics(simDt);
     }
 
     this.updateCamera(dt);
@@ -4128,8 +4170,8 @@ export class SpaceEngine {
     this.stepRemoteAllyVisuals(dt);
     const t2 = performance.now();
 
-    this.stepCombat(dt);
-    this.stepFleetOps(dt);
+    this.stepCombat(simDt);
+    this.stepFleetOps(simDt);
     const t3 = performance.now();
 
     // Push 60 FPS reticle/gimbal/lead-pip/brackets directly to canvas overlay (zero React lag, zero 1-frame camera lag)
@@ -4293,8 +4335,14 @@ export class SpaceEngine {
       friendlyCruiserPos: friendlyCruiserUnit ? friendlyCruiserUnit.pos : null,
     });
     const combatShake = this.combatWorld.consumeCameraShake();
-    if (combatShake > 0 && !(this.xrSessionActive && this.vrComfortSettings.reduceMotionFx)) {
-      this.weaponShake = Math.min(0.42, Math.max(this.weaponShake, combatShake));
+    const reduceMotion =
+      this.prefersReducedMotion || (this.xrSessionActive && this.vrComfortSettings.reduceMotionFx);
+    if (combatShake > 0 && !reduceMotion) {
+      this.weaponShake = Math.min(0.62, Math.max(this.weaponShake, combatShake));
+    }
+    const combatHitstop = this.combatWorld.consumeHitstop();
+    if (combatHitstop > 0 && !reduceMotion && this.hyperspacePhase === 'idle') {
+      this.hitstopRemainingSec = Math.max(this.hitstopRemainingSec, combatHitstop);
     }
 
     if (this.playerShieldRig) {
@@ -4324,10 +4372,10 @@ export class SpaceEngine {
       return;
     }
     const keyFwd =
-      (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) -
-      (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0);
+      (this.keys.has('KeyW') || this.keys.has('ArrowUp') || this.charKeys.has('z') ? 1 : 0) -
+      (this.keys.has('KeyS') || this.keys.has('ArrowDown') || this.charKeys.has('s') ? 1 : 0);
     const keyRight =
-      (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) -
+      (this.keys.has('KeyD') || this.keys.has('ArrowRight') || this.charKeys.has('d') ? 1 : 0) -
       (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0);
     const keyUp =
       (this.keys.has('Space') ? 1 : 0) -
@@ -5334,7 +5382,10 @@ export class SpaceEngine {
     const shakeX = shakeAmp > 0.001 ? Math.sin(this.elapsed * 53.0) * shakeAmp : 0;
     const shakeY = shakeAmp > 0.001 ? Math.cos(this.elapsed * 67.3) * shakeAmp * 0.85 : 0;
 
-    let targetFov = 54 + speedNorm * 6 + this.currentCruiseBlend * 14 + relativisticFov;
+    const combatFovPunch = this.prefersReducedMotion
+      ? 0
+      : Math.min(4.2, this.weaponShake * 6.5 + (this.lastCombatTelemetry?.damageFlash ?? 0) * 1.8);
+    let targetFov = 54 + speedNorm * 6 + this.currentCruiseBlend * 14 + relativisticFov + combatFovPunch;
     if (this.hyperspacePhase === 'charge') targetFov = 48;
     else if (this.hyperspacePhase === 'tunnel') targetFov = 96;
     else if (this.hyperspacePhase === 'exit') targetFov = 58;

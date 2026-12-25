@@ -78,7 +78,11 @@ import {
   AI_FORMATIONS,
   applyDestroyerPartLoss,
   buildChainExplosionSchedule,
+  CINEMATIC_COMBAT_ENVELOPE,
   computeFormationOffset,
+  computeHitstopDuration,
+  computeHullClearanceDist,
+  computeSafeSpawnDist,
   createBaseDestroyerModifiers,
   DESTROYER_PART_DEFS,
   pickAiTargetByRole,
@@ -89,6 +93,7 @@ import {
   type AiTargetCandidate,
   type DestroyerCombatModifiers,
   type DestroyerPartKind,
+  type HitstopEventKind,
   type TacticalAiState,
 } from './destroyerAndAi';
 import type { CombatTelemetry, PlayerWeaponId, QualityMode, RadarTacticalBlip, SectorThreat, TacticalScreenMarker } from './types';
@@ -433,13 +438,51 @@ interface ExplosionShard {
   coolColor: THREE.Color;
 }
 
-const MAX_BOLTS = 420;
+const MAX_BOLTS = 480;
+const MAX_BEAMS = 12;
+const MAX_SWARM_CRAFT = 22;
+const MAX_EXPLOSION_LIGHTS = 2;
 const MAX_MISSILES = 28;
 const MAX_MUZZLES = 64;
 const MAX_LOOT_PODS = 72;
-const MAX_FIRE_PARTICLES = 840;
-const MAX_SMOKE_PARTICLES = 340;
-const MAX_SHARDS = 160;
+const MAX_FIRE_PARTICLES = 960;
+const MAX_SMOKE_PARTICLES = 380;
+const MAX_SHARDS = 192;
+
+interface CapitalBeam {
+  active: boolean;
+  start: THREE.Vector3;
+  end: THREE.Vector3;
+  age: number;
+  chargeDur: number;
+  activeDur: number;
+  fadeDur: number;
+  width: number;
+  color: THREE.Color;
+  beamFireAccum: number;
+}
+
+interface ExplosionLightSlot {
+  light: THREE.PointLight;
+  active: boolean;
+  age: number;
+  duration: number;
+  peakIntensity: number;
+}
+
+interface SwarmCraft {
+  orbitIdx: number;
+  speed: number;
+  phase: number;
+  radiusX: number;
+  radiusY: number;
+  radiusZ: number;
+  side: number;
+  pos: THREE.Vector3;
+  prevPos: THREE.Vector3;
+  quat: THREE.Quaternion;
+  isFriendly: boolean;
+}
 
 const PARTICLE_VERT = /* glsl */ `
 #include <common>
@@ -630,8 +673,22 @@ export class CombatWorld {
   private navSpriteMats = new Map<number, THREE.SpriteMaterial>();
 
   private cameraShakeImpulse = 0;
+  private hitstopImpulseSec = 0;
   private hardpointCursor = 0;
   private muzzleCursor = 0;
+
+  // Instanced heavy capital beams, decorative background fighter swarm & recycled explosion lights
+  private beams: CapitalBeam[] = [];
+  private beamCursor = 0;
+  private beamCoreInst!: THREE.InstancedMesh;
+  private beamHaloInst!: THREE.InstancedMesh;
+  private swarmCraft: SwarmCraft[] = [];
+  private swarmInst!: THREE.InstancedMesh;
+  private swarmTrailInst!: THREE.InstancedMesh;
+  private explosionLights: ExplosionLightSlot[] = [];
+  private explosionLightCursor = 0;
+  private swarmCenter = new THREE.Vector3();
+  private swarmFade = 0;
 
   // Shared reusable geometries/materials for low draw-call footprint
   private sharedGeos: THREE.BufferGeometry[] = [];
@@ -726,6 +783,19 @@ export class CombatWorld {
     this.qualityMode = mode;
     this.dynamicQuality =
       mode === 'eco' ? 0.2 : mode === 'high' ? 1.0 : this.renderAssets.isMobile ? 0.55 : 0.85;
+    const isEco = mode === 'eco';
+    if (this.boltHaloInst) this.boltHaloInst.visible = !isEco;
+    if (this.beamHaloInst) this.beamHaloInst.visible = !isEco;
+    if (this.swarmInst) this.swarmInst.visible = !isEco && this.swarmFade > 0.01;
+    if (this.swarmTrailInst) this.swarmTrailInst.visible = !isEco && this.swarmFade > 0.01;
+    if (this.smokePoints) this.smokePoints.visible = !isEco;
+    if (this.muzzleInst) this.muzzleInst.visible = !isEco;
+    if (isEco) {
+      for (let i = 0; i < this.explosionLights.length; i++) {
+        this.explosionLights[i].active = false;
+        this.explosionLights[i].light.intensity = 0;
+      }
+    }
   }
 
   public setDynamicQuality(level: number): void {
@@ -760,6 +830,12 @@ export class CombatWorld {
     silicium: 0,
     plasma: 0,
     quantique: 0,
+    metaux: 0,
+    cristaux: 0,
+    gaz: 0,
+    alliages: 0,
+    composants: 0,
+    carburant: 0,
     credits: 0,
   };
   private combatLootEarned: ResourceCargo = {
@@ -767,6 +843,12 @@ export class CombatWorld {
     silicium: 0,
     plasma: 0,
     quantique: 0,
+    metaux: 0,
+    cristaux: 0,
+    gaz: 0,
+    alliages: 0,
+    composants: 0,
+    carburant: 0,
     credits: 0,
   };
   private fleeLossScratch: ResourceCargo = {
@@ -774,6 +856,12 @@ export class CombatWorld {
     silicium: 0,
     plasma: 0,
     quantique: 0,
+    metaux: 0,
+    cristaux: 0,
+    gaz: 0,
+    alliages: 0,
+    composants: 0,
+    carburant: 0,
     credits: 0,
   };
   private fleeConfirmOpen = false;
@@ -854,6 +942,124 @@ export class CombatWorld {
     this.boltHaloInst.frustumCulled = false;
     this.boltHaloInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.group.add(this.boltHaloInst);
+
+    // Dual-layer Heavy Capital Railgun/Laser Beams (unit-length along -Z, scaled to exact target span)
+    const beamCoreGeo = this.trackGeo(new THREE.CylinderGeometry(0.62, 0.62, 1.0, 6, 1, true));
+    beamCoreGeo.rotateX(Math.PI / 2);
+    const beamCoreMat = this.trackMat(
+      new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.96,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false,
+        side: THREE.DoubleSide,
+      }),
+    );
+    this.beamCoreInst = new THREE.InstancedMesh(beamCoreGeo, beamCoreMat, MAX_BEAMS);
+    this.beamCoreInst.frustumCulled = false;
+    this.beamCoreInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.group.add(this.beamCoreInst);
+
+    const beamHaloGeo = this.trackGeo(new THREE.CylinderGeometry(2.15, 2.15, 1.0, 6, 1, true));
+    beamHaloGeo.rotateX(Math.PI / 2);
+    const beamHaloMat = this.trackMat(
+      new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.34,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false,
+        side: THREE.DoubleSide,
+      }),
+    );
+    this.beamHaloInst = new THREE.InstancedMesh(beamHaloGeo, beamHaloMat, MAX_BEAMS);
+    this.beamHaloInst.frustumCulled = false;
+    this.beamHaloInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.group.add(this.beamHaloInst);
+
+    for (let i = 0; i < MAX_BEAMS; i++) {
+      this.beams.push({
+        active: false,
+        start: new THREE.Vector3(),
+        end: new THREE.Vector3(),
+        age: 0,
+        chargeDur: 0.45,
+        activeDur: 0.45,
+        fadeDur: 0.35,
+        width: 1.5,
+        color: new THREE.Color(0x38bdf8),
+        beamFireAccum: 0,
+      });
+    }
+
+    // Purely decorative instanced background fighter swarm (2 draw calls total, zero auto-combat damage!)
+    const swGeo = this.trackGeo(new THREE.ConeGeometry(2.1, 9.2, 4));
+    swGeo.rotateX(-Math.PI / 2);
+    swGeo.scale(1.85, 0.36, 1.0);
+    const swMat = this.trackMat(
+      new THREE.MeshBasicMaterial({
+        color: 0x1e293b,
+        toneMapped: false,
+      }),
+    );
+    this.swarmInst = new THREE.InstancedMesh(swGeo, swMat, MAX_SWARM_CRAFT);
+    this.swarmInst.frustumCulled = false;
+    this.swarmInst.visible = false;
+    this.swarmInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.group.add(this.swarmInst);
+
+    const swTrailGeo = this.trackGeo(new THREE.CylinderGeometry(0.18, 0.72, 26.0, 5, 1, true));
+    swTrailGeo.rotateX(Math.PI / 2);
+    swTrailGeo.translate(0, 0, 15.5);
+    const swTrailMat = this.trackMat(
+      new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.72,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false,
+      }),
+    );
+    this.swarmTrailInst = new THREE.InstancedMesh(swTrailGeo, swTrailMat, MAX_SWARM_CRAFT);
+    this.swarmTrailInst.frustumCulled = false;
+    this.swarmTrailInst.visible = false;
+    this.swarmTrailInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.group.add(this.swarmTrailInst);
+
+    const swRng = new DetRng(0x51a7c3);
+    for (let i = 0; i < MAX_SWARM_CRAFT; i++) {
+      this.swarmCraft.push({
+        orbitIdx: i,
+        speed: swRng.range(0.32, 0.64),
+        phase: (i / MAX_SWARM_CRAFT) * Math.PI * 2 + swRng.range(-0.3, 0.3),
+        radiusX: swRng.range(185, 420),
+        radiusY: swRng.range(55, 175),
+        radiusZ: swRng.range(180, 390),
+        side: i % 2 === 0 ? 1 : -1,
+        pos: new THREE.Vector3(),
+        prevPos: new THREE.Vector3(),
+        quat: new THREE.Quaternion(),
+        isFriendly: i % 2 === 0,
+      });
+    }
+
+    // Recycled dynamic explosion flash PointLights (illuminate dark hulls during blasts; disabled in eco mode)
+    for (let i = 0; i < MAX_EXPLOSION_LIGHTS; i++) {
+      const light = new THREE.PointLight(0xffa040, 0, 760, 1.65);
+      light.castShadow = false;
+      this.group.add(light);
+      this.explosionLights.push({
+        light,
+        active: false,
+        age: 0,
+        duration: 0.45,
+        peakIntensity: 0,
+      });
+    }
 
     // Pooled Allied Escort Fighter Wing (multi-part swept-wing interceptor silhouette, 1 draw call!)
     const toCleanPart = (g: THREE.BufferGeometry): THREE.BufferGeometry => {
@@ -1500,11 +1706,10 @@ export class CombatWorld {
   }
 
   public setPlayerCargo(cargo: ResourceCargo): void {
-    this.playerCargoSnapshot.titane = Math.max(0, Math.trunc(cargo.titane));
-    this.playerCargoSnapshot.silicium = Math.max(0, Math.trunc(cargo.silicium));
-    this.playerCargoSnapshot.plasma = Math.max(0, Math.trunc(cargo.plasma));
-    this.playerCargoSnapshot.quantique = Math.max(0, Math.trunc(cargo.quantique));
-    this.playerCargoSnapshot.credits = Math.max(0, Math.trunc(cargo.credits));
+    for (let i = 0; i < RESOURCE_ORDER.length; i++) {
+      const k = RESOURCE_ORDER[i];
+      this.playerCargoSnapshot[k] = Math.max(0, Math.trunc(cargo[k] ?? 0));
+    }
   }
 
   public isInCombat(): boolean {
@@ -1578,11 +1783,11 @@ export class CombatWorld {
   }
 
   private resetCombatLootAndFlee(): void {
-    this.combatLootEarned.titane = 0;
-    this.combatLootEarned.silicium = 0;
-    this.combatLootEarned.plasma = 0;
-    this.combatLootEarned.quantique = 0;
-    this.combatLootEarned.credits = 0;
+    for (let i = 0; i < RESOURCE_ORDER.length; i++) {
+      const k = RESOURCE_ORDER[i];
+      this.combatLootEarned[k] = 0;
+      this.fleeLossScratch[k] = 0;
+    }
     this.fleeConfirmOpen = false;
     this.fleeActive = false;
     this.fleeHitFreezeTimer = 0;
@@ -1652,11 +1857,17 @@ export class CombatWorld {
   private completeFlee(): void {
     const est = this.computeFleeEstimate();
     const lostCopy: ResourceCargo = {
-      titane: est.loss.titane,
-      silicium: est.loss.silicium,
-      plasma: est.loss.plasma,
-      quantique: est.loss.quantique,
-      credits: est.loss.credits,
+      titane: est.loss.titane ?? 0,
+      silicium: est.loss.silicium ?? 0,
+      plasma: est.loss.plasma ?? 0,
+      quantique: est.loss.quantique ?? 0,
+      metaux: est.loss.metaux ?? 0,
+      cristaux: est.loss.cristaux ?? 0,
+      gaz: est.loss.gaz ?? 0,
+      alliages: est.loss.alliages ?? 0,
+      composants: est.loss.composants ?? 0,
+      carburant: est.loss.carburant ?? 0,
+      credits: est.loss.credits ?? 0,
     };
     const unitsOutsideLabels: string[] = [];
     for (let i = 0; i < this.escortFighters.length; i++) {
@@ -2162,6 +2373,10 @@ export class CombatWorld {
     shipForward?: THREE.Vector3,
   ): void {
     this.clearDynamicEntities();
+    this.resetCombatLootAndFlee();
+    this.fleeReport = null;
+    this.fleeFinishedNotice = '';
+    this.fleeNoticeTimer = 0;
     this.systemSeed = seed;
     this.worldAnchor.copy(playerPos);
     const threat = computeSectorThreat(seed);
@@ -2194,15 +2409,22 @@ export class CombatWorld {
     // Peaceful systems (~45%) stay calm for pure exploration & mining (player can call a patrol anytime)
     if (this.threatLevel === 'peaceful') return;
 
-    // Contested systems (~35%): 2 varied fighters/corvette patrolling ahead
-    // Pirate zones (~20%): 1 gigantic enemy cruiser with weak points & turrets + 2 escorts
+    // Contested systems (~35%): close-quarters patrol already visible ahead
+    // Pirate zones (~20%): 1 looming enemy cruiser + 2 tight escorts (80–250 m hull clearance!)
     if (this.threatLevel === 'pirate') {
+      const cruiserDist = computeSafeSpawnDist(
+        CINEMATIC_COMBAT_ENVELOPE.capitalSpawnClearanceMinM,
+        CINEMATIC_COMBAT_ENVELOPE.capitalSpawnClearanceMaxM,
+        74,
+        14,
+        rng.next(),
+      );
       const cruiserPos = playerPos
         .clone()
-        .addScaledVector(fwd, rng.range(1650, 2150))
-        .addScaledVector(right, rng.range(-240, 240))
-        .addScaledVector(up, rng.range(-90, 140));
-      if (!this.isInsidePlanet(cruiserPos, planetCtx, 560)) {
+        .addScaledVector(fwd, cruiserDist)
+        .addScaledVector(right, rng.range(-55, 55))
+        .addScaledVector(up, rng.range(-20, 38));
+      if (!this.isInsidePlanet(cruiserPos, planetCtx, 420)) {
         const cruiser = this.spawnEnemy(cruiserPos, 'cruiser', rng, fwd);
         cruiser.aggro = true;
       }
@@ -2210,10 +2432,10 @@ export class CombatWorld {
         const side = i === 0 ? -1 : 1;
         const pos = cruiserPos
           .clone()
-          .addScaledVector(right, side * rng.range(260, 420))
-          .addScaledVector(fwd, -rng.range(160, 280))
-          .addScaledVector(up, rng.range(-80, 110));
-        if (this.isInsidePlanet(pos, planetCtx, 340)) continue;
+          .addScaledVector(right, side * rng.range(105, 165))
+          .addScaledVector(fwd, -rng.range(42, 88))
+          .addScaledVector(up, rng.range(-32, 46));
+        if (this.isInsidePlanet(pos, planetCtx, 280)) continue;
         const unit = this.spawnEnemy(pos, i === 0 ? 'corvette' : 'corsair', rng, fwd);
         unit.aggro = true;
       }
@@ -2222,15 +2444,15 @@ export class CombatWorld {
 
     const spaceCount = 2;
     for (let i = 0; i < spaceCount; i++) {
-      const spreadAngle = (i - (spaceCount - 1) * 0.5) * 0.42 + rng.range(-0.14, 0.14);
-      const dist = rng.range(1300, 1850);
-      const vert = rng.range(-140, 160);
+      const spreadAngle = (i - (spaceCount - 1) * 0.5) * 0.34 + rng.range(-0.08, 0.08);
+      const dist = rng.range(260, 440);
+      const vert = rng.range(-48, 56);
       const pos = playerPos
         .clone()
         .addScaledVector(fwd, Math.cos(spreadAngle) * dist)
         .addScaledVector(right, Math.sin(spreadAngle) * dist)
         .addScaledVector(up, vert);
-      if (this.isInsidePlanet(pos, planetCtx, 340)) continue;
+      if (this.isInsidePlanet(pos, planetCtx, 280)) continue;
       const arch: EnemyArch = i === 1 && rng.next() < 0.4 ? 'corvette' : 'corsair';
       const unit = this.spawnEnemy(pos, arch, rng, fwd);
       unit.aggro = false;
@@ -2280,31 +2502,40 @@ export class CombatWorld {
             : compIdx === 2
               ? ['corvette', 'corsair']
               : ['frigate', 'bomber'];
+      const estCapRadius =
+        capArch === 'dreadnought' ? 105 : capArch === 'carrier' ? 92 : capArch === 'destroyer' ? 86 : 68;
+      const capDist = computeSafeSpawnDist(
+        CINEMATIC_COMBAT_ENVELOPE.capitalSpawnClearanceMinM,
+        CINEMATIC_COMBAT_ENVELOPE.capitalSpawnClearanceMaxM,
+        estCapRadius,
+        14,
+        rng.next(),
+      );
       const cPos = playerPos
         .clone()
-        .addScaledVector(fwd, rng.range(1350, 1750))
-        .addScaledVector(right, rng.range(-180, 180))
-        .addScaledVector(up, rng.range(-60, 100));
-      if (!this.isInsidePlanet(cPos, planetCtx, 520)) {
+        .addScaledVector(fwd, capDist)
+        .addScaledVector(right, rng.range(-48, 48))
+        .addScaledVector(up, rng.range(-18, 36));
+      if (!this.isInsidePlanet(cPos, planetCtx, 360)) {
         const cap = this.spawnEnemy(cPos, capArch, rng, fwd);
         cap.aggro = true;
         cap.aiPhase = 'attack_pass';
-        cap.aiState = 'approach';
-        cap.phaseTimer = 8.0;
+        cap.aiState = 'attack';
+        cap.phaseTimer = 8.5;
         cap.formationSlot = 0;
       }
       for (let i = 0; i < 2; i++) {
         const side = i === 0 ? -1 : 1;
         const pos = cPos
           .clone()
-          .addScaledVector(right, side * rng.range(240, 380))
-          .addScaledVector(fwd, -rng.range(140, 260))
-          .addScaledVector(up, rng.range(-70, 90));
-        if (this.isInsidePlanet(pos, planetCtx, 280)) continue;
+          .addScaledVector(right, side * rng.range(estCapRadius + 55, estCapRadius + 105))
+          .addScaledVector(fwd, -rng.range(36, 78))
+          .addScaledVector(up, rng.range(-28, 42));
+        if (this.isInsidePlanet(pos, planetCtx, 220)) continue;
         const unit = this.spawnEnemy(pos, escortArchs[i], rng, fwd);
         unit.aggro = true;
         unit.aiPhase = 'attack_pass';
-        unit.aiState = 'approach';
+        unit.aiState = 'attack';
         unit.formationSlot = i + 1;
         unit.phaseTimer = rng.range(4.5, 6.5);
       }
@@ -2314,19 +2545,20 @@ export class CombatWorld {
     const existing = this.enemies.filter((e) => !e.isAerial && !e.isCapital).length;
     const toAdd = Math.max(1, Math.min(3, 4 - existing));
     for (let i = 0; i < toAdd; i++) {
-      const spread = (i - (toAdd - 1) * 0.5) * 0.36 + rng.range(-0.1, 0.1);
-      const dist = rng.range(720, 1180);
+      const spread = (i - (toAdd - 1) * 0.5) * 0.34 + rng.range(-0.08, 0.08);
+      const dist = rng.range(185, 310);
       const pos = playerPos
         .clone()
         .addScaledVector(fwd, Math.cos(spread) * dist)
         .addScaledVector(right, Math.sin(spread) * dist)
-        .addScaledVector(up, rng.range(-120, 150));
-      if (this.isInsidePlanet(pos, planetCtx, 280)) continue;
+        .addScaledVector(up, rng.range(-38, 48));
+      if (this.isInsidePlanet(pos, planetCtx, 200)) continue;
       const arch: EnemyArch =
         i === 0 ? 'bomber' : i === toAdd - 1 && toAdd >= 2 ? 'frigate' : 'corsair';
       const unit = this.spawnEnemy(pos, arch, rng, fwd);
       unit.aggro = true;
       unit.aiPhase = 'attack_pass';
+      unit.aiState = 'attack';
       unit.phaseTimer = rng.range(4.5, 6.5);
     }
   }
@@ -2559,10 +2791,10 @@ export class CombatWorld {
                     ? 48
                     : 62;
     const hitRadius = isCapitalShip
-      ? Math.max(isDreadnought ? 72 : isCarrier ? 62 : isDestroyer ? 58 : 48, (isDreadnought ? 9.2 : 8.8) * s)
+      ? Math.max(isDreadnought ? 98 : isCarrier ? 86 : isDestroyer ? 80 : 66, (isDreadnought ? 9.2 : 8.8) * s)
       : isFrigate
-        ? Math.max(18.0, 8.2 * s)
-        : Math.max(9.0, 7.6 * s);
+        ? Math.max(24.0, 8.2 * s)
+        : Math.max(10.0, 7.6 * s);
 
     // Initial heading faces roughly back toward the player for dramatic visual approach
     const initQuat = new THREE.Quaternion();
@@ -2621,8 +2853,8 @@ export class CombatWorld {
   private spawnAsteroid(pos: THREE.Vector3, kind: AsteroidKind, rng: DetRng): void {
     const radius = rng.range(11, 25);
     const lowAst = this.renderAssets.isMobile || this.qualityMode === 'eco' || this.dynamicQuality < 0.5;
-    const segW = lowAst ? 14 : 18;
-    const segH = lowAst ? 10 : 14;
+    const segW = lowAst ? 10 : 14;
+    const segH = lowAst ? 7 : 10;
     const geo = new THREE.SphereGeometry(radius, segW, segH);
     const posAttr = geo.attributes.position;
     const uvAttr = geo.attributes.uv;
@@ -3024,6 +3256,14 @@ export class CombatWorld {
     this.enemies.length = 0;
 
     for (let i = 0; i < this.bolts.length; i++) this.bolts[i].active = false;
+    for (let i = 0; i < this.beams.length; i++) this.beams[i].active = false;
+    for (let i = 0; i < this.explosionLights.length; i++) {
+      this.explosionLights[i].active = false;
+      this.explosionLights[i].light.intensity = 0;
+    }
+    this.swarmFade = 0;
+    if (this.swarmInst) this.swarmInst.visible = false;
+    if (this.swarmTrailInst) this.swarmTrailInst.visible = false;
     for (let i = 0; i < this.missiles.length; i++) this.missiles[i].active = false;
     for (let i = 0; i < this.lootPods.length; i++) {
       if (!this.lootPods[i].isSalvageBeacon) this.lootPods[i].active = false;
@@ -3040,6 +3280,7 @@ export class CombatWorld {
     this.fireSpreadBloom = 0;
     this.highSpeedSuspended = false;
     this.lowSpeedSettleTimer = 0;
+    this.hitstopImpulseSec = 0;
     this.resetCombatLootAndFlee();
   }
 
@@ -3049,6 +3290,51 @@ export class CombatWorld {
     const v = this.cameraShakeImpulse;
     this.cameraShakeImpulse = 0;
     return v;
+  }
+
+  public consumeHitstop(): number {
+    const v = this.hitstopImpulseSec;
+    this.hitstopImpulseSec = 0;
+    return v;
+  }
+
+  private queueHitstop(kind: HitstopEventKind): void {
+    this.hitstopImpulseSec = Math.max(this.hitstopImpulseSec, computeHitstopDuration(kind));
+  }
+
+  private triggerExplosionLight(pos: THREE.Vector3, colorHex: number, peakIntensity: number, duration: number): void {
+    if (this.qualityMode === 'eco' || this.explosionLights.length === 0) return;
+    const slot = this.explosionLights[this.explosionLightCursor % this.explosionLights.length];
+    this.explosionLightCursor = (this.explosionLightCursor + 1) % this.explosionLights.length;
+    slot.active = true;
+    slot.age = 0;
+    slot.duration = duration;
+    slot.peakIntensity = peakIntensity;
+    slot.light.color.setHex(colorHex);
+    slot.light.position.copy(pos);
+    slot.light.intensity = peakIntensity;
+  }
+
+  private spawnCapitalBeam(
+    start: THREE.Vector3,
+    end: THREE.Vector3,
+    colorHex: number,
+    width = 2.4,
+    chargeDur = 0.42,
+    activeDur = 0.44,
+  ): void {
+    const beam = this.beams[this.beamCursor % MAX_BEAMS];
+    this.beamCursor = (this.beamCursor + 1) % MAX_BEAMS;
+    beam.active = true;
+    beam.start.copy(start);
+    beam.end.copy(end);
+    beam.age = 0;
+    beam.chargeDur = chargeDur;
+    beam.activeDur = activeDur;
+    beam.fadeDur = 0.34;
+    beam.width = width;
+    beam.color.setHex(colorHex);
+    beam.beamFireAccum = 0;
   }
 
   private spawnMuzzleFlash(pos: THREE.Vector3, scale: number, colorHex: number): void {
@@ -3291,23 +3577,30 @@ export class CombatWorld {
   }
 
   private spawnExplosion(pos: THREE.Vector3, maxScale: number, colorHex: number, large = false): void {
+    const boostedScale = maxScale * (large ? 1.28 : 1.18);
     const hBase = hashInt(Math.round(pos.x * 13 + pos.y * 29 + pos.z * 47) ^ this.fireCursor);
+    this.triggerExplosionLight(
+      pos,
+      colorHex,
+      large ? 185000 : 72000,
+      large ? 0.65 : 0.36,
+    );
 
     // 1. Soft white-gold initial plasma flash (feathered glow, never a hard disc)
     this.spawnFireParticle(
       pos,
       _v4.set(0, 0, 0),
-      maxScale * (large ? 1.85 : 1.45),
-      maxScale * (large ? 3.9 : 2.9),
+      boostedScale * (large ? 2.1 : 1.6),
+      boostedScale * (large ? 4.35 : 3.2),
       0xffffff,
       colorHex,
-      large ? 0.38 : 0.26,
-      0.95,
-      3.5,
+      large ? 0.44 : 0.3,
+      0.98,
+      3.8,
     );
 
     // 2. Turbulent multi-puff billowing fireball clouds
-    const fireCount = large ? 26 : 14;
+    const fireCount = large ? 32 : 18;
     for (let i = 0; i < fireCount; i++) {
       const sh = hashInt(hBase + i * 7919);
       const theta = hashToUnit(sh) * Math.PI * 2;
@@ -3361,18 +3654,18 @@ export class CombatWorld {
     }
 
     // 4. Tumbling 3D fractured hull/mineral shards cooling from ember-hot to charred steel
-    const shardCount = large ? 28 : 16;
+    const shardCount = large ? 36 : 20;
     for (let d = 0; d < shardCount; d++) {
       const sh = hashInt(hBase + 5779 + d * 3571);
       const theta = hashToUnit(sh) * Math.PI * 2;
       const phi = Math.acos(2 * hashToUnit(sh ^ 0x517cc1b7) - 1);
-      const spd = (large ? 92 : 60) * (0.38 + hashToUnit(sh ^ 0x2c1b3c6d) * 0.95);
+      const spd = (large ? 118 : 74) * (0.38 + hashToUnit(sh ^ 0x2c1b3c6d) * 0.95);
       _v4.set(
         Math.sin(phi) * Math.cos(theta) * spd,
         Math.cos(phi) * spd,
         Math.sin(phi) * Math.sin(theta) * spd,
       );
-      const baseSz = Math.max(0.85, maxScale * (large ? 0.24 : 0.20)) * (0.55 + hashToUnit(sh ^ 0x9e3779b1) * 0.95);
+      const baseSz = Math.max(1.1, maxScale * (large ? 0.28 : 0.24)) * (0.55 + hashToUnit(sh ^ 0x9e3779b1) * 0.95);
       const idx = this.shardCursor;
       this.shardCursor = (this.shardCursor + 1) % MAX_SHARDS;
       const shard = this.shards[idx];
@@ -3619,6 +3912,10 @@ export class CombatWorld {
       _quat.copy(e.quat).invert();
       _v4.applyQuaternion(_quat);
       e.shieldRig.triggerImpact(_v4, broke);
+      if (broke) {
+        this.queueHitstop('shield_break');
+        this.cameraShakeImpulse = Math.max(this.cameraShakeImpulse, e.isCapital ? 0.42 : 0.24);
+      }
       this.audio.playHit(true, false);
     }
     if (rem > 0) {
@@ -3684,14 +3981,16 @@ export class CombatWorld {
           ? `${e.name} — Explosions en chaîne !`
           : `${e.name} détruit !`;
         this.capitalNoticeTimer = 3.6;
+        this.queueHitstop('kill_capital');
       } else {
         this.spawnExplosion(
           e.pos,
-          isFrigate ? 54 : isCorvette ? 48 : isBomber ? 34 : 28,
+          isFrigate ? 64 : isCorvette ? 54 : isBomber ? 40 : 34,
           isFrigate ? 0x22d3ee : isCorvette || isBomber ? 0xf59e0b : 0xf97316,
           isCorvette || isFrigate,
         );
-        this.cameraShakeImpulse = Math.max(this.cameraShakeImpulse, isFrigate ? 0.52 : isCorvette ? 0.42 : 0.22);
+        this.cameraShakeImpulse = Math.max(this.cameraShakeImpulse, isFrigate ? 0.64 : isCorvette ? 0.52 : 0.28);
+        this.queueHitstop(isFrigate || isCorvette ? 'kill_corvette' : 'kill_small');
       }
       const bounty: Partial<ResourceCargo> = isDreadnought
         ? { titane: 310, silicium: 215, plasma: 195, quantique: 22, credits: 2550 }
@@ -3819,8 +4118,9 @@ export class CombatWorld {
       wp.destroyed = true;
       wp.mesh.visible = false;
       wp.halo.visible = false;
-      this.spawnExplosion(wp.worldPos, 42, wp.kind === 'shield' ? 0x38bdf8 : 0xfbbf24, true);
-      this.cameraShakeImpulse = Math.max(this.cameraShakeImpulse, 0.55);
+      this.spawnExplosion(wp.worldPos, 54, wp.kind === 'shield' ? 0x38bdf8 : 0xfbbf24, true);
+      this.cameraShakeImpulse = Math.max(this.cameraShakeImpulse, 0.68);
+      this.queueHitstop('subsystem');
 
       if (
         wp.kind === 'weapons' ||
@@ -4830,8 +5130,10 @@ export class CombatWorld {
       (this.botLootBeams.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
     }
 
-    // Update Projectiles, Homing Missiles, Loot Pods & Particle Explosions
+    // Update Projectiles, Capital Beams, Background Fighter Swarm, Homing Missiles, Loot Pods & Particle Explosions
     this.updateBolts(dt, shipPos, shipVel, pvpTargets);
+    this.updateCapitalBeams(dt);
+    this.updateBackgroundSwarm(dt, shipPos);
     this.updateMissiles(dt, shipPos, shipVel, pvpTargets);
     this.updateLootPods(dt, shipPos, false);
     this.updateExplosions(dt);
@@ -5157,11 +5459,13 @@ export class CombatWorld {
           this.activeFormation,
           e.formationSlot,
           Math.max(1, this.enemies.length),
-          170,
+          e.isCapital
+            ? CINEMATIC_COMBAT_ENVELOPE.capitalFormationSpacingM
+            : CINEMATIC_COMBAT_ENVELOPE.escortFormationSpacingM,
         );
-        const tx = e.patrolAnchor.x + Math.cos(e.patrolPhase) * 320 + formOff.x * 0.35;
-        const ty = e.patrolAnchor.y + Math.sin(e.patrolPhase * 1.2) * 70 + formOff.y * 0.35;
-        const tz = e.patrolAnchor.z + Math.sin(e.patrolPhase) * 320 + formOff.z * 0.35;
+        const tx = e.patrolAnchor.x + Math.cos(e.patrolPhase) * 165 + formOff.x * 0.45;
+        const ty = e.patrolAnchor.y + Math.sin(e.patrolPhase * 1.2) * 38 + formOff.y * 0.45;
+        const tz = e.patrolAnchor.z + Math.sin(e.patrolPhase) * 165 + formOff.z * 0.45;
         desiredDir.set(tx - e.pos.x, ty - e.pos.y, tz - e.pos.z).normalize();
       } else {
         const dirToT = _v3.copy(activeTargetPos).sub(e.pos);
@@ -5171,17 +5475,18 @@ export class CombatWorld {
         if (perp.lengthSq() < 0.01) perp.set(1, 0, 0);
         perp.normalize().multiplyScalar(e.strafeSign);
 
+        const hullClearance = computeHullClearanceDist(dist, e.radius, 14);
         const playerToEnemyDot = -_v3.copy(toPlayer).divideScalar(Math.max(1, dist)).dot(shipFwd);
         e.phaseTimer -= dt;
         const trans = stepTacticalAiState({
           current: e.aiState,
           aggro: e.aggro,
-          dist,
+          dist: hullClearance,
           hpRatio: Math.max(0, e.hp / Math.max(1, e.maxHp)),
           shieldRatio: Math.max(0, e.shield / Math.max(1, e.maxShield)),
           phaseTimer: e.phaseTimer,
-          tooClose: dist < 360,
-          behindPlayer: playerToEnemyDot < -0.15 && dist < 820,
+          tooClose: hullClearance < 68,
+          behindPlayer: playerToEnemyDot < -0.25 && hullClearance < 260,
           forceRetreat: Boolean(e.destroyerMods?.forceRetreat),
           isCapital: e.isCapital,
           recentlyHit: e.hitFlash > 0.05,
@@ -5193,7 +5498,7 @@ export class CombatWorld {
             e.strafeSign = -e.strafeSign;
             e.overshootDir
               .copy(shipFwd)
-              .addScaledVector(perp, 0.52 * e.strafeSign)
+              .addScaledVector(perp, 0.58 * e.strafeSign)
               .addScaledVector(_upAxis, 0.14)
               .normalize();
           }
@@ -5212,20 +5517,24 @@ export class CombatWorld {
             this.activeFormation,
             e.formationSlot,
             Math.max(1, this.enemies.length),
-            160,
+            e.isCapital
+              ? CINEMATIC_COMBAT_ENVELOPE.capitalFormationSpacingM
+              : CINEMATIC_COMBAT_ENVELOPE.escortFormationSpacingM,
           );
           desiredDir
             .set(
-              activeTargetPos.x + formOff.x * 0.5 - e.pos.x,
-              activeTargetPos.y + formOff.y * 0.5 - e.pos.y,
-              activeTargetPos.z + formOff.z * 0.5 - e.pos.z,
+              activeTargetPos.x + formOff.x * 0.55 - e.pos.x,
+              activeTargetPos.y + formOff.y * 0.55 - e.pos.y,
+              activeTargetPos.z + formOff.z * 0.55 - e.pos.z,
             )
             .normalize();
         } else if (e.aiState === 'attack') {
+          // Broadside duel orbit at ~120–210 m hull clearance so ships loom dramatically side-by-side
+          const sideStandOff = e.radius + (e.isCapital ? 175 : 95);
           const targetPt = _v4
             .copy(activeTargetPos)
-            .addScaledVector(shipFwd, e.isCapital ? 90 : 190)
-            .addScaledVector(perp, (e.isCapital ? 220 : 110) * e.strafeSign);
+            .addScaledVector(shipFwd, e.isCapital ? 45 : 72)
+            .addScaledVector(perp, sideStandOff * e.strafeSign);
           desiredDir.copy(targetPt).sub(e.pos).normalize();
         } else if (e.aiState === 'evade') {
           desiredDir.copy(e.overshootDir);
@@ -5357,52 +5666,71 @@ export class CombatWorld {
             t.yawPivot.rotation.y = t.yaw;
             t.pitchPivot.rotation.x = t.pitch;
 
-            const turretMaxFireDist = e.isCapital ? 5200 : 3800;
-            if (t.cooldown <= 0 && firedTurrets < 2 && tDist < turretMaxFireDist && Math.abs(yawDiff) < 0.45) {
+            const turretMaxFireDist = e.isCapital ? 3400 : 2200;
+            if (t.cooldown <= 0 && firedTurrets < (e.isCapital ? 4 : 2) && tDist < turretMaxFireDist && Math.abs(yawDiff) < 0.62) {
               firedTurrets += 1;
-              t.cooldown = (e.isCapital ? 2.15 : 2.65) * e.turretFireMult * CAPITAL_COMBAT_PACING.enemyCooldownMult;
+              // Dense cinematic broadside volleys with split per-bolt damage for fair arcade pacing
+              t.cooldown = (e.isCapital ? 1.18 : 1.48) * e.turretFireMult * CAPITAL_COMBAT_PACING.enemyCooldownMult;
               _turretMuzzleWorld.copy(t.basePosLocal).applyQuaternion(e.quat).add(e.pos);
-              const boltSpd = 860 * CAPITAL_COMBAT_PACING.enemyBoltSpeedMult;
+              const boltSpd = 980 * CAPITAL_COMBAT_PACING.enemyBoltSpeedMult;
               _turretDirWorld
                 .copy(shipPos)
-                .addScaledVector(shipVel, (tDist / boltSpd) * 0.28)
+                .addScaledVector(shipVel, (tDist / boltSpd) * 0.24)
                 .sub(_turretMuzzleWorld)
                 .normalize();
               this.spawnBolt(
                 _turretMuzzleWorld,
                 _turretDirWorld,
                 boltSpd,
-                e.isCapital ? 8 : 6,
+                e.isCapital ? 4.5 : 3.5,
                 false,
                 e.faction.boltColorHex,
                 false,
-                e.isCapital ? 1.32 : 1.0,
+                e.isCapital ? 1.55 : 1.18,
                 'enemy',
-                1.18,
+                1.65,
                 e.vel,
                 e.arch,
               );
-              this.spawnMuzzleFlash(_turretMuzzleWorld, e.isCapital ? 1.9 : 1.2, e.faction.boltColorHex);
+              // Secondary flanking broadside tracer (cinematic density, zero extra burst damage)
+              if (e.isCapital) {
+                _v2.copy(_turretDirWorld).addScaledVector(_right, (tIdx % 2 === 0 ? 1 : -1) * 0.09).normalize();
+                this.spawnBolt(
+                  _turretMuzzleWorld,
+                  _v2,
+                  boltSpd * 1.06,
+                  1.5,
+                  false,
+                  e.faction.boltColorHex,
+                  false,
+                  1.1,
+                  'enemy',
+                  1.85,
+                  e.vel,
+                  e.arch,
+                );
+              }
+              this.spawnMuzzleFlash(_turretMuzzleWorld, e.isCapital ? 2.4 : 1.5, e.faction.boltColorHex);
             }
           }
         }
       }
 
-      // Fair Enemy Forward Weapons Firing (slightly slower paced for capital ship battles)
-      if (!e.isCapital && e.aggro && e.aiPhase === 'attack_pass' && dist > 220 && dist < 3200 && this.destroyedTimer <= 0) {
+      // Fair Close-Quarters Enemy Forward Weapons Firing
+      if (!e.isCapital && e.aggro && e.aiPhase === 'attack_pass' && dist > 85 && dist < 2400 && this.destroyedTimer <= 0) {
         e.fireCooldown -= dt;
-        if (e.fireCooldown <= 0 && activeShootersThisFrame < 2) {
+        if (e.fireCooldown <= 0 && activeShootersThisFrame < 4) {
           const enemyFwd = _v4.set(0, 0, -1).applyQuaternion(e.quat);
-          const boltSpd = 820 * CAPITAL_COMBAT_PACING.enemyBoltSpeedMult;
-          const dirToP = _v3.copy(shipPos).addScaledVector(shipVel, (dist / boltSpd) * 0.48).sub(e.pos).normalize();
-          if (enemyFwd.dot(dirToP) > 0.84) {
+          const boltSpd = 920 * CAPITAL_COMBAT_PACING.enemyBoltSpeedMult;
+          const dirToP = _v3.copy(shipPos).addScaledVector(shipVel, (dist / boltSpd) * 0.42).sub(e.pos).normalize();
+          if (enemyFwd.dot(dirToP) > 0.72) {
             activeShootersThisFrame += 1;
-            const boltDmg = e.arch === 'frigate' ? 11 : e.arch === 'corvette' ? 9 : e.arch === 'bomber' ? 12 : e.isAerial ? 5 : 6;
-            this.spawnBolt(e.pos, dirToP, boltSpd, boltDmg, false, e.faction.boltColorHex, false, e.arch === 'frigate' ? 1.15 : 0.92, 'enemy', 0.95, e.vel, e.arch);
+            const boltDmg = e.arch === 'frigate' ? 7 : e.arch === 'corvette' ? 6 : e.arch === 'bomber' ? 8 : e.isAerial ? 4 : 4.5;
+            this.spawnBolt(e.pos, dirToP, boltSpd, boltDmg, false, e.faction.boltColorHex, false, e.arch === 'frigate' ? 1.35 : 1.08, 'enemy', 1.48, e.vel, e.arch);
             this.audio.playLaser(true);
-            e.fireCooldown = (e.arch === 'frigate' ? 1.15 : e.arch === 'corvette' ? 1.45 : e.arch === 'bomber' ? 2.2 : 1.95) * CAPITAL_COMBAT_PACING.enemyCooldownMult;
+            e.fireCooldown = (e.arch === 'frigate' ? 0.78 : e.arch === 'corvette' ? 0.96 : e.arch === 'bomber' ? 1.45 : 1.25) * CAPITAL_COMBAT_PACING.enemyCooldownMult;
           } else {
-            e.fireCooldown = 0.45;
+            e.fireCooldown = 0.35;
           }
         }
 
@@ -5443,16 +5771,100 @@ export class CombatWorld {
             this.spawnMissile(e.pos, dirToP, false, 'player', -1, HEAVY_MISSILE_CONFIG.damage, HEAVY_MISSILE_CONFIG.baseSpeed, e.vel, true, e.arch);
             const sideDir = _v4.copy(dirToP).addScaledVector(_right, 0.16).normalize();
             this.spawnMissile(e.pos, sideDir, false, 'player', -1, HEAVY_MISSILE_CONFIG.damage * 0.85, HEAVY_MISSILE_CONFIG.baseSpeed * 0.94, e.vel, true, e.arch);
-            this.capitalNotice = `${e.name} — Salve lourde lancée !`;
-            this.capitalNoticeTimer = 2.8;
-            e.missileCooldown = 16.5 * e.turretFireMult * CAPITAL_COMBAT_PACING.enemyCooldownMult;
+            this.capitalNotice = `${e.name} — Faisceau & salve lourde !`;
+            this.capitalNoticeTimer = 2.6;
+            e.missileCooldown = 11.5 * e.turretFireMult * CAPITAL_COMBAT_PACING.enemyCooldownMult;
+            // Launch dramatic visible capital railgun beam sweeping near the battleline (visual spectacle + telegraph)
+            _v2.copy(shipPos).addScaledVector(shipFwd, 36).addScaledVector(_right, (e.formationSlot % 2 === 0 ? 1 : -1) * 46);
+            this.spawnCapitalBeam(e.pos, _v2, e.faction.boltColorHex, 2.8, 0.36, 0.56);
+            this.spawnExplosion(_v2, 22, e.faction.boltColorHex, false);
           }
         } else {
           e.missileCooldown -= dt;
           if (e.missileCooldown <= 0) {
             e.heavyTelegraphTimer = HEAVY_ATTACK_TELEGRAPH_SEC;
+            // Immediate visible charge-up beam lock line ahead of firing
+            _v2.copy(shipPos).addScaledVector(_right, (e.formationSlot % 2 === 0 ? -1 : 1) * 28);
+            this.spawnCapitalBeam(e.pos, _v2, e.faction.boltColorHex, 1.3, 0.95, 0.25);
           }
         }
+      }
+    }
+  }
+
+  private updateCapitalBeams(dt: number): void {
+    for (let i = 0; i < MAX_BEAMS; i++) {
+      const b = this.beams[i];
+      if (!b.active) continue;
+      b.age += dt;
+      const total = b.chargeDur + b.activeDur + b.fadeDur;
+      if (b.age >= total) {
+        b.active = false;
+        continue;
+      }
+      b.beamFireAccum += dt;
+      if (b.age >= b.chargeDur && b.age < b.chargeDur + b.activeDur && b.beamFireAccum >= 0.08) {
+        b.beamFireAccum = 0;
+        this.spawnFireParticle(
+          b.end,
+          _v4.set((hashToUnit(Math.round(this.elapsed * 97 + i * 17)) - 0.5) * 28, 8, (hashToUnit(Math.round(this.elapsed * 53 + i * 29)) - 0.5) * 28),
+          5.5,
+          12.0,
+          0xffffff,
+          b.color.getHex(),
+          0.22,
+          0.85,
+          3.4,
+        );
+      }
+    }
+  }
+
+  private updateBackgroundSwarm(dt: number, shipPos: THREE.Vector3): void {
+    const wantSwarm = this.qualityMode !== 'eco' && this.enemies.length > 0;
+    const targetFade = wantSwarm ? 1.0 : 0.0;
+    this.swarmFade = THREE.MathUtils.damp(this.swarmFade, targetFade, 2.4, dt);
+    const visible = this.qualityMode !== 'eco' && this.swarmFade > 0.02;
+    this.swarmInst.visible = visible;
+    this.swarmTrailInst.visible = visible;
+    if (!visible) return;
+
+    // Anchor decorative swarm smoothly between player and enemy battleline center
+    let cx = shipPos.x;
+    let cy = shipPos.y;
+    let cz = shipPos.z;
+    if (this.enemies.length > 0) {
+      let sx = 0;
+      let sy = 0;
+      let sz = 0;
+      for (let i = 0; i < this.enemies.length; i++) {
+        sx += this.enemies[i].pos.x;
+        sy += this.enemies[i].pos.y;
+        sz += this.enemies[i].pos.z;
+      }
+      const inv = 1 / this.enemies.length;
+      cx = THREE.MathUtils.lerp(shipPos.x, sx * inv, 0.58);
+      cy = THREE.MathUtils.lerp(shipPos.y, sy * inv, 0.58);
+      cz = THREE.MathUtils.lerp(shipPos.z, sz * inv, 0.58);
+    }
+    this.swarmCenter.x = THREE.MathUtils.damp(this.swarmCenter.x, cx, 3.0, dt);
+    this.swarmCenter.y = THREE.MathUtils.damp(this.swarmCenter.y, cy, 3.0, dt);
+    this.swarmCenter.z = THREE.MathUtils.damp(this.swarmCenter.z, cz, 3.0, dt);
+
+    for (let i = 0; i < MAX_SWARM_CRAFT; i++) {
+      const s = this.swarmCraft[i];
+      s.prevPos.copy(s.pos);
+      const t = this.elapsed * s.speed + s.phase;
+      s.pos.set(
+        this.swarmCenter.x + Math.sin(t) * s.radiusX * s.side,
+        this.swarmCenter.y + Math.sin(t * 1.7 + s.orbitIdx) * s.radiusY,
+        this.swarmCenter.z + Math.cos(t * 0.88) * s.radiusZ,
+      );
+      _v4.copy(s.pos).sub(s.prevPos);
+      if (_v4.lengthSq() > 0.001) {
+        _v4.normalize();
+        _quat.setFromUnitVectors(_v3.set(0, 0, -1), _v4);
+        s.quat.slerp(_quat, 1 - Math.exp(-8.0 * dt));
       }
     }
   }
@@ -5978,10 +6390,23 @@ export class CombatWorld {
         this.cameraShakeImpulse = Math.max(this.cameraShakeImpulse, slot.shake);
       }
     }
+    // Step recycled dynamic explosion flash PointLights
+    for (let i = 0; i < this.explosionLights.length; i++) {
+      const el = this.explosionLights[i];
+      if (!el.active) continue;
+      el.age += dt;
+      if (el.age >= el.duration) {
+        el.active = false;
+        el.light.intensity = 0;
+        continue;
+      }
+      const k = 1 - el.age / el.duration;
+      el.light.intensity = el.peakIntensity * k * k;
+    }
   }
 
   private syncPoolInstances(): void {
-    // Dual-layer Plasma Bolts (bright core + wide colored halo)
+    // Dual-layer Plasma Bolts (bright elongated tracer core + wide colored halo)
     for (let i = 0; i < MAX_BOLTS; i++) {
       const b = this.bolts[i];
       if (!b.active) {
@@ -5990,25 +6415,25 @@ export class CombatWorld {
         this.boltHaloInst.setMatrixAt(i, _mat);
       } else {
         const c = b.caliber;
-        const len = b.lengthScale;
+        const len = b.lengthScale * 1.42;
         _quat.setFromUnitVectors(_v4.set(0, 0, -1), b.dir);
-        // Stretch distinctly per weapon (needle laser, compact burst dart, thick heavy plasma slug)
-        _scale.set(c, c, len * (0.88 + c * 0.16));
+        // Stretch distinctly per weapon (long cinematic tracers for broadsides & dogfights)
+        _scale.set(c * 1.08, c * 1.08, len * (0.94 + c * 0.16));
         _mat.compose(b.pos, _quat, _scale);
         this.boltInst.setMatrixAt(i, _mat);
         _color.setRGB(
-          b.color.r * 0.9 + 1.0,
-          b.color.g * 0.9 + 1.0,
-          b.color.b * 0.9 + 1.0,
+          b.color.r * 0.9 + 1.15,
+          b.color.g * 0.9 + 1.15,
+          b.color.b * 0.9 + 1.15,
         );
         this.boltInst.setColorAt(i, _color);
 
-        const haloWidth = b.kind === 'heavy' ? c * 1.65 : b.kind === 'laser' ? c * 1.35 : c * 1.25;
-        const haloLen = len * (b.kind === 'laser' ? 1.22 : 1.08);
-        _scale.set(haloWidth, haloWidth, haloLen * (0.94 + c * 0.18));
+        const haloWidth = b.kind === 'heavy' ? c * 1.95 : b.kind === 'laser' ? c * 1.55 : c * 1.48;
+        const haloLen = len * (b.kind === 'laser' ? 1.28 : 1.18);
+        _scale.set(haloWidth, haloWidth, haloLen * (0.96 + c * 0.18));
         _mat.compose(b.pos, _quat, _scale);
         this.boltHaloInst.setMatrixAt(i, _mat);
-        _color.copy(b.color).multiplyScalar(b.kind === 'heavy' ? 1.65 : 1.35);
+        _color.copy(b.color).multiplyScalar(b.kind === 'heavy' ? 1.95 : 1.6);
         this.boltHaloInst.setColorAt(i, _color);
       }
     }
@@ -6016,6 +6441,66 @@ export class CombatWorld {
     if (this.boltInst.instanceColor) this.boltInst.instanceColor.needsUpdate = true;
     this.boltHaloInst.instanceMatrix.needsUpdate = true;
     if (this.boltHaloInst.instanceColor) this.boltHaloInst.instanceColor.needsUpdate = true;
+
+    // Dual-layer Capital Railgun/Laser Beams
+    for (let i = 0; i < MAX_BEAMS; i++) {
+      const b = this.beams[i];
+      if (!b.active) {
+        _mat.makeScale(0, 0, 0);
+        this.beamCoreInst.setMatrixAt(i, _mat);
+        this.beamHaloInst.setMatrixAt(i, _mat);
+      } else {
+        let env = 0;
+        if (b.age < b.chargeDur) {
+          env = 0.18 + 0.18 * Math.sin((b.age / Math.max(0.01, b.chargeDur)) * Math.PI * 10);
+        } else if (b.age < b.chargeDur + b.activeDur) {
+          env = 1.0 + 0.16 * Math.sin(this.elapsed * 42 + i);
+        } else {
+          const ft = (b.age - b.chargeDur - b.activeDur) / Math.max(0.01, b.fadeDur);
+          env = Math.max(0, 1 - ft * ft);
+        }
+        _v1.copy(b.end).sub(b.start);
+        const span = Math.max(1, _v1.length());
+        _v1.divideScalar(span);
+        _v2.copy(b.start).addScaledVector(_v1, span * 0.5);
+        _quat.setFromUnitVectors(_v4.set(0, 0, -1), _v1);
+
+        const cw = Math.max(0.15, b.width * env);
+        _scale.set(cw, cw, span);
+        _mat.compose(_v2, _quat, _scale);
+        this.beamCoreInst.setMatrixAt(i, _mat);
+        _color.setRGB(1.4, 1.4, 1.45).multiplyScalar(Math.min(1.4, env + 0.2));
+        this.beamCoreInst.setColorAt(i, _color);
+
+        const hw = Math.max(0.3, b.width * 2.35 * env);
+        _scale.set(hw, hw, span);
+        _mat.compose(_v2, _quat, _scale);
+        this.beamHaloInst.setMatrixAt(i, _mat);
+        _color.copy(b.color).multiplyScalar(env * 1.9);
+        this.beamHaloInst.setColorAt(i, _color);
+      }
+    }
+    this.beamCoreInst.instanceMatrix.needsUpdate = true;
+    if (this.beamCoreInst.instanceColor) this.beamCoreInst.instanceColor.needsUpdate = true;
+    this.beamHaloInst.instanceMatrix.needsUpdate = true;
+    if (this.beamHaloInst.instanceColor) this.beamHaloInst.instanceColor.needsUpdate = true;
+
+    // Decorative background fighter swarm + bright ion trails (zero draw cost when hidden in eco mode)
+    if (this.swarmInst.visible) {
+      const fSc = this.swarmFade;
+      for (let i = 0; i < MAX_SWARM_CRAFT; i++) {
+        const s = this.swarmCraft[i];
+        _scale.setScalar(fSc);
+        _mat.compose(s.pos, s.quat, _scale);
+        this.swarmInst.setMatrixAt(i, _mat);
+        this.swarmTrailInst.setMatrixAt(i, _mat);
+        _color.setHex(s.isFriendly ? 0x38bdf8 : 0xf97316).multiplyScalar(1.35 * fSc);
+        this.swarmTrailInst.setColorAt(i, _color);
+      }
+      this.swarmInst.instanceMatrix.needsUpdate = true;
+      this.swarmTrailInst.instanceMatrix.needsUpdate = true;
+      if (this.swarmTrailInst.instanceColor) this.swarmTrailInst.instanceColor.needsUpdate = true;
+    }
 
     // Muzzle flashes
     for (let i = 0; i < MAX_MUZZLES; i++) {

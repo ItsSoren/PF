@@ -695,7 +695,7 @@ export const TacticalReticleOverlay = forwardRef<TacticalReticleHandle>(
       <canvas
         ref={canvasRef}
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0 z-[15] h-full w-full"
+        className="pointer-events-none absolute inset-0 z-[5] h-full w-full"
       />
     );
   },

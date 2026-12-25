@@ -707,8 +707,8 @@ export class ProceduralPlanet {
     // 2. Tier 2 Pure GPU 3D Procedural Orbital Sphere (zero CPU baking, zero VRAM bloat, infinite resolution)
     const simpGeo = new THREE.SphereGeometry(
       params.radius,
-      isMobile ? 36 : 56,
-      isMobile ? 24 : 38,
+      isMobile ? 22 : 36,
+      isMobile ? 16 : 24,
     );
     this.geometriesToDispose.push(simpGeo);
     this.orbitalMat = createOrbitalPlanetMaterial(params, sunColorHex, isMobile);
@@ -741,8 +741,8 @@ export class ProceduralPlanet {
         const radiusOffset = this.gasDeckStep * spec.offsetMult;
         const deckGeo = new THREE.SphereGeometry(
           params.radius + radiusOffset,
-          isMobile ? 28 : 42,
-          isMobile ? 18 : 28,
+          isMobile ? 20 : 32,
+          isMobile ? 14 : 22,
         );
         this.geometriesToDispose.push(deckGeo);
         const deckMat = createGasCloudLayerMaterial(params, spec.layerIndex, sunColorHex);
@@ -763,7 +763,7 @@ export class ProceduralPlanet {
 
     // 3. Night-side golden colony/outpost lights on oceanic habitable worlds
     if (params.biome === 'temperate-ocean') {
-      const nlGeo = new THREE.SphereGeometry(params.radius * 1.0014, isMobile ? 30 : 42, isMobile ? 20 : 28);
+      const nlGeo = new THREE.SphereGeometry(params.radius * 1.0014, isMobile ? 20 : 30, isMobile ? 14 : 20);
       this.geometriesToDispose.push(nlGeo);
       this.nightLightsMat = new THREE.ShaderMaterial({
         vertexShader: NIGHT_LIGHTS_VERT,
@@ -788,8 +788,8 @@ export class ProceduralPlanet {
     if (params.biome === 'temperate-ocean' && !params.isMoon) {
       const aurGeo = new THREE.SphereGeometry(
         params.radius * 1.018,
-        isMobile ? 26 : 48,
-        isMobile ? 16 : 30,
+        isMobile ? 20 : 32,
+        isMobile ? 14 : 22,
       );
       this.geometriesToDispose.push(aurGeo);
       this.auroraMat = new THREE.ShaderMaterial({
@@ -819,8 +819,8 @@ export class ProceduralPlanet {
       const cloudRadius = params.radius + this.cloudAltitude;
       const cloudGeo = new THREE.SphereGeometry(
         cloudRadius,
-        isMobile ? 28 : 44,
-        isMobile ? 18 : 30,
+        isMobile ? 20 : 32,
+        isMobile ? 14 : 22,
       );
       this.geometriesToDispose.push(cloudGeo);
       this.cloudMat = createCloudShaderMaterial(params, sunColorHex, isMobile);
@@ -865,8 +865,8 @@ export class ProceduralPlanet {
 
       const outerGeo = new THREE.SphereGeometry(
         params.radius * outerScale,
-        isMobile ? 28 : 40,
-        isMobile ? 18 : 28,
+        isMobile ? 20 : 30,
+        isMobile ? 14 : 20,
       );
       this.geometriesToDispose.push(outerGeo);
 
@@ -892,8 +892,8 @@ export class ProceduralPlanet {
 
       const innerGeo = new THREE.SphereGeometry(
         params.radius * 1.0045,
-        isMobile ? 26 : 38,
-        isMobile ? 18 : 26,
+        isMobile ? 20 : 28,
+        isMobile ? 14 : 20,
       );
       this.geometriesToDispose.push(innerGeo);
 
@@ -1269,9 +1269,10 @@ export class ProceduralPlanet {
 
     // Progressive distance streaming: start async worker warm-up cleanly below 3.4 R,
     // display Tier 1 Quadtree below 2.05 R once fine patches are ready => ZERO hitch and ZERO pop!
+    const isEcoQuality = this.dynamicQuality <= 0.25;
     const useQuadtree = allowQuadtreeLod && isSolid && realDist < r * 3.4;
-    const usePointOnly = realDist > r * 145;
-    const showPointGlow = realDist > r * 42;
+    const usePointOnly = realDist > r * (isEcoQuality ? 75 : 145);
+    const showPointGlow = realDist > r * (isEcoQuality ? 28 : 42);
     const showBodyGlobe = !usePointOnly;
 
     // Early fast exit for distant point-only planets (zero extra uniform updates or LOD checks)
@@ -1401,7 +1402,7 @@ export class ProceduralPlanet {
       }
     }
     const rockMaxRatio = 2.6 + this.dynamicQuality * 1.4;
-    const showRocks = showBodyGlobe && realDist < r * rockMaxRatio;
+    const showRocks = !isEcoQuality && showBodyGlobe && realDist < r * rockMaxRatio;
     if (this.ringAsteroidMeshes.length > 0) {
       for (let i = 0; i < this.ringAsteroidMeshes.length; i++) {
         const inst = this.ringAsteroidMeshes[i];
@@ -1413,7 +1414,7 @@ export class ProceduralPlanet {
     }
     if (this.ringDustPoints && this.ringDustMat) {
       const dustMaxRatio = 4.0 + this.dynamicQuality * 1.8;
-      const showDust = showBodyGlobe && realDist < r * dustMaxRatio;
+      const showDust = !isEcoQuality && showBodyGlobe && realDist < r * dustMaxRatio;
       this.ringDustPoints.visible = showDust;
       if (showDust) {
         this.ringDustPoints.rotation.y = elapsed * 0.0018;
@@ -1511,7 +1512,7 @@ export class ProceduralPlanet {
         1,
       );
       const farCloudFade = THREE.MathUtils.clamp((r * 44 - realDist) / (r * 12), 0, 1);
-      this.cloudMesh.visible = showBodyGlobe && approachFade > 0.02 && farCloudFade > 0.02;
+      this.cloudMesh.visible = !isEcoQuality && showBodyGlobe && approachFade > 0.02 && farCloudFade > 0.02;
       if (this.cloudMesh.visible) {
         this.cloudMesh.rotation.y = elapsed * 0.0045;
         (this.cloudMat.uniforms.uSunDir.value as THREE.Vector3).copy(sunDir);
@@ -1522,13 +1523,17 @@ export class ProceduralPlanet {
 
     // Update continuous Rayleigh Fresnel atmospheric scattering (handoffs smoothly to sky dome inside atmosphere!)
     const distFade = showBodyGlobe
-      ? THREE.MathUtils.clamp((r * 145 - realDist) / (r * 32), 0, 1)
+      ? THREE.MathUtils.clamp((r * (isEcoQuality ? 75 : 145) - realDist) / (r * 24), 0, 1)
       : 0;
     const atmoH = Math.max(1, this.atmosphereThickness);
     const outerAltFade = THREE.MathUtils.clamp((camAlt - atmoH * 0.45) / (atmoH * 0.65), 0, 1);
 
     if (this.atmoOuterMesh && this.atmoOuterMat) {
-      this.atmoOuterMesh.visible = showBodyGlobe && distFade > 0.01 && outerAltFade > 0.01;
+      this.atmoOuterMesh.visible =
+        showBodyGlobe &&
+        (!isEcoQuality || realDist < r * 6) &&
+        distFade > 0.01 &&
+        outerAltFade > 0.01;
       if (this.atmoOuterMesh.visible) {
         (this.atmoOuterMat.uniforms.uSunDir.value as THREE.Vector3).copy(sunDir);
         this.atmoOuterMat.uniforms.uIntensity.value = this.atmoBaseOuterIntensity * distFade * outerAltFade;

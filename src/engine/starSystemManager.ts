@@ -637,8 +637,8 @@ export class StarSystemManager {
 
     const discGeo = new THREE.SphereGeometry(
       spec.star.radius,
-      this.isMobile ? 44 : 80,
-      this.isMobile ? 32 : 56,
+      this.isMobile ? 24 : 44,
+      this.isMobile ? 18 : 32,
     );
     this.transientGeos.push(discGeo);
     const discMat = new THREE.ShaderMaterial({
@@ -661,8 +661,8 @@ export class StarSystemManager {
     // 3D animated hydrogen plasma prominence & radial solar wind corona shell
     const flareGeo = new THREE.SphereGeometry(
       spec.star.radius * 1.34,
-      this.isMobile ? 36 : 64,
-      this.isMobile ? 26 : 44,
+      this.isMobile ? 20 : 36,
+      this.isMobile ? 14 : 24,
     );
     this.transientGeos.push(flareGeo);
     const flareMat = new THREE.ShaderMaterial({
@@ -1421,13 +1421,13 @@ export class StarSystemManager {
       this.galacticStarMat.uniforms.uQuality.value = q;
     }
     if (this.hostStarAnamorphic) {
-      this.hostStarAnamorphic.visible = q >= 0.35;
+      this.hostStarAnamorphic.visible = q > 0.25;
     }
     if (this.hostStarCoronaOuter) {
-      this.hostStarCoronaOuter.visible = q >= 0.22;
+      this.hostStarCoronaOuter.visible = q > 0.25;
     }
     if (this.hostStarFlareMesh) {
-      this.hostStarFlareMesh.visible = q >= 0.30;
+      this.hostStarFlareMesh.visible = q > 0.25;
     }
   }
 

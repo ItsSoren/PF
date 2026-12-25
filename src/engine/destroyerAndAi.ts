@@ -225,12 +225,93 @@ export function resolveAiRoleForArch(arch: EnemyArch): AiRole {
   }
 }
 
-/** Deterministic local formation slot offset in meters. */
+/**
+ * Deterministic close-quarters cinematic combat envelope (80–250 m hull clearance)
+ * and capped arcade hitstop timing.
+ */
+export const CINEMATIC_COMBAT_ENVELOPE = {
+  minHullClearanceM: 80,
+  maxDuelClearanceM: 250,
+  capitalSpawnClearanceMinM: 120,
+  capitalSpawnClearanceMaxM: 240,
+  escortSpawnClearanceMinM: 95,
+  escortSpawnClearanceMaxM: 225,
+  capitalFormationSpacingM: 88,
+  escortFormationSpacingM: 64,
+  maxHitstopSec: 0.14,
+  minHitstopTimeScale: 0.18,
+} as const;
+
+export type HitstopEventKind =
+  | 'shield_break'
+  | 'subsystem'
+  | 'kill_small'
+  | 'kill_corvette'
+  | 'kill_capital';
+
+export function computeHullClearanceDist(
+  centerDist: number,
+  targetRadius: number,
+  playerRadius = 12,
+): number {
+  return Math.max(0, centerDist - Math.max(0, targetRadius) - Math.max(0, playerRadius));
+}
+
+export function computeSafeSpawnDist(
+  minClearanceM: number,
+  maxClearanceM: number,
+  targetRadius: number,
+  playerRadius: number,
+  unitT: number,
+): number {
+  const t = Math.max(0, Math.min(1, unitT));
+  const lo = Math.max(CINEMATIC_COMBAT_ENVELOPE.minHullClearanceM, minClearanceM);
+  const hi = Math.max(lo, maxClearanceM);
+  return lo + (hi - lo) * t + Math.max(0, targetRadius) + Math.max(0, playerRadius);
+}
+
+export function computeHitstopDuration(kind: HitstopEventKind): number {
+  let raw = 0;
+  switch (kind) {
+    case 'shield_break':
+      raw = 0.055;
+      break;
+    case 'subsystem':
+      raw = 0.088;
+      break;
+    case 'kill_small':
+      raw = 0.048;
+      break;
+    case 'kill_corvette':
+      raw = 0.075;
+      break;
+    case 'kill_capital':
+      raw = 0.135;
+      break;
+  }
+  return Math.min(CINEMATIC_COMBAT_ENVELOPE.maxHitstopSec, Math.max(0, raw));
+}
+
+export function stepHitstopTimer(
+  remainingSec: number,
+  rawDt: number,
+): { remainingSec: number; timeScale: number } {
+  const dt = Math.max(0, Math.min(0.1, rawDt));
+  const next = Math.max(0, Math.min(CINEMATIC_COMBAT_ENVELOPE.maxHitstopSec, remainingSec) - dt);
+  if (next <= 0.0001) return { remainingSec: 0, timeScale: 1.0 };
+  const ratio = next / CINEMATIC_COMBAT_ENVELOPE.maxHitstopSec;
+  const timeScale =
+    CINEMATIC_COMBAT_ENVELOPE.minHitstopTimeScale +
+    (1.0 - CINEMATIC_COMBAT_ENVELOPE.minHitstopTimeScale) * (1.0 - Math.min(1, ratio * 1.15));
+  return { remainingSec: next, timeScale };
+}
+
+/** Deterministic local formation slot offset in meters (tight cinematic battleline default). */
 export function computeFormationOffset(
   formation: AiFormationId,
   slotIndex: number,
   totalCount: number,
-  spacingM = 160,
+  spacingM = 84,
 ): { x: number; y: number; z: number } {
   const safeTotal = Math.max(1, Math.floor(totalCount));
   const idx = Math.max(0, Math.min(safeTotal - 1, Math.floor(slotIndex)));
@@ -392,31 +473,31 @@ export function stepTacticalAiState(input: TacticalStateInput): TacticalStateOut
     return { next: 'retreat', durationSec: Math.max(1.5, phaseTimer), changed: false };
   }
 
-  const engageRange = isCapital ? 2100 : 1180;
+  const engageRange = isCapital ? 1050 : 820;
 
   if (current === 'patrol') {
     return {
       next: dist > engageRange ? 'approach' : 'attack',
-      durationSec: dist > engageRange ? 5.0 : isCapital ? 8.5 : 5.0,
+      durationSec: dist > engageRange ? 3.8 : isCapital ? 8.5 : 5.2,
       changed: true,
     };
   }
 
   if (current === 'approach') {
     if (dist <= engageRange) {
-      return { next: 'attack', durationSec: isCapital ? 8.5 : 5.2, changed: true };
+      return { next: 'attack', durationSec: isCapital ? 8.5 : 5.4, changed: true };
     }
     return { next: 'approach', durationSec: phaseTimer, changed: false };
   }
 
   if (current === 'attack') {
     if (!isCapital && (tooClose || behindPlayer || (shieldRatio <= 0.05 && recentlyHit))) {
-      return { next: 'evade', durationSec: 3.4, changed: true };
+      return { next: 'evade', durationSec: 2.2, changed: true };
     }
     if (phaseTimer <= 0) {
       return {
         next: isCapital ? 'approach' : 'evade',
-        durationSec: isCapital ? 5.5 : 3.2,
+        durationSec: isCapital ? 4.2 : 2.1,
         changed: true,
       };
     }
@@ -424,8 +505,8 @@ export function stepTacticalAiState(input: TacticalStateInput): TacticalStateOut
   }
 
   if (current === 'evade') {
-    if (phaseTimer <= 0 || dist > (isCapital ? 2400 : 920)) {
-      return { next: dist > engageRange ? 'approach' : 'attack', durationSec: 4.8, changed: true };
+    if (phaseTimer <= 0 || dist > (isCapital ? 960 : 420)) {
+      return { next: dist > engageRange ? 'approach' : 'attack', durationSec: 4.5, changed: true };
     }
     return { next: 'evade', durationSec: phaseTimer, changed: false };
   }

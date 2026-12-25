@@ -64,6 +64,8 @@ export interface MarketQuote {
   multiplier: number;
   buyPrice: number;
   sellPrice: number;
+  stock: number;
+  maxStock: number;
   trend: 'shortage' | 'high' | 'balanced' | 'surplus';
   trendLabel: string;
 }
@@ -524,9 +526,16 @@ export function refineResource(
   };
 }
 
-/** Computes deterministic buy/sell quotes for the current sector. */
-export function getSectorMarketQuotes(sectorKey: string, universeSeed = 'ASTRAEA-001'): MarketQuote[] {
-  const baseHash = hashString(`${universeSeed}::${sectorKey || 'origin'}`);
+/** Computes deterministic buy/sell quotes and finite merchant stock for the current sector. */
+export function getSectorMarketQuotes(
+  sectorKey: string,
+  universeSeed = 'ASTRAEA-001',
+  stockDeltas?: Record<string, Partial<Record<ResourceKey, number>>>,
+): MarketQuote[] {
+  const normKey = sectorKey || 'origin';
+  const baseHash = hashString(`${universeSeed}::${normKey}`);
+  const secDeltas = stockDeltas?.[normKey];
+
   return TRADABLE_RESOURCE_ORDER.map((key, idx) => {
     const meta = ECONOMY_RESOURCE_LABELS[key];
     const h = hashInt(baseHash ^ ((idx + 1) * 0x9e3779b1));
@@ -547,6 +556,24 @@ export function getSectorMarketQuotes(sectorKey: string, universeSeed = 'ASTRAEA
           : trend === 'surplus'
             ? 'Abondance'
             : 'Équilibré';
+
+    const stockHash = hashInt(baseHash ^ ((idx + 17) * 0x85ebca6b));
+    const stockJitter = 0.72 + ((stockHash & 0xffff) / 65535) * 0.56;
+    const baseCap =
+      key === 'quantique'
+        ? 8
+        : key === 'plasma'
+          ? 28
+          : meta.category === 'refined'
+            ? 55
+            : 95;
+    // Shortages carry lower initial stock; surpluses carry higher stock
+    const scarcityMult = trend === 'shortage' ? 0.55 : trend === 'high' ? 0.8 : trend === 'surplus' ? 1.35 : 1.0;
+    const initialStock = Math.max(2, Math.round(baseCap * scarcityMult * stockJitter));
+    const maxStock = Math.max(initialStock * 2, baseCap * 2);
+    const delta = secDeltas?.[key] ?? 0;
+    const stock = Math.max(0, Math.min(maxStock, initialStock + delta));
+
     return {
       key,
       label: meta.label,
@@ -556,6 +583,8 @@ export function getSectorMarketQuotes(sectorKey: string, universeSeed = 'ASTRAEA
       multiplier: Number(mult.toFixed(2)),
       buyPrice,
       sellPrice,
+      stock,
+      maxStock,
       trend,
       trendLabel,
     };
@@ -569,9 +598,25 @@ export function buyMarketResource(
   sectorKey: string,
 ): EconomyActionResult {
   if (key === 'credits') return { state, ok: false, error: 'Impossible d’acheter des crédits.' };
+  const normKey = sectorKey || 'origin';
   const qty = Math.max(1, Math.min(500, Math.floor(quantity)));
-  const quote = getSectorMarketQuotes(sectorKey, state.sectors.universeSeed).find((q) => q.key === key);
+  const quote = getSectorMarketQuotes(
+    normKey,
+    state.sectors.universeSeed,
+    state.sectors.marketStockDeltaBySector,
+  ).find((q) => q.key === key);
   if (!quote) return { state, ok: false, error: 'Ressource indisponible sur ce marché.' };
+
+  if (quote.stock < qty) {
+    return {
+      state,
+      ok: false,
+      error:
+        quote.stock <= 0
+          ? `Stock marchand épuisé pour ${quote.label} dans ce secteur.`
+          : `Stock marchand insuffisant (${quote.stock}/${qty} ${quote.short}).`,
+    };
+  }
 
   const totalCost = quote.buyPrice * qty;
   const credits = getResourceAmount(state.resources, 'credits');
@@ -588,6 +633,10 @@ export function buyMarketResource(
     };
   }
 
+  const prevDeltas = state.sectors.marketStockDeltaBySector ?? {};
+  const secDeltas = { ...(prevDeltas[normKey] ?? {}) };
+  secDeltas[key] = (secDeltas[key] ?? 0) - qty;
+
   return {
     state: {
       ...state,
@@ -595,6 +644,13 @@ export function buyMarketResource(
         ...state.resources,
         credits: credits - totalCost,
         [key]: getResourceAmount(state.resources, key) + qty,
+      },
+      sectors: {
+        ...state.sectors,
+        marketStockDeltaBySector: {
+          ...prevDeltas,
+          [normKey]: secDeltas,
+        },
       },
     },
     ok: true,
@@ -609,14 +665,23 @@ export function sellMarketResource(
   sectorKey: string,
 ): EconomyActionResult {
   if (key === 'credits') return { state, ok: false, error: 'Impossible de vendre des crédits.' };
+  const normKey = sectorKey || 'origin';
   const qty = Math.max(1, Math.min(500, Math.floor(quantity)));
-  const quote = getSectorMarketQuotes(sectorKey, state.sectors.universeSeed).find((q) => q.key === key);
+  const quote = getSectorMarketQuotes(
+    normKey,
+    state.sectors.universeSeed,
+    state.sectors.marketStockDeltaBySector,
+  ).find((q) => q.key === key);
   if (!quote) return { state, ok: false, error: 'Ressource indisponible sur ce marché.' };
 
   const have = getResourceAmount(state.resources, key);
   if (have < qty) {
     return { state, ok: false, error: `Stock insuffisant (${have}/${qty} ${quote.short}).` };
   }
+
+  const prevDeltas = state.sectors.marketStockDeltaBySector ?? {};
+  const secDeltas = { ...(prevDeltas[normKey] ?? {}) };
+  secDeltas[key] = Math.min(1000, (secDeltas[key] ?? 0) + qty);
 
   const revenue = quote.sellPrice * qty;
   return {
@@ -626,6 +691,13 @@ export function sellMarketResource(
         ...state.resources,
         credits: Math.min(9_999_999, getResourceAmount(state.resources, 'credits') + revenue),
         [key]: have - qty,
+      },
+      sectors: {
+        ...state.sectors,
+        marketStockDeltaBySector: {
+          ...prevDeltas,
+          [normKey]: secDeltas,
+        },
       },
     },
     ok: true,

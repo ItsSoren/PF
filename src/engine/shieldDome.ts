@@ -237,25 +237,25 @@ void main() {
     contourVis = farMask * uDistantOutline * pow(1.0 - ndv, 2.65) * 0.92;
   }
 
-  // Compose final energy skin: invisible at rest when uBaseOpacity=0; localized blue hex ripple on impact
+  // Compose final energy skin: invisible at rest when uBaseOpacity=0; luminous hex web flare on impact
   float idleVis =
     alive *
     uBaseOpacity *
     lowFlicker *
-    (fresnel * 0.72 + tightRim * 0.58 + idleHex * (0.28 + fresnel * 0.72));
-  float hitVis = alive * imp * (0.26 + hexLine * 1.05 + fresnel * 0.34 + hexCell * 0.14);
-  float regenVis = uBaseOpacity > 0.001 ? regenBand * 0.36 : 0.0;
-  float alpha = clamp(idleVis + hitVis * 0.72 + regenVis + shatterMask * 0.62 + contourVis, 0.0, 0.76);
+    (fresnel * 0.72 + tightRim * 0.62 + idleHex * (0.30 + fresnel * 0.75));
+  float hitVis = alive * imp * (0.42 + hexLine * 1.48 + fresnel * 0.48 + hexCell * 0.24);
+  float regenVis = uBaseOpacity > 0.001 ? regenBand * 0.38 : 0.0;
+  float alpha = clamp(idleVis + hitVis * 0.88 + regenVis + shatterMask * 0.78 + contourVis, 0.0, 0.88);
 
   if (alpha <= 0.004) discard;
 
-  vec3 hitTint = mix(baseColor, vec3(0.72, 0.92, 1.0), 0.28);
-  vec3 breakTint = mix(uColorLow, vec3(1.0, 0.48, 0.16), 0.32);
-  vec3 col = baseColor * (0.62 + fresnel * 0.78 + hexLine * 0.52);
-  col += hitTint * hitVis * 0.78;
-  col += uColorFull * regenVis * 0.72;
-  col += uColorFull * contourVis * 1.08;
-  col = mix(col, breakTint * 1.25, clamp(uBreakFlash * 0.62, 0.0, 1.0));
+  vec3 hitTint = mix(baseColor, vec3(0.84, 0.96, 1.0), 0.45);
+  vec3 breakTint = mix(uColorLow, vec3(1.0, 0.54, 0.18), 0.42);
+  vec3 col = baseColor * (0.68 + fresnel * 0.88 + hexLine * 0.64);
+  col += hitTint * hitVis * 1.18;
+  col += uColorFull * regenVis * 0.78;
+  col += uColorFull * contourVis * 1.16;
+  col = mix(col, breakTint * 1.42, clamp(uBreakFlash * 0.68, 0.0, 1.0));
 
   gl_FragColor = vec4(max(vec3(0.0), col), alpha);
   #include <tonemapping_fragment>
