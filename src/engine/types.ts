@@ -1,4 +1,8 @@
 import type { HierarchicalCoords, IntVec3 } from './coordinates';
+import type { ShipSubsystems, SubsystemId } from './shipSubsystems';
+import type { HangarOrder, PowerAllocation, TelegraphedAttackInfo } from './capitalCombat';
+import type { HyperspaceFleeReport } from './hyperspaceFlee';
+import type { SectorSafety } from './starSystemGenerator';
 
 export type FlightMode = 'maneuver' | 'cruise' | 'brake' | 'hyperspace';
 export type SpeedMode = 'slow' | 'fast';
@@ -7,6 +11,22 @@ export type HyperspacePhase = 'idle' | 'charge' | 'tunnel' | 'exit';
 export type CameraMode = 'chase' | 'cockpit';
 export type QualityMode = 'high' | 'auto' | 'eco';
 export type PlayerWeaponId = 'laser' | 'burst' | 'heavy';
+export type VrVignetteLevel = 'off' | 'light' | 'strong';
+
+export interface VrComfortSettings {
+  vignetteLevel: VrVignetteLevel;
+  horizonLock: boolean;
+  snapTurn: boolean;
+  reduceMotionFx: boolean;
+  cockpitFrame: boolean;
+}
+
+export interface WebXrTelemetry {
+  supported: boolean;
+  active: boolean;
+  statusLabel: string;
+  comfort: VrComfortSettings;
+}
 
 export interface ShipConfig {
   hullPreset: 'interceptor' | 'explorer' | 'dart';
@@ -73,6 +93,18 @@ export interface MapStarNode {
   zMeters: number;
   colorHex: number;
   distanceLabel: string;
+  // Prompt 18 — Pre-jump sector danger & activities
+  sectorKey?: string;
+  safety?: SectorSafety;
+  safetyLabel?: string;
+  dangerLevel?: number;
+  dangerLabel?: string;
+  controllingFactionLabel?: string;
+  bastionName?: string;
+  hasAmbush?: boolean;
+  hasStation?: boolean;
+  botSkirmishActive?: boolean;
+  activitiesSummary?: string;
 }
 
 export interface MapGalaxyNode {
@@ -185,6 +217,46 @@ export interface CombatTelemetry {
   fleeHullDamagePct?: number;
   fleeEngagedCount?: number;
   fleeFinishedNotice?: string;
+  fleeInterruptedCount?: number;
+  fleeRecalledCount?: number;
+  fleeReport?: HyperspaceFleeReport | null;
+  subsystems?: ShipSubsystems;
+  lastSubsystemHitId?: SubsystemId | null;
+  lastSubsystemHitNotice?: string;
+  lastSubsystemHitAge?: number;
+  disabledCruiser?: boolean;
+  emergencyRepairActive?: boolean;
+  emergencyRepairPropulsionPct?: number;
+  emergencyRepairReactorPct?: number;
+  wreckEventNotice?: string;
+  // Prompt 13 — Cruiser hangar launches & orders
+  hangarOrder?: HangarOrder;
+  hangarTierLabel?: string;
+  hangarMaxFighters?: number;
+  hangarFightersOut?: number;
+  hangarMaxCorvettes?: number;
+  hangarCorvettesOut?: number;
+  hangarCanLaunch?: boolean;
+  // Prompt 14 — Capital-ship combat
+  powerAllocation?: PowerAllocation;
+  chargeLaserPct?: number;
+  chargeLaserActive?: boolean;
+  chargeLaserCooldownSec?: number;
+  incomingHeavyMissiles?: number;
+  turretInterceptsCount?: number;
+  telegraphedAttack?: TelegraphedAttackInfo | null;
+  capitalNotice?: string;
+  // Prompt 15 — Destroyer destructible parts & chain explosions
+  activeDestroyerName?: string;
+  activeDestroyerParts?: Array<{
+    key: string;
+    label: string;
+    hpRatio: number;
+    destroyed: boolean;
+  }>;
+  chainExplosionsActive?: number;
+  // Prompt 16 — Tactical AI formation label
+  aiFormationLabel?: string;
   markers: TacticalScreenMarker[];
   radarBlips: RadarTacticalBlip[];
 }
@@ -258,7 +330,24 @@ export interface FlightTelemetry {
   targetEtaLabel?: string;
   targetEtaSec?: number | null;
   approachBraking?: boolean;
+  fleetOps?: FleetOpsTelemetry;
   perf?: PerfMetrics;
+  webXr?: WebXrTelemetry;
+}
+
+export interface FleetOpsTelemetry {
+  transferActive: boolean;
+  transferProgress: number; // 0..1
+  transferTargetName: string;
+  escortBehavior: 'follow' | 'hold_distance';
+  escortDistanceM: number;
+  escortCount: number;
+  cruiserCallPhase: 'idle' | 'charging' | 'arriving' | 'arrived' | 'interrupted';
+  cruiserCallRemainingSec: number;
+  cruiserCallDurationSec: number;
+  cruiserCallName: string;
+  cruiserCallNotice: string;
+  cruiserPresent: boolean;
 }
 
 export interface PerfMetrics {

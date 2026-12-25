@@ -93,13 +93,15 @@ void main() {
   float flow = 0.88 + 0.12 * sin(vT * 16.0 - uTime * 38.0 + sin(vAngle * 2.0) * 0.5);
   float flicker = 0.95 + 0.05 * sin(uTime * 46.0 + vT * 5.0);
 
-  vec3 baseHot = mix(uColor, vec3(0.95, 0.99, 1.0), coreMask * 0.62 + shockNodes * 0.38);
-  float energy = clamp(0.14 + uPower * 0.86 + uCruise * 0.65, 0.0, 1.95);
-  float intensity = energy * (0.92 + shockNodes * 0.48) * flow * flicker;
+  vec3 baseHot = mix(uColor, vec3(0.92, 0.98, 1.0), coreMask * 0.62 + shockNodes * 0.38);
+  float energy = clamp(0.16 + uPower * 0.96 + uCruise * 0.72, 0.0, 2.25);
+  float intensity = energy * (0.95 + shockNodes * 0.56) * flow * flicker;
   float alpha = entryFade * tailFade * softEdge * (uIsCore > 0.5 ? 0.94 : 0.68) * clamp(0.18 + uPower * 0.62 + uCruise * 0.30, 0.0, 1.0);
 
-  vec3 outCol = clamp(baseHot * intensity, vec3(0.0), vec3(1.95));
+  vec3 outCol = clamp(baseHot * intensity, vec3(0.0), vec3(2.4));
   gl_FragColor = vec4(outCol, clamp(alpha, 0.0, 0.95));
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }
 `;
 
@@ -245,7 +247,7 @@ export function buildSpacecraft(
   // Synchronous high-precision Canvas2D PBR suite (zero noisy JPGs, zero pop-in)
   const pbr: ShipPbrSuite = createShipPbrSuite(seed, config.wear, maxAnisotropy, config.lightsEnabled);
 
-  // Coherent calibrated PBR materials — 3-tone harmonized aerospace palette (Titanium / Slate / Carbon)
+  // Coherent calibrated PBR materials — 3-tone harmonized aerospace palette (Titanium / Slate / Carbon) with seam AO
   const primaryMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: 0xd8e0ea,
@@ -254,6 +256,8 @@ export function buildSpacecraft(
       metalnessMap: pbr.compositeHull.metalness,
       normalMap: pbr.compositeHull.normal,
       normalScale: new THREE.Vector2(0.84, 0.84),
+      aoMap: pbr.compositeHull.ao,
+      aoMapIntensity: 0.90,
       emissive: new THREE.Color(0xffffff),
       emissiveMap: pbr.compositeHull.emissive ?? null,
       emissiveIntensity: config.lightsEnabled ? 0.72 : 0.0,
@@ -270,6 +274,8 @@ export function buildSpacecraft(
       roughnessMap: pbr.compositeHull.roughness,
       normalMap: pbr.compositeHull.normal,
       normalScale: new THREE.Vector2(0.75, 0.75),
+      aoMap: pbr.compositeHull.ao,
+      aoMapIntensity: 0.84,
       metalness: 0.66,
       roughness: 0.66,
       envMapIntensity: 0.52,
@@ -284,6 +290,8 @@ export function buildSpacecraft(
       metalnessMap: pbr.thermalArmor.metalness,
       normalMap: pbr.thermalArmor.normal,
       normalScale: new THREE.Vector2(0.92, 0.92),
+      aoMap: pbr.thermalArmor.ao,
+      aoMapIntensity: 0.94,
       metalness: 1.0,
       roughness: 1.0,
       envMapIntensity: 0.36,
@@ -298,6 +306,8 @@ export function buildSpacecraft(
       metalnessMap: pbr.machinedMetal.metalness,
       normalMap: pbr.machinedMetal.normal,
       normalScale: new THREE.Vector2(0.88, 0.88),
+      aoMap: pbr.machinedMetal.ao,
+      aoMapIntensity: 0.90,
       metalness: 1.0,
       roughness: 1.0,
       envMapIntensity: 0.78,
@@ -308,6 +318,8 @@ export function buildSpacecraft(
   const amberTrimMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: 0xcf8426,
+      aoMap: pbr.compositeHull.ao,
+      aoMapIntensity: 0.68,
       metalness: 0.36,
       roughness: 0.32,
       envMapIntensity: 0.55,
@@ -318,6 +330,8 @@ export function buildSpacecraft(
   const heatShieldMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: 0x1b212b,
+      aoMap: pbr.thermalArmor.ao,
+      aoMapIntensity: 0.78,
       metalness: 0.52,
       roughness: 0.54,
       envMapIntensity: 0.38,
@@ -2082,7 +2096,44 @@ export function buildSpacecraft(
       }
       for (const { geo, bucket } of tempMerged) {
         trackGeo(geo);
-        const mesh = new THREE.Mesh(geo, bucket.mat);
+        let meshMat = bucket.mat;
+        // Bake subtle 3D structural contact AO (wing-root fillets, engine bay recesses, ventral hull underside)
+        if (bucket.mat instanceof THREE.MeshStandardMaterial && !(bucket.mat instanceof THREE.MeshPhysicalMaterial)) {
+          const posAttr = geo.attributes.position as THREE.BufferAttribute;
+          const nrmAttr = geo.attributes.normal as THREE.BufferAttribute;
+          const vCount = posAttr.count;
+          const colArr = new Float32Array(vCount * 3);
+          for (let i = 0; i < vCount; i++) {
+            const px = posAttr.getX(i);
+            const py = posAttr.getY(i);
+            const pz = posAttr.getZ(i);
+            const nx = nrmAttr.getX(i);
+            const ny = nrmAttr.getY(i);
+            const nz = nrmAttr.getZ(i);
+
+            // Inward-facing surfaces near central fuselage & wing-root junctions receive structural occlusion
+            const absX = Math.abs(px);
+            const rootBand = Math.exp(-Math.pow((absX - 1.55) * 0.95, 2.0)) * Math.exp(-Math.pow((pz - 0.6) * 0.38, 2.0));
+            const facingInward = Math.max(0, -(px >= 0 ? nx : -nx));
+            const rootOcc = rootBand * (0.14 + 0.18 * facingInward);
+
+            // Aft thruster/nacelle recess pocket occlusion
+            const sternRecess = Math.max(0, Math.min(1, (pz - 2.2) * 0.42)) * Math.exp(-absX * 0.36) * (0.12 + 0.14 * Math.max(0, -nz));
+
+            // Gentle underside ambient gradient (belly & ventral crevices sit darker than sunlit dorsal deck)
+            const bellyOcc = Math.max(0, -ny) * 0.14 + Math.max(0, -py - 0.25) * 0.06;
+
+            const ao = Math.max(0.62, Math.min(1.0, 1.0 - rootOcc - sternRecess - bellyOcc));
+            colArr[i * 3] = ao;
+            colArr[i * 3 + 1] = ao;
+            colArr[i * 3 + 2] = ao;
+          }
+          geo.setAttribute('color', new THREE.BufferAttribute(colArr, 3));
+          const cloned = trackMat(bucket.mat.clone());
+          cloned.vertexColors = true;
+          meshMat = cloned;
+        }
+        const mesh = new THREE.Mesh(geo, meshMat);
         mesh.castShadow = bucket.castShadow;
         mesh.receiveShadow = bucket.receiveShadow;
         mesh.renderOrder = bucket.renderOrder;

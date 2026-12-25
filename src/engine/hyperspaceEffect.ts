@@ -73,21 +73,23 @@ void main() {
   float ribB = fbmTube(vec2(ringCoord.y * 8.2 - ringCoord.x * 2.9, scrollB));
   float streak = pow(clamp(ribA * 0.58 + ribB * 0.54, 0.0, 1.0), 1.85);
 
-  // Crisp luminous slipstream filaments + chromatic deep indigo/cyan/magenta plasma arc
+  // Crisp luminous slipstream filaments calibrated in linear HDR space
   float coreFil = smoothstep(0.54, 0.88, ribB * 0.68 + ribA * 0.32);
-  vec3 deepIndigo = mix(vec3(0.08, 0.22, 0.68), vec3(0.24, 0.14, 0.58), uLayer);
-  vec3 quantumCyan = vec3(0.22, 0.78, 1.0);
-  vec3 warmArc = vec3(0.94, 0.98, 1.0);
+  vec3 deepIndigo = mix(vec3(0.012, 0.055, 0.42), vec3(0.068, 0.024, 0.32), uLayer);
+  vec3 quantumCyan = vec3(0.055, 0.58, 1.0);
+  vec3 warmArc = vec3(0.88, 0.96, 1.0);
 
   vec3 col = mix(deepIndigo, quantumCyan, streak);
-  col += warmArc * coreFil * 0.75;
+  col += warmArc * coreFil * 0.88;
   // Subtle relativistic Doppler blue-shift at peak warp / superluminal boost
-  col = mix(col, col * vec3(0.84, 1.05, 1.32) + vec3(0.08, 0.22, 0.42) * streak, uDoppler);
+  col = mix(col, col * vec3(0.82, 1.05, 1.38) + vec3(0.02, 0.07, 0.22) * streak, uDoppler);
 
-  float alpha = clamp((streak * 0.62 + coreFil * 0.46) * axialFade * uIntensity, 0.0, 0.92);
+  float alpha = clamp((streak * 0.56 + coreFil * 0.44) * axialFade * uIntensity, 0.0, 0.90);
   if (alpha < 0.008) discard;
 
-  gl_FragColor = vec4(col * alpha * 1.25, alpha);
+  gl_FragColor = vec4(max(vec3(0.0), col * alpha * 1.25), alpha);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }
 `;
 
@@ -198,7 +200,7 @@ export class HyperspaceEffect {
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       fog: false,
-      toneMapped: false,
+      toneMapped: true,
     });
     this.tunnelMesh = new THREE.Mesh(this.tunnelGeo, this.tunnelMat);
     this.tunnelMesh.position.set(0, 0, -130);

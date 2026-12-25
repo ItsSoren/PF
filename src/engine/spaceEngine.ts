@@ -3,7 +3,9 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import type { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { createLightweightAoPass, updateLightweightAoResolution } from './lightweightAoPass';
 import { SpaceAudio } from './audio';
 import {
   addMetersInPlace,
@@ -19,6 +21,7 @@ import {
   type HierarchicalCoords,
 } from './coordinates';
 import { DEFAULT_SEED_STRING, hashIntegers, hashString, SeededRng } from './hash';
+import type { SectorCoordRef } from './gameState';
 import { HyperspaceEffect } from './hyperspaceEffect';
 import type { ProceduralPlanet } from './proceduralPlanet';
 import { buildCustomSpacecraft } from './customShipBuilder';
@@ -52,11 +55,30 @@ import {
   type ShipUpgrades,
 } from './gameProgression';
 import {
+  FleetEscortVisuals,
+  type EscortShipDescriptor,
+} from './fleetEscortVisuals';
+import {
+  clampEscortDistance,
+  createIdleCruiserCallState,
+  createIdleTransferState,
+  startCruiserCall as startCruiserCallState,
+  startShipTransfer,
+  interruptCruiserCall as interruptCruiserCallState,
+  tickCruiserCall,
+  tickShipTransfer,
+  type CallableCruiserSpec,
+  type CruiserCallState,
+  type EscortBehavior,
+  type ShipTransferState,
+} from './fleetOps';
+import {
   DEFAULT_SHIP_CONFIG,
   type AllyScreenMarker,
   type CameraMode,
   type CombatTelemetry,
   type DestinationItem,
+  type FleetOpsTelemetry,
   type FlightMode,
   type FlightTelemetry,
   type HyperspacePhase,
@@ -67,9 +89,27 @@ import {
   type RcsInput,
   type ReticleFrameData,
   type SpeedMode,
+  type TacticalScreenMarker,
   type TargetKind,
   type TouchFlightInput,
+  type VrComfortSettings,
 } from './types';
+import {
+  computeComfortVignetteIntensity,
+  computeSeatedHorizonRotation,
+  createEmptyXrFlightInput,
+  createVrCockpitRigFrame,
+  createVrComfortVignetteMesh,
+  createXrControllerPrevState,
+  loadVrComfortSettings,
+  mapXrGamepadsToFlightInput,
+  sanitizeVrComfortSettings,
+  saveVrComfortSettings,
+  type VrCockpitFrameRig,
+  type VrComfortVignette,
+  type XrControllerPrevState,
+  type XrFlightInput,
+} from './webXrCockpit';
 import type { RemotePilot } from '../multiplayer/turbowarpCloud';
 
 interface RendererLike {
@@ -84,6 +124,8 @@ interface RendererLike {
   toneMappingExposure: number;
   shadowMap: { enabled: boolean; type: number };
   capabilities: { getMaxAnisotropy: () => number; maxTextureSize?: number };
+  xr?: THREE.WebXRManager;
+  setAnimationLoop?: (callback: XRFrameRequestCallback | null) => void;
   info?: {
     autoReset: boolean;
     reset: () => void;
@@ -110,6 +152,13 @@ const _tmpLookMat = new THREE.Matrix4();
 const _worldUp = new THREE.Vector3(0, 1, 0);
 const _originZero = new THREE.Vector3(0, 0, 0);
 const _camLocalVec = new THREE.Vector3();
+const _xrWorldCamPos = new THREE.Vector3();
+const _xrCockpitAnchor = new THREE.Vector3();
+const _xrSeatOffsetWorld = new THREE.Vector3();
+const _xrRigQuatTarget = new THREE.Quaternion();
+const _xrSnapQuat = new THREE.Quaternion();
+const _xrSnapAxis = new THREE.Vector3(0, 1, 0);
+const _xrHeadEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 
 const CAMERA_NEAR = 0.6;
 const CAMERA_FAR = 2.5e8; // 250,000 km with logarithmic depth buffer
@@ -171,13 +220,15 @@ void main() {
   float horizonBand = exp(-pow(upDot * 3.1, 2.0));
   float sunGlow = pow(max(0.0, dot(d, normalize(uSunDir))), 2.6);
 
-  // Depth-graded atmospheric scatter: sunlit pale zenith above, dense moody storm abyss below
-  vec3 abyssCol = uColor * mix(0.24, 0.07, uDepthT);
-  vec3 zenithCol = mix(uColor * 0.96, vec3(1.0, 0.95, 0.86), 0.30 * (1.0 - uDepthT * 0.65));
+  // Depth-graded atmospheric scatter in calibrated linear space: sunlit zenith above, dense moody storm abyss below
+  vec3 abyssCol = uColor * mix(0.18, 0.045, uDepthT);
+  vec3 zenithCol = mix(uColor * 0.92, vec3(1.0, 0.88, 0.70), 0.28 * (1.0 - uDepthT * 0.65));
   vec3 col = mix(abyssCol, zenithCol, clamp(zenith * 0.85 + wisps * 0.25, 0.0, 1.0));
-  col += mix(uColor, vec3(1.0, 0.92, 0.78), 0.35) * (sunGlow * 0.42 * (1.0 - uDepthT * 0.6) + horizonBand * 0.16);
+  col += mix(uColor, vec3(1.0, 0.84, 0.58), 0.35) * (sunGlow * 0.52 * (1.0 - uDepthT * 0.6) + horizonBand * 0.14);
 
-  gl_FragColor = vec4(col, uOpacity * (0.72 + wisps * 0.28));
+  gl_FragColor = vec4(max(vec3(0.0), col), uOpacity * (0.72 + wisps * 0.28));
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }
 `;
 
@@ -246,11 +297,17 @@ void main() {
   if (puff < 0.01) discard;
 
   float topLit = clamp(0.55 - uv.y * 0.75 + vUpShade * 0.28, 0.0, 1.0);
-  vec3 col = mix(uDeepColor, uColor, topLit);
-  col += mix(uColor, vec3(1.0, 0.95, 0.86), 0.45) * vSunForward * 0.42;
+  // Volumetric cloud puff subsurface scattering (Beer-Lambert edge translucency + forward backlit silver lining)
+  float transmittance = exp(-puff * 1.45);
+  float powder = 1.0 - exp(-puff * 2.5);
+  vec3 col = mix(uDeepColor, uColor * (0.78 + 0.44 * powder), topLit);
+  vec3 sssTint = mix(uColor * 1.25, vec3(1.0, 0.90, 0.72), 0.48);
+  col += sssTint * (vSunForward * (0.48 + 0.65 * transmittance) + transmittance * topLit * 0.22);
 
   float alpha = puff * puff * baseAlpha;
-  gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.58));
+  gl_FragColor = vec4(max(vec3(0.0), col), clamp(alpha, 0.0, 0.58));
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }
 `;
 
@@ -305,31 +362,31 @@ void main() {
     ? max(0.0, dot(horizD / hLenD, horizL / hLenL))
     : 0.0;
 
-  // Crisp subtle Rayleigh sky gradient: nearly transparent zenith with a clean luminous horizon band
-  vec3 zenithSky = mix(uAtmoColor * 0.22, uAtmoColor * 0.65, smoothstep(0.0, 0.78, max(0.0, zenith)));
-  vec3 horizonSky = mix(uAtmoColor * 0.95, vec3(0.82, 0.92, 1.0), 0.28);
+  // Crisp subtle Rayleigh sky gradient in calibrated linear space
+  vec3 zenithSky = mix(uAtmoColor * 0.16, uAtmoColor * 0.58, smoothstep(0.0, 0.78, max(0.0, zenith)));
+  vec3 horizonSky = mix(uAtmoColor * 0.92, vec3(0.64, 0.82, 1.0), 0.26);
   vec3 dayCol = mix(zenithSky, horizonSky, horizonBand * 0.85);
 
   // Sunset / sunrise orange-coral Rayleigh terminator band
   dayCol = mix(
     dayCol,
-    uSunsetColor * (0.62 + 0.68 * pow(sunAzimuth, 1.8)),
+    uSunsetColor * (0.58 + 0.74 * pow(sunAzimuth, 1.8)),
     twilight * horizonBand * 0.78
   );
 
   // Solar Mie forward-scatter aureole & crisp sun glare
   float cosTheta = max(0.0, dot(d, L));
-  float mieGlare = pow(cosTheta, 20.0) * 0.62 + pow(cosTheta, 4.5) * 0.18;
+  float mieGlare = pow(cosTheta, 20.0) * 0.82 + pow(cosTheta, 4.5) * 0.18;
   dayCol += uSunColor * mieGlare * smoothstep(-0.14, 0.14, sunElev) * (0.30 + 0.70 * horizonBand);
 
   // Subtle night sky airglow near horizon
-  vec3 nightCol = uAtmoColor * (0.03 + 0.06 * horizonBand);
+  vec3 nightCol = uAtmoColor * (0.012 + 0.032 * horizonBand);
   vec3 col = mix(nightCol, dayCol, dayMask);
 
   // Light, clear sky density so the planet, horizon, and ship always remain sharp and unobscured
-  float skyDensity = mix(0.06, mix(0.36, 0.22, uThinAtmo), dayMask);
+  float skyDensity = mix(0.05, mix(0.32, 0.20, uThinAtmo), dayMask);
   float zenithWeight = mix(0.88, 0.14, smoothstep(0.04, 0.65, max(0.0, zenith)));
-  float alpha = clamp(uAtmoStrength * skyDensity * zenithWeight * skyHorizonFade, 0.0, 0.56);
+  float alpha = clamp(uAtmoStrength * skyDensity * zenithWeight * skyHorizonFade, 0.0, 0.52);
 
   // Aerodynamic compression plasma glow around nose when plunging rapidly into an atmosphere
   if (uReentryHeat > 0.004) {
@@ -337,12 +394,14 @@ void main() {
     float fDot = max(0.0, dot(d, fwd));
     float shockCone = pow(fDot, 4.5) + pow(1.0 - abs(dot(d, fwd)), 2.8) * 0.28;
     float plasma = uReentryHeat * shockCone;
-    col = mix(col, vec3(1.0, 0.48, 0.16), clamp(plasma * 0.92, 0.0, 1.0));
-    col += vec3(1.0, 0.62, 0.24) * plasma * 0.65;
+    col = mix(col, vec3(1.0, 0.22, 0.03), clamp(plasma * 0.92, 0.0, 1.0));
+    col += vec3(1.25, 0.42, 0.06) * plasma * 0.78;
     alpha = clamp(alpha + plasma * 0.45, 0.0, 0.96);
   }
 
-  gl_FragColor = vec4(col, alpha);
+  gl_FragColor = vec4(max(vec3(0.0), col), alpha);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }
 `;
 
@@ -405,6 +464,7 @@ export class SpaceEngine {
   private envTexture: THREE.Texture | null = null;
   private composer: EffectComposer | null = null;
   private composerTarget: THREE.WebGLRenderTarget | null = null;
+  private aoPass: ShaderPass | null = null;
   private bloomPass: UnrealBloomPass | null = null;
 
   private seedString = DEFAULT_SEED_STRING;
@@ -514,6 +574,7 @@ export class SpaceEngine {
 
   private originShifts = 0;
   private sectorJumpCount = 0;
+  private initialSector: SectorCoordRef | null = null;
 
   // Celestial targeting & cinematic hyperspace state
   private selectedTargetId: string | null = null;
@@ -576,7 +637,18 @@ export class SpaceEngine {
 
   // Combat, mining, upgrades & multiplayer PvP state
   private combatWorld: CombatWorld | null = null;
+  private fleetEscorts: FleetEscortVisuals | null = null;
   private playerShieldRig: HexShieldRig | null = null;
+  private transferState: ShipTransferState = createIdleTransferState();
+  private transferPendingSwap: {
+    from: EscortShipDescriptor;
+    to: EscortShipDescriptor;
+    onSwap?: () => void;
+  } | null = null;
+  private cruiserCallState: CruiserCallState = createIdleCruiserCallState();
+  private escortBehavior: EscortBehavior = 'follow';
+  private escortDistanceM = 320;
+  private pendingEscortRoster: { ships: EscortShipDescriptor[]; activeShipId: string } | null = null;
   private autoPursuitActive = false;
   private shipUpgrades: ShipUpgrades = { ...DEFAULT_UPGRADES };
   private shipStats: ComputedShipStats = computeShipStats(DEFAULT_UPGRADES);
@@ -610,6 +682,25 @@ export class SpaceEngine {
   private camRelLook = new THREE.Vector3(0, 1.4, -18);
   private camFov = 54;
   private tabHidden = typeof document !== 'undefined' ? document.hidden : false;
+
+  // WebXR seated cockpit state (inert when no headset session is active)
+  private xrRig: THREE.Group | null = null;
+  private vrCockpitFrame: VrCockpitFrameRig | null = null;
+  private vrVignette: VrComfortVignette | null = null;
+  private xrSupported = false;
+  private xrSession: XRSession | null = null;
+  private xrSessionActive = false;
+  private xrStatusLabel = 'WebXR indisponible sur cet appareil';
+  private vrComfortSettings: VrComfortSettings = loadVrComfortSettings();
+  private xrPrevShipVisible = true;
+  private xrInitialFramesPending = 0;
+  private xrSeatHeadOffset = new THREE.Vector3(0, 0, 0);
+  private xrYawRecenterRad = 0;
+  private xrStabilizedRigQuat = new THREE.Quaternion();
+  private xrControllerPrevState: XrControllerPrevState = createXrControllerPrevState();
+  private xrFlightInput: XrFlightInput = createEmptyXrFlightInput();
+  private xrVignetteSmoothed = 0;
+  private xrPrevFrameMs = 0;
 
   // Timing, adaptive DRS & telemetry throttling
   private lastTime = 0;
@@ -730,7 +821,7 @@ export class SpaceEngine {
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.0;
     renderer.shadowMap.enabled = this.shouldEnableShadows();
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
     if (renderer.info) {
       renderer.info.autoReset = false;
     }
@@ -757,6 +848,15 @@ export class SpaceEngine {
     this.camera = new THREE.PerspectiveCamera(this.camFov, width / height, CAMERA_NEAR, CAMERA_FAR);
     this.camera.position.copy(this.camPos);
     this.camera.lookAt(this.camLook);
+
+    this.xrRig = new THREE.Group();
+    this.xrRig.name = 'WebXRCockpitRig';
+    this.scene.add(this.xrRig);
+    this.vrCockpitFrame = createVrCockpitRigFrame(0x38bdf8);
+    this.xrRig.add(this.vrCockpitFrame.group);
+    this.vrVignette = createVrComfortVignetteMesh();
+    this.camera.add(this.vrVignette.mesh);
+    void this.probeWebXrSupport();
 
     try {
       const pmrem = new THREE.PMREMGenerator(renderer as unknown as THREE.WebGLRenderer);
@@ -899,8 +999,9 @@ export class SpaceEngine {
     keyLight.shadow.camera.right = sBound;
     keyLight.shadow.camera.top = sBound;
     keyLight.shadow.camera.bottom = -sBound;
-    keyLight.shadow.bias = -0.0004;
-    keyLight.shadow.normalBias = 0.025;
+    keyLight.shadow.bias = -0.00035;
+    keyLight.shadow.normalBias = 0.022;
+    keyLight.shadow.radius = 3.2;
     this.keyLight = keyLight;
     this.scene.add(keyLight);
     this.scene.add(keyLight.target);
@@ -995,6 +1096,9 @@ export class SpaceEngine {
           this.outboxFireSeq = (this.outboxFireSeq + 1) % 100;
           this.combatCallbacks?.onPlayerFiredLaser();
         },
+        onSubsystemsChanged: (subsystems, hitId, disabledCruiser) => {
+          this.combatCallbacks?.onSubsystemsChanged?.(subsystems, hitId, disabledCruiser);
+        },
       },
       {
         plumeTexture: this.textures.thrusterPlume,
@@ -1011,6 +1115,26 @@ export class SpaceEngine {
       this.combatWorld.setPlayerCargo(this.latestCargoSnapshot);
     }
     this.scene.add(this.combatWorld.group);
+
+    this.fleetEscorts = new FleetEscortVisuals(
+      this.seedInt,
+      this.textures,
+      maxAniso,
+      this.isMobile,
+    );
+    this.fleetEscorts.setBehavior(this.escortBehavior);
+    this.fleetEscorts.setDistance(this.escortDistanceM);
+    this.scene.add(this.fleetEscorts.group);
+    if (this.pendingEscortRoster) {
+      this.fleetEscorts.syncRoster(
+        this.pendingEscortRoster.ships,
+        this.pendingEscortRoster.activeShipId,
+        this.shipLocalPos,
+        this.shipQuat,
+      );
+      this.pendingEscortRoster = null;
+    }
+
     this.applyAutoTier(true);
 
     // Conformal ship-shaped 3D blue hexagonal energy shield (spaced off the hull, localized to hit point, invisible at rest & at 0%)
@@ -1029,7 +1153,7 @@ export class SpaceEngine {
     this.scene.add(this.playerShieldRig.mesh);
 
     // Load origin star system (Hélios-01, 7 planets + moons + reachable neighboring stars)
-    this.loadOriginSystemAndSpawn();
+    this.loadOriginSystemAndSpawn(true);
     if (renderer instanceof THREE.WebGLRenderer) {
       this.env.bakeIfNeeded(renderer);
     }
@@ -1059,14 +1183,36 @@ export class SpaceEngine {
     return hashIntegers(Date.now() & 0xffffffff, Math.floor(performance.now() * 1000), this.originShifts + 17);
   }
 
-  private loadOriginSystemAndSpawn(): void {
-    // Pick a varied scenic star system & planet safely inside galaxy 0·0·0 so sector crossings never flip nebula seeds
-    const rng = new SeededRng(this.pickFreshSessionEntropy());
-    const sector = { x: rng.int(120, 128), y: rng.int(8, 14), z: rng.int(120, 128) };
-    const system = { x: rng.int(400, 412), y: rng.int(8, 14), z: rng.int(400, 412) };
+  public setInitialSector(sector: SectorCoordRef | null): void {
+    this.initialSector = sector
+      ? {
+          galaxy: { ...sector.galaxy },
+          sector: { ...sector.sector },
+          system: { ...sector.system },
+        }
+      : null;
+  }
+
+  private loadOriginSystemAndSpawn(useSavedSector = false): void {
+    const saved = useSavedSector ? this.initialSector : null;
+    const rng = saved
+      ? new SeededRng(
+          hashIntegers(
+            saved.galaxy.x ^ (saved.sector.x << 8),
+            saved.sector.y ^ (saved.system.x << 8),
+            saved.system.y ^ (saved.system.z << 8),
+          ),
+        )
+      : new SeededRng(this.pickFreshSessionEntropy());
+    const galaxy = saved ? { ...saved.galaxy } : { x: 0, y: 0, z: 0 };
+    const sector = saved
+      ? { ...saved.sector }
+      : { x: rng.int(120, 128), y: rng.int(8, 14), z: rng.int(120, 128) };
+    const system = saved
+      ? { ...saved.system }
+      : { x: rng.int(400, 412), y: rng.int(8, 14), z: rng.int(400, 412) };
     this.closestBody = null;
     this.inGasGiant = false;
-    const galaxy = { x: 0, y: 0, z: 0 };
     this.systemManager.loadSystem(galaxy, sector, system);
     this.env.setGalaxyOffset(galaxy);
     this.applySystemLighting();
@@ -1323,12 +1469,14 @@ export class SpaceEngine {
     this.tabHidden = document.hidden;
     this.audio.setBackgroundPaused(this.tabHidden);
     if (this.tabHidden) {
-      cancelAnimationFrame(this.frameId);
-      window.clearTimeout(this.frameId);
+      if (!this.xrSessionActive) {
+        cancelAnimationFrame(this.frameId);
+        window.clearTimeout(this.frameId);
+      }
       this.keys.clear();
       this.resetTouchInput();
       this.lastPerfMetrics = { ...this.lastPerfMetrics, paused: true, fps: 0 };
-    } else if (!this.disposed && !this.mapOpen) {
+    } else if (!this.disposed && !this.mapOpen && !this.xrSessionActive) {
       this.lastTime = performance.now();
       this.lastRenderTime = 0;
       this.scheduleNextFrame();
@@ -1369,7 +1517,7 @@ export class SpaceEngine {
   };
 
   private handleResize = (): void => {
-    if (!this.renderer || !this.camera) return;
+    if (!this.renderer || !this.camera || this.xrSessionActive) return;
     const width = Math.max(
       1,
       Math.round(this.mount.clientWidth || window.visualViewport?.width || window.innerWidth),
@@ -1397,6 +1545,7 @@ export class SpaceEngine {
       const bloomShift = this.isMobile ? 2 : 1;
       this.bloomPass.resolution.set(Math.max(1, width >> bloomShift), Math.max(1, height >> bloomShift));
     }
+    updateLightweightAoResolution(this.aoPass, width, height, appliedRatio);
   };
 
   private handleKeyDown = (e: KeyboardEvent): void => {
@@ -1808,6 +1957,212 @@ export class SpaceEngine {
     this.publishTelemetry(true);
   }
 
+  private getWorldCameraPos(out: THREE.Vector3 = _xrWorldCamPos): THREE.Vector3 {
+    if (!this.xrSessionActive) {
+      return out.copy(this.camera.position);
+    }
+    return out.copy(this.camPos);
+  }
+
+  private async probeWebXrSupport(): Promise<void> {
+    if (typeof navigator === 'undefined' || !navigator.xr || typeof navigator.xr.isSessionSupported !== 'function') {
+      this.xrSupported = false;
+      this.xrStatusLabel = 'WebXR indisponible sur ce navigateur';
+      this.publishTelemetry(true);
+      return;
+    }
+    try {
+      const ok = await navigator.xr.isSessionSupported('immersive-vr');
+      if (this.disposed) return;
+      this.xrSupported = ok;
+      this.xrStatusLabel = ok ? 'Casque VR prêt' : 'Aucun casque VR détecté';
+      this.publishTelemetry(true);
+    } catch {
+      if (this.disposed) return;
+      this.xrSupported = false;
+      this.xrStatusLabel = 'WebXR bloqué ou indisponible';
+      this.publishTelemetry(true);
+    }
+  }
+
+  public isWebXrSupported(): boolean {
+    return this.xrSupported;
+  }
+
+  public isWebXrActive(): boolean {
+    return this.xrSessionActive;
+  }
+
+  public getVrComfortSettings(): VrComfortSettings {
+    return { ...this.vrComfortSettings };
+  }
+
+  public updateVrComfortSettings(patch: Partial<VrComfortSettings>): void {
+    this.vrComfortSettings = sanitizeVrComfortSettings({
+      ...this.vrComfortSettings,
+      ...patch,
+    });
+    saveVrComfortSettings(this.vrComfortSettings);
+    if (this.vrCockpitFrame) {
+      this.vrCockpitFrame.group.visible = this.xrSessionActive && this.vrComfortSettings.cockpitFrame;
+    }
+    if (this.vrVignette && !this.xrSessionActive) {
+      this.vrVignette.update(0);
+    }
+    this.markActive();
+    this.publishTelemetry(true);
+  }
+
+  public recenterWebXrSeat(): void {
+    if (!this.xrSessionActive) return;
+    if (
+      Number.isFinite(this.camera.position.x) &&
+      Number.isFinite(this.camera.position.y) &&
+      Number.isFinite(this.camera.position.z)
+    ) {
+      this.xrSeatHeadOffset.copy(this.camera.position);
+    }
+    _xrHeadEuler.setFromQuaternion(this.camera.quaternion, 'YXZ');
+    if (Number.isFinite(_xrHeadEuler.y)) {
+      this.xrYawRecenterRad = -_xrHeadEuler.y;
+    }
+    this.xrInitialFramesPending = 0;
+    this.markActive();
+  }
+
+  public async toggleWebXrSession(): Promise<boolean> {
+    if (this.xrSessionActive) {
+      await this.exitWebXrSession();
+      return false;
+    }
+    return this.enterWebXrSession();
+  }
+
+  public async enterWebXrSession(): Promise<boolean> {
+    if (this.disposed || this.xrSessionActive) return this.xrSessionActive;
+    if (!this.renderer?.xr || !this.renderer.setAnimationLoop || !navigator.xr || !this.xrSupported) {
+      this.xrStatusLabel = 'Casque VR non détecté';
+      this.publishTelemetry(true);
+      return false;
+    }
+    if (this.photoMode) {
+      this.setPhotoMode(false);
+    }
+    if (this.mapOpen) {
+      this.setMapOpen(false);
+    }
+    try {
+      const session = await navigator.xr.requestSession('immersive-vr', {
+        optionalFeatures: ['local-floor', 'hand-tracking'],
+      });
+      if (this.disposed) {
+        await session.end().catch(() => {});
+        return false;
+      }
+
+      cancelAnimationFrame(this.frameId);
+      window.clearTimeout(this.frameId);
+
+      this.xrSession = session;
+      this.xrSessionActive = true;
+      this.xrStatusLabel = 'Session VR active (cockpit assis)';
+      this.xrInitialFramesPending = 2;
+      this.xrSeatHeadOffset.set(0, 0, 0);
+      this.xrYawRecenterRad = 0;
+      this.xrStabilizedRigQuat.copy(this.shipQuat);
+      this.xrControllerPrevState = createXrControllerPrevState();
+      this.xrFlightInput = createEmptyXrFlightInput();
+      this.xrVignetteSmoothed = 0;
+      this.xrPrevFrameMs = performance.now();
+      this.lastTime = this.xrPrevFrameMs;
+
+      this.xrPrevShipVisible = this.ship?.group.visible ?? true;
+      if (this.ship) this.ship.group.visible = false;
+      if (this.xrRig) {
+        this.xrRig.add(this.camera);
+        this.camera.position.set(0, 0, 0);
+        this.camera.quaternion.identity();
+        this.xrRig.position.copy(this.shipLocalPos);
+        this.xrRig.quaternion.copy(this.shipQuat);
+      }
+      if (this.vrCockpitFrame) {
+        this.vrCockpitFrame.group.position.set(0, 0, 0);
+        this.vrCockpitFrame.group.visible = this.vrComfortSettings.cockpitFrame;
+      }
+      if (this.vrVignette) {
+        this.vrVignette.update(0);
+      }
+
+      session.addEventListener('end', this.handleXrSessionEnd);
+      this.renderer.xr.enabled = true;
+      this.renderer.xr.setReferenceSpaceType('local');
+      await this.renderer.xr.setSession(session);
+      this.renderer.setAnimationLoop((time, xrFrame) => this.tickXr(time, xrFrame));
+      this.markActive();
+      this.publishTelemetry(true);
+      return true;
+    } catch {
+      this.handleXrSessionEnd();
+      this.xrStatusLabel = 'Impossible de démarrer la session VR';
+      this.publishTelemetry(true);
+      return false;
+    }
+  }
+
+  public async exitWebXrSession(): Promise<void> {
+    if (!this.xrSession) {
+      this.handleXrSessionEnd();
+      return;
+    }
+    try {
+      await this.xrSession.end();
+    } catch {
+      this.handleXrSessionEnd();
+    }
+  }
+
+  private handleXrSessionEnd = (): void => {
+    if (this.xrSession) {
+      this.xrSession.removeEventListener('end', this.handleXrSessionEnd);
+      this.xrSession = null;
+    }
+    const wasActive = this.xrSessionActive;
+    this.xrSessionActive = false;
+    this.xrFlightInput = createEmptyXrFlightInput();
+    this.xrInitialFramesPending = 0;
+    this.xrVignetteSmoothed = 0;
+
+    if (this.vrCockpitFrame) {
+      this.vrCockpitFrame.group.visible = false;
+    }
+    if (this.vrVignette) {
+      this.vrVignette.update(0);
+    }
+    if (this.scene && this.camera && this.camera.parent !== this.scene) {
+      this.scene.add(this.camera);
+    }
+    if (this.ship) {
+      this.ship.group.visible = this.xrPrevShipVisible;
+    }
+    if (this.renderer) {
+      this.renderer.setAnimationLoop?.(null);
+      if (this.renderer.xr) {
+        this.renderer.xr.enabled = false;
+      }
+    }
+    this.xrStatusLabel = this.xrSupported ? 'Casque VR prêt' : 'WebXR indisponible sur ce navigateur';
+
+    if (wasActive && !this.disposed) {
+      this.handleResize();
+      this.camera.fov = this.camFov;
+      this.camera.updateProjectionMatrix();
+      this.lastTime = performance.now();
+      this.lastRenderTime = 0;
+      this.publishTelemetry(true);
+      this.scheduleNextFrame();
+    }
+  };
+
   public setPhotoZoomHandler(cb: ((zoom: number) => void) | null): void {
     this.photoZoomHandler = cb;
   }
@@ -1966,6 +2321,10 @@ export class SpaceEngine {
     return !this.isMobile && this.autoTier >= 3;
   }
 
+  private shouldEnableHighQualityAo(): boolean {
+    return !this.isSoftwareGl && !this.isMobile && this.qualityMode === 'high';
+  }
+
   private applyAutoTier(force = false): void {
     const nextLevel =
       this.qualityMode === 'eco'
@@ -1994,6 +2353,10 @@ export class SpaceEngine {
           this.composer.setPixelRatio(applied);
           this.composer.setSize(w, h);
         }
+        if (this.aoPass) {
+          this.aoPass.enabled = this.shouldEnableHighQualityAo();
+          updateLightweightAoResolution(this.aoPass, w, h, applied);
+        }
       }
     }
 
@@ -2019,6 +2382,11 @@ export class SpaceEngine {
       composer.setSize(width, height);
       composer.addPass(new RenderPass(this.scene, this.camera));
 
+      // Prompt 22: lightweight single-pass AO strictly in high quality on desktop GPUs
+      const ao = createLightweightAoPass(rtW, rtH);
+      ao.enabled = this.shouldEnableHighQualityAo();
+      composer.addPass(ao);
+
       const bloom = new UnrealBloomPass(
         new THREE.Vector2(Math.max(1, width >> bloomShift), Math.max(1, height >> bloomShift)),
         0.16,
@@ -2027,22 +2395,25 @@ export class SpaceEngine {
       );
       composer.addPass(bloom);
       composer.addPass(new OutputPass());
-      return { rt, bloom, composer };
+      return { rt, ao, bloom, composer };
     };
     const preferredSamples = this.qualityMode === 'high' ? (this.isMobile ? 2 : 4) : 2;
     try {
       const built = makeComposer(preferredSamples);
       this.composerTarget = built.rt;
+      this.aoPass = built.ao;
       this.bloomPass = built.bloom;
       this.composer = built.composer;
     } catch {
       try {
         const built = makeComposer(0);
         this.composerTarget = built.rt;
+        this.aoPass = built.ao;
         this.bloomPass = built.bloom;
         this.composer = built.composer;
       } catch {
         this.composer = null;
+        this.aoPass = null;
         this.useComposer = false;
       }
     }
@@ -2089,6 +2460,10 @@ export class SpaceEngine {
         if (this.bloomPass) {
           const bloomShift = this.isMobile ? 2 : 1;
           this.bloomPass.resolution.set(Math.max(1, width >> bloomShift), Math.max(1, height >> bloomShift));
+        }
+        if (this.aoPass) {
+          this.aoPass.enabled = this.shouldEnableHighQualityAo();
+          updateLightweightAoResolution(this.aoPass, width, height, pixelRatio);
         }
       }
     }
@@ -2230,6 +2605,8 @@ export class SpaceEngine {
   public toggleCarrierFighters(): void {
     if (this.hyperspacePhase !== 'idle' || !this.combatWorld || !this.ship) return;
     if (this.shipMetrics.fighterBayCapacity <= 0) return;
+    const fx = this.combatWorld.getSubsystemEffects();
+    if (fx.hangarLaunchBlocked || this.combatWorld.isDisabledCruiser()) return;
     this.combatWorld.toggleCarrierFighters(
       this.shipMetrics.fighterBayCapacity,
       this.shipLocalPos,
@@ -2239,6 +2616,79 @@ export class SpaceEngine {
     );
     this.markActive();
     this.publishTelemetry(true);
+  }
+
+  /** Launch escort corvettes from the cruiser hangar (when hangar integrity > 50%). */
+  public launchHangarCorvettes(): void {
+    if (this.hyperspacePhase !== 'idle' || !this.combatWorld || !this.ship) return;
+    if (this.shipMetrics.fighterBayCapacity <= 0) return;
+    this.combatWorld.launchHangarCorvettes(
+      this.shipMetrics.fighterBayCapacity,
+      this.shipLocalPos,
+      this.shipQuat,
+      this.shipVel,
+      this.ship.hangarBayPoints,
+    );
+    this.markActive();
+    this.publishTelemetry(true);
+  }
+
+  /** Set tactical order for cruiser hangar fighters & corvettes (attack_target / protect_me / return_to_hangar). */
+  public setHangarOrder(order: import('./capitalCombat').HangarOrder): void {
+    if (!this.combatWorld) return;
+    this.combatWorld.setHangarOrder(order);
+    this.markActive();
+    this.publishTelemetry(true);
+  }
+
+  /** Set 3-way capital ship power allocation (weapons / shields / engines = 100%). */
+  public setPowerAllocation(alloc: import('./capitalCombat').PowerAllocation): void {
+    if (!this.combatWorld) return;
+    this.combatWorld.setPowerAllocation(alloc);
+    this.markActive();
+    this.publishTelemetry(true);
+  }
+
+  /** Hold or release the chargeable capital laser (triggers overheat on high heat). */
+  public setChargeLaserHold(holding: boolean): void {
+    if (!this.combatWorld) return;
+    this.combatWorld.setChargeLaserHold(holding);
+    this.markActive();
+  }
+
+  /** Syncs saved per-subsystem integrity into live combat world (on boot or flagship switch). */
+  public setActiveSubsystems(
+    subsystems: import('./shipSubsystems').ShipSubsystems,
+    isCruiser?: boolean,
+  ): void {
+    this.combatWorld?.setSubsystems(
+      subsystems,
+      isCruiser ?? this.shipMetrics.fighterBayCapacity > 0,
+    );
+  }
+
+  /** Syncs the active piloted ship class into CombatWorld for rock-paper-scissors counter bonuses. */
+  public setActiveShipClass(shipClass: import('./enemyShipGenerator').ShipClassId): void {
+    this.combatWorld?.setActiveShipClass(shipClass);
+  }
+
+  /** Dismisses the post-hyperspace-flee summary report overlay. */
+  public dismissFleeReport(): void {
+    this.combatWorld?.dismissFleeReport();
+    this.publishTelemetry(true);
+  }
+
+  /** Updates the current sector name shown inside flee reports. */
+  public setSectorName(name: string): void {
+    this.combatWorld?.setSectorName(name);
+  }
+
+  /** Toggles slow, free emergency repair for a disabled cruiser (restores propulsion & reactor to 20%). */
+  public toggleEmergencyRepair(): boolean {
+    const active = this.combatWorld?.toggleEmergencyRepair() ?? false;
+    this.markActive();
+    this.publishTelemetry(true);
+    return active;
   }
 
   public getOutboxPvpState(): { pvpEnabled: boolean; fireSeq: number; hitSlot: number; hitDmg: number } {
@@ -2356,7 +2806,7 @@ export class SpaceEngine {
     if (this.hyperspacePhase !== 'idle' || !this.systemManager) return;
     const targets = this.systemManager.getSelectableTargets(
       this.floatingOrigin,
-      this.camera.position,
+      this.getWorldCameraPos(),
       this.selectedTargetId,
     );
     if (targets.length === 0) return;
@@ -2445,6 +2895,252 @@ export class SpaceEngine {
     this.publishTelemetry(true);
   }
 
+  public getSeedInt(): number {
+    return this.seedInt;
+  }
+
+  /**
+   * Switches player control to another ship in 1.2 s (< 3 s) and leaves the departed ship
+   * physically in 3D space so it follows or holds its configured distance.
+   */
+  public startQuickShipSwitch(
+    from: EscortShipDescriptor,
+    to: EscortShipDescriptor,
+    onSwap?: () => void,
+  ): boolean {
+    if (this.hyperspacePhase !== 'idle' || this.transferState.active) return false;
+    if (from.shipId === to.shipId) return false;
+    this.transferPendingSwap = { from, to, onSwap };
+    this.transferState = startShipTransfer(from.shipId, to.shipId, to.name);
+    this.audio.playShipTransfer();
+    this.markActive();
+    this.publishTelemetry(true);
+    return true;
+  }
+
+  public setEscortBehavior(behavior: EscortBehavior): void {
+    this.escortBehavior = behavior;
+    this.fleetEscorts?.setBehavior(behavior);
+    this.publishTelemetry(true);
+  }
+
+  public setEscortDistance(distanceM: number): void {
+    this.escortDistanceM = clampEscortDistance(distanceM);
+    this.fleetEscorts?.setDistance(this.escortDistanceM);
+    this.publishTelemetry(true);
+  }
+
+  public syncEscortRoster(ships: EscortShipDescriptor[], activeShipId: string): void {
+    if (!this.fleetEscorts) {
+      this.pendingEscortRoster = { ships, activeShipId };
+      return;
+    }
+    this.fleetEscorts.syncRoster(ships, activeShipId, this.shipLocalPos, this.shipQuat);
+  }
+
+  public startCruiserCall(spec: CallableCruiserSpec, chargeDurationSec?: number): boolean {
+    if (this.cruiserCallState.phase === 'charging' || this.hyperspacePhase !== 'idle') return false;
+    this.cruiserCallState = startCruiserCallState(spec, chargeDurationSec);
+    this.fleetEscorts?.updateBeacon(true, 0, this.shipLocalPos, this.shipQuat);
+    this.audio.startCruiserCallCharge(this.cruiserCallState.chargeDurationSec);
+    this.markActive();
+    this.publishTelemetry(true);
+    return true;
+  }
+
+  public cancelCruiserCall(reason = 'Appel du croiseur interrompu.'): boolean {
+    if (this.cruiserCallState.phase !== 'charging') return false;
+    this.cruiserCallState = interruptCruiserCallState(this.cruiserCallState, reason);
+    this.fleetEscorts?.updateBeacon(false, 0, this.shipLocalPos, this.shipQuat);
+    this.audio.playCruiserCallAbort();
+    this.markActive();
+    this.publishTelemetry(true);
+    return true;
+  }
+
+  private stepFleetOps(dt: number): void {
+    // 1. Fast ship transfer (< 3 s)
+    if (this.transferState.active) {
+      const res = tickShipTransfer(this.transferState, dt);
+      this.transferState = res.state;
+
+      // Subtle cockpit transfer pulse
+      this.hyperspaceFlash = Math.max(
+        this.hyperspaceFlash,
+        Math.sin(Math.min(1, res.progress) * Math.PI) * 0.22,
+      );
+
+      if (res.shouldSwap && this.transferPendingSwap) {
+        const pending = this.transferPendingSwap;
+        this.transferPendingSwap = null;
+        const oldPos = this.shipLocalPos.clone();
+        const oldQuat = this.shipQuat.clone();
+        const oldVel = this.shipVel.clone();
+
+        // Check if target ship is already physically floating nearby
+        const existingTarget = this.fleetEscorts?.getUnitTransform(pending.to.shipId) ?? null;
+
+        // Place departed ship at exact last world transform so it seamlessly stays behind
+        this.fleetEscorts?.spawnDepartedShip(pending.from, oldPos, oldQuat, oldVel);
+        this.fleetEscorts?.removeUnit(pending.to.shipId);
+
+        if (existingTarget) {
+          this.shipLocalPos.copy(existingTarget.pos);
+          this.shipQuat.copy(existingTarget.quat);
+          this.shipVel.copy(existingTarget.vel);
+        } else {
+          // Offset player cleanly beside the departed ship so hulls never intersect
+          _vecRight.set(1, 0, 0).applyQuaternion(oldQuat);
+          this.shipLocalPos.copy(oldPos).addScaledVector(_vecRight, 88);
+        }
+
+        if (this.ship) {
+          this.ship.group.position.copy(this.shipLocalPos);
+          this.ship.group.quaternion.copy(this.shipQuat);
+        }
+        pending.onSwap?.();
+        if (this.cameraMode === 'chase') {
+          const lookFwd = Math.max(65, this.shipMetrics.lengthMeters * 3.5);
+          this.camRelPos
+            .set(0, this.shipMetrics.camUp, this.shipMetrics.camBack)
+            .applyQuaternion(this.shipQuat);
+          this.camRelLook
+            .set(0, this.shipMetrics.camLookUp, -lookFwd)
+            .applyQuaternion(this.shipQuat);
+          this.camPos.copy(this.shipLocalPos).add(this.camRelPos);
+          this.camLook.copy(this.shipLocalPos).add(this.camRelLook);
+        }
+        this.publishTelemetry(true);
+      }
+
+      if (res.completed) {
+        this.publishTelemetry(true);
+      }
+    }
+
+    // 2. Cruiser call charge (20 s, interruptible) & hyperspace arrival
+    if (this.cruiserCallState.phase === 'charging' || this.cruiserCallState.phase === 'arriving') {
+      const prevPhase = this.cruiserCallState.phase;
+      const tick = tickCruiserCall(this.cruiserCallState, dt);
+      this.cruiserCallState = tick.state;
+
+      if (this.cruiserCallState.phase === 'charging') {
+        const p =
+          this.cruiserCallState.elapsedSec /
+          Math.max(1, this.cruiserCallState.chargeDurationSec);
+        this.fleetEscorts?.updateBeacon(true, p, this.shipLocalPos, this.shipQuat);
+      }
+
+      if (tick.justArrived && this.cruiserCallState.target) {
+        this.fleetEscorts?.triggerCruiserArrival(
+          this.cruiserCallState.target,
+          this.shipLocalPos,
+          this.shipQuat,
+          this.cruiserCallState.arrivalDurationSec,
+        );
+        this.audio.playCruiserArrival();
+        this.weaponShake = Math.max(this.weaponShake, 0.34);
+        this.hyperspaceFlash = Math.max(this.hyperspaceFlash, 0.42);
+        this.publishTelemetry(true);
+      } else if (tick.arrivalFxDone && prevPhase === 'arriving') {
+        this.publishTelemetry(true);
+      }
+    }
+
+    // 3. Step live 3D escort ships (follow / hold_distance)
+    if (this.fleetEscorts && this.hyperspacePhase === 'idle') {
+      this.fleetEscorts.update(dt, this.shipLocalPos, this.shipQuat, this.shipVel);
+    }
+  }
+
+  private buildFleetOpsTelemetry(): FleetOpsTelemetry {
+    const c = this.cruiserCallState;
+    const rem =
+      c.phase === 'charging'
+        ? Math.max(0, c.chargeDurationSec - c.elapsedSec)
+        : 0;
+    const cruiserPresent = Boolean(
+      this.fleetEscorts?.getUnitsSummary().some((u) => u.isCapital),
+    );
+    return {
+      transferActive: this.transferState.active,
+      transferProgress: this.transferState.active
+        ? this.transferState.elapsedSec / Math.max(0.1, this.transferState.durationSec)
+        : 0,
+      transferTargetName: this.transferState.targetName,
+      escortBehavior: this.escortBehavior,
+      escortDistanceM: this.escortDistanceM,
+      escortCount: this.fleetEscorts?.getUnitCount() ?? 0,
+      cruiserCallPhase: c.phase,
+      cruiserCallRemainingSec: rem,
+      cruiserCallDurationSec: c.chargeDurationSec,
+      cruiserCallName: c.target?.name ?? '',
+      cruiserCallNotice: c.notice,
+      cruiserPresent,
+    };
+  }
+
+  private appendEscortMarkers(base: TacticalScreenMarker[]): TacticalScreenMarker[] {
+    if (!this.fleetEscorts || !this.camera) return base;
+    const units = this.fleetEscorts.getUnitsSummary();
+    const beaconPos = this.fleetEscorts.getBeaconPosition();
+    if (units.length === 0 && !beaconPos) return base;
+
+    const out = base.slice();
+    if (beaconPos) {
+      const proj = this.projectTargetWithEdge(beaconPos);
+      const dist = beaconPos.distanceTo(this.shipLocalPos);
+      const rem = Math.max(
+        0,
+        this.cruiserCallState.chargeDurationSec - this.cruiserCallState.elapsedSec,
+      );
+      out.push({
+        id: 'cruiser-beacon',
+        kind: 'ally_fighter',
+        label: this.cruiserCallState.target?.name ?? 'Croiseur',
+        classTag: `ARRIVÉE ${rem.toFixed(0)}s`,
+        distanceLabel: formatDistance(dist),
+        onScreen: proj.onScreen,
+        screenX: proj.x,
+        screenY: proj.y,
+        edgeX: proj.edgeX,
+        edgeY: proj.edgeY,
+        angleDeg: proj.angleDeg,
+        hpRatio:
+          this.cruiserCallState.elapsedSec /
+          Math.max(1, this.cruiserCallState.chargeDurationSec),
+        shieldRatio: 1,
+        isLocked: false,
+        isCapital: true,
+        colorHex: '#38bdf8',
+      });
+    }
+
+    for (let i = 0; i < units.length; i++) {
+      const u = units[i];
+      const proj = this.projectTargetWithEdge(u.pos);
+      out.push({
+        id: `escort:${u.id}`,
+        kind: 'ally_fighter',
+        label: u.name,
+        classTag: this.escortBehavior === 'follow' ? 'SUIT' : `${this.escortDistanceM}m`,
+        distanceLabel: formatDistance(u.distToPlayer),
+        onScreen: proj.onScreen,
+        screenX: proj.x,
+        screenY: proj.y,
+        edgeX: proj.edgeX,
+        edgeY: proj.edgeY,
+        angleDeg: proj.angleDeg,
+        hpRatio: Math.max(0, Math.min(1, u.hullPct / 100)),
+        shieldRatio: 1,
+        isLocked: false,
+        isCapital: u.isCapital,
+        colorHex: u.isCapital ? '#38bdf8' : '#34d399',
+      });
+    }
+    return out;
+  }
+
   /** Smoothly rotates the spacecraft nose onto the currently selected target (celestial or ally). */
   public alignToTarget(): void {
     if (this.hyperspacePhase !== 'idle' || !this.selectedTargetId) return;
@@ -2490,7 +3186,7 @@ export class SpaceEngine {
     }
     return this.systemManager.findTargetById(
       this.floatingOrigin,
-      this.camera.position,
+      this.getWorldCameraPos(),
       this.selectedTargetId,
     );
   }
@@ -2509,6 +3205,10 @@ export class SpaceEngine {
    * Launches a cinematic 3-phase hyperspace jump to the currently targeted ally, star, planet, or moon.
    */
   public triggerHyperspaceJump(): void {
+    const subFx = this.combatWorld?.getSubsystemEffects();
+    if (subFx?.hyperspaceBlocked || this.combatWorld?.isDisabledCruiser()) {
+      return;
+    }
     if (this.combatWorld?.isInCombat()) {
       this.combatWorld.openFleeConfirm();
       this.markActive();
@@ -2517,6 +3217,9 @@ export class SpaceEngine {
     }
     const ally = this.resolveSelectedAlly();
     if (ally && this.hyperspacePhase === 'idle' && (ally.sameSystem || ally.hasCoords)) {
+      if (this.cruiserCallState.phase === 'charging') {
+        this.cancelCruiserCall('Appel interrompu : saut d’hyperspace engagé.');
+      }
       this.hyperspaceAllyTarget = ally;
       this.hyperspaceTarget = null;
       this.hyperspacePhase = 'charge';
@@ -2537,6 +3240,9 @@ export class SpaceEngine {
     const target = this.resolveSelectedTarget();
     if (!this.canJumpToTarget(target) || !target) return;
 
+    if (this.cruiserCallState.phase === 'charging') {
+      this.cancelCruiserCall('Appel interrompu : saut d’hyperspace engagé.');
+    }
     this.hyperspaceAllyTarget = null;
     this.hyperspaceTarget = target;
     this.hyperspacePhase = 'charge';
@@ -2759,10 +3465,11 @@ export class SpaceEngine {
           diffMeters(res.closestBody.coords, this.floatingOrigin, _tmpDiff);
           const box = 1500;
           const wrap = (v: number) => ((v % box) + box) % box;
+          const worldCam = this.getWorldCameraPos();
           (this.gasCloudPuffsMat.uniforms.uOriginMod.value as THREE.Vector3).set(
-            wrap(this.camera.position.x - _tmpDiff.x),
-            wrap(this.camera.position.y - _tmpDiff.y),
-            wrap(this.camera.position.z - _tmpDiff.z),
+            wrap(worldCam.x - _tmpDiff.x),
+            wrap(worldCam.y - _tmpDiff.y),
+            wrap(worldCam.z - _tmpDiff.z),
           );
           (this.gasCloudPuffsMat.uniforms.uSunDir.value as THREE.Vector3).copy(this.currentSunDir);
           (this.gasCloudPuffsMat.uniforms.uPlanetUp.value as THREE.Vector3).copy(
@@ -3109,8 +3816,157 @@ export class SpaceEngine {
     }
   }
 
+  private tickXr(time: number, _xrFrame?: XRFrame): void {
+    if (this.disposed || !this.renderer || !this.xrSessionActive) return;
+
+    const now = time > 0 ? time : performance.now();
+    const rawDt = this.xrPrevFrameMs > 0 ? (now - this.xrPrevFrameMs) / 1000 : 1 / 72;
+    this.xrPrevFrameMs = now;
+    this.lastTime = now;
+    this.lastRenderTime = now;
+    const dt = Math.min(0.05, Math.max(0.001, rawDt));
+    this.elapsed += dt;
+
+    if (this.xrSession) {
+      mapXrGamepadsToFlightInput(
+        this.xrSession.inputSources,
+        this.xrControllerPrevState,
+        { snapTurn: this.vrComfortSettings.snapTurn, snapAngleDeg: 30, deadzone: 0.16 },
+        dt,
+        this.xrFlightInput,
+      );
+      if (this.xrFlightInput.recenter) {
+        this.recenterWebXrSeat();
+      }
+      if (this.xrFlightInput.cycleTarget) {
+        this.cycleEnemyTarget();
+      }
+      if (this.xrFlightInput.cycleWeapon) {
+        this.cycleWeapon();
+      }
+      if (this.xrFlightInput.fireMissile) {
+        this.queuedMissileFire = true;
+      }
+      if (this.xrFlightInput.snapTurnRad !== 0) {
+        _xrSnapQuat.setFromAxisAngle(_xrSnapAxis, this.xrFlightInput.snapTurnRad);
+        this.shipQuat.multiply(_xrSnapQuat).normalize();
+      }
+      if (this.xrFlightInput.active) {
+        this.markActive();
+      }
+    }
+
+    const t0 = performance.now();
+    this.lastDt = dt;
+    if (this.hyperspacePhase !== 'idle') {
+      this.stepHyperspace(dt);
+    } else {
+      this.stepPhysics(dt);
+    }
+
+    this.updateXrCockpitPose(dt);
+    const worldCam = this.getWorldCameraPos();
+    this.env.skyGroup.position.copy(worldCam);
+    this.gasDiveMesh.position.copy(worldCam);
+    this.gasCloudPuffs.position.copy(worldCam);
+    this.atmoSkyMesh.position.copy(worldCam);
+
+    if (this.renderer instanceof THREE.WebGLRenderer) {
+      this.env.bakeIfNeeded(this.renderer);
+    }
+    const t1 = performance.now();
+
+    this.updateSystemState();
+    this.stepRemoteAllyVisuals(dt);
+    const t2 = performance.now();
+
+    this.stepCombat(dt);
+    this.stepFleetOps(dt);
+    const t3 = performance.now();
+
+    this.emitReticleFrame();
+
+    this.keyLight.target.position.copy(this.shipLocalPos);
+    this.keyLight.position.copy(this.shipLocalPos).addScaledVector(this.currentSunDir, 180);
+    this.rimLight.target.position.copy(this.shipLocalPos);
+    this.rimLight.position.copy(this.shipLocalPos).addScaledVector(this.currentSunDir, -110);
+    this.rimLight.position.y += 42;
+    this.bellyFill.target.position.copy(this.shipLocalPos);
+    this.bellyFill.position.copy(this.shipLocalPos).addScaledVector(this.currentSunDir, -35);
+    this.bellyFill.position.y -= 130;
+
+    if (this.renderer.info) {
+      this.renderer.info.reset();
+    }
+
+    // Stereo WebXR requires direct renderer.render (EffectComposer is bypassed during VR).
+    this.renderer.render(this.scene, this.camera);
+    const t4 = performance.now();
+
+    this.emaPhysicsMs = this.emaPhysicsMs * 0.88 + (t1 - t0) * 0.12;
+    this.emaPlanetsMs = this.emaPlanetsMs * 0.88 + (t2 - t1) * 0.12;
+    this.emaCombatMs = this.emaCombatMs * 0.88 + (t3 - t2) * 0.12;
+    this.emaRenderMs = this.emaRenderMs * 0.88 + (t4 - t3) * 0.12;
+
+    if (now - this.lastTelemetryTime > 160) {
+      this.publishTelemetry(false);
+      this.lastTelemetryTime = now;
+    }
+  }
+
+  private updateXrCockpitPose(dt: number): void {
+    if (!this.xrRig) return;
+
+    // Seated cockpit anchor inside active ship
+    _xrCockpitAnchor
+      .set(0, this.shipMetrics.cockpitY, -0.45 * this.shipMetrics.scale)
+      .applyQuaternion(this.shipQuat)
+      .add(this.shipLocalPos);
+
+    computeSeatedHorizonRotation(
+      this.shipQuat,
+      this.xrYawRecenterRad,
+      this.vrComfortSettings.horizonLock,
+      this.xrStabilizedRigQuat,
+      dt,
+      _xrRigQuatTarget,
+    );
+    this.xrStabilizedRigQuat.copy(_xrRigQuatTarget);
+
+    if (this.xrInitialFramesPending > 0) {
+      this.xrInitialFramesPending -= 1;
+      if (this.xrInitialFramesPending === 0) {
+        this.recenterWebXrSeat();
+      }
+    }
+
+    _xrSeatOffsetWorld.copy(this.xrSeatHeadOffset).applyQuaternion(_xrRigQuatTarget);
+    this.xrRig.position.copy(_xrCockpitAnchor).sub(_xrSeatOffsetWorld);
+    this.xrRig.quaternion.copy(_xrRigQuatTarget);
+    this.xrRig.updateMatrixWorld(true);
+
+    this.camPos.copy(_xrCockpitAnchor);
+
+    if (this.vrCockpitFrame) {
+      this.vrCockpitFrame.group.position.copy(this.xrSeatHeadOffset);
+      this.vrCockpitFrame.group.visible = this.vrComfortSettings.cockpitFrame;
+    }
+
+    if (this.vrVignette) {
+      const vigTarget = computeComfortVignetteIntensity({
+        vignetteLevel: this.vrComfortSettings.vignetteLevel,
+        angularSpeedRad: Math.hypot(this.angVel.x, this.angVel.y),
+        rollSpeedRad: Math.abs(this.angVel.z),
+        boosting: this.currentCruiseBlend > 0.3 || this.xrFlightInput.boost,
+        inHyperspace: this.hyperspacePhase !== 'idle',
+      });
+      this.xrVignetteSmoothed = THREE.MathUtils.damp(this.xrVignetteSmoothed, vigTarget, 8.5, dt);
+      this.vrVignette.update(this.xrVignetteSmoothed);
+    }
+  }
+
   private tick(): void {
-    if (this.disposed || !this.renderer || this.tabHidden || this.mapOpen) return;
+    if (this.disposed || !this.renderer || this.tabHidden || this.mapOpen || this.xrSessionActive) return;
 
     const now = performance.now();
     // Thermal-aware FPS pacing: 30 FPS in Eco, 60 FPS in High, adaptive 36–60 FPS in Auto
@@ -3205,6 +4061,7 @@ export class SpaceEngine {
             if (this.composer && this.useComposer) {
               this.composer.setPixelRatio(applied);
               this.composer.setSize(w, h);
+              updateLightweightAoResolution(this.aoPass, w, h, applied);
             }
           }
           if (tierChanged) {
@@ -3272,6 +4129,7 @@ export class SpaceEngine {
     const t2 = performance.now();
 
     this.stepCombat(dt);
+    this.stepFleetOps(dt);
     const t3 = performance.now();
 
     // Push 60 FPS reticle/gimbal/lead-pip/brackets directly to canvas overlay (zero React lag, zero 1-frame camera lag)
@@ -3372,7 +4230,8 @@ export class SpaceEngine {
     const fireLaser =
       this.keys.has('KeyG') ||
       this.mouseFireLaser ||
-      Boolean(this.touchInput.fireLaser);
+      Boolean(this.touchInput.fireLaser) ||
+      (this.xrSessionActive && this.xrFlightInput.fireLaser);
     const fireMissile = this.queuedMissileFire || Boolean(this.touchInput.fireMissile);
     this.queuedMissileFire = false;
 
@@ -3409,6 +4268,10 @@ export class SpaceEngine {
       }
     }
 
+    const friendlyCruiserUnit = this.fleetEscorts
+      ?.getUnitsSummary()
+      .find((u) => u.isCapital);
+
     this.lastCombatTelemetry = this.combatWorld.update({
       dt,
       shipPos: this.shipLocalPos,
@@ -3427,9 +4290,10 @@ export class SpaceEngine {
       inHyperspace: this.hyperspacePhase !== 'idle',
       planetCtx: this.buildPlanetAtmoCtx(),
       pvpTargets: this.pvpTargetsScratch,
+      friendlyCruiserPos: friendlyCruiserUnit ? friendlyCruiserUnit.pos : null,
     });
     const combatShake = this.combatWorld.consumeCameraShake();
-    if (combatShake > 0) {
+    if (combatShake > 0 && !(this.xrSessionActive && this.vrComfortSettings.reduceMotionFx)) {
       this.weaponShake = Math.min(0.42, Math.max(this.weaponShake, combatShake));
     }
 
@@ -3437,7 +4301,8 @@ export class SpaceEngine {
       const shieldVisible =
         !this.combatWorld.isDestroyed() &&
         this.hyperspacePhase === 'idle' &&
-        this.cameraMode !== 'cockpit';
+        this.cameraMode !== 'cockpit' &&
+        !this.xrSessionActive;
       this.playerShieldRig.mesh.position.copy(this.shipLocalPos);
       this.playerShieldRig.mesh.quaternion.copy(this.shipQuat);
       this.playerShieldRig.update(
@@ -3469,15 +4334,24 @@ export class SpaceEngine {
       (this.keys.has('ControlLeft') || this.keys.has('ControlRight') || this.keys.has('KeyC') ? 1 : 0);
     const keyRoll = (this.keys.has('KeyQ') ? 1 : 0) - (this.keys.has('KeyE') ? 1 : 0);
 
-    const fwd = THREE.MathUtils.clamp(keyFwd + this.touchInput.moveY, -1, 1);
-    const right = THREE.MathUtils.clamp(keyRight + this.touchInput.moveX, -1, 1);
-    const up = THREE.MathUtils.clamp(keyUp + this.touchInput.vertical, -1, 1);
+    const xrFwd = this.xrSessionActive ? this.xrFlightInput.moveY : 0;
+    const xrRight = this.xrSessionActive ? this.xrFlightInput.moveX : 0;
+    const xrUp = this.xrSessionActive ? this.xrFlightInput.vertical : 0;
+    const xrBrake = this.xrSessionActive && this.xrFlightInput.brake;
+    const xrBoost = this.xrSessionActive && this.xrFlightInput.boost;
+    const xrYaw = this.xrSessionActive ? this.xrFlightInput.yaw : 0;
+    const xrPitch = this.xrSessionActive ? this.xrFlightInput.pitch : 0;
+
+    const fwd = THREE.MathUtils.clamp(keyFwd + this.touchInput.moveY + xrFwd, -1, 1);
+    const right = THREE.MathUtils.clamp(keyRight + this.touchInput.moveX + xrRight, -1, 1);
+    const up = THREE.MathUtils.clamp(keyUp + this.touchInput.vertical + xrUp, -1, 1);
     const roll = THREE.MathUtils.clamp(keyRoll + this.touchInput.roll, -1, 1);
 
-    const brake = this.keys.has('KeyX') || this.touchInput.brake;
+    const brake = this.keys.has('KeyX') || this.touchInput.brake || xrBrake;
     this.brakeActive = brake;
 
-    const shiftCruise = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.touchInput.boost;
+    const shiftCruise =
+      this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.touchInput.boost || xrBoost;
     const fastModeActive = (this.speedMode === 'fast' || this.cruiseToggle || shiftCruise) && !brake;
     const cruiseActive = fastModeActive;
 
@@ -3495,12 +4369,12 @@ export class SpaceEngine {
 
     // Significantly calmer, progressive touch steering gain for surgical control
     const yawInput = THREE.MathUtils.clamp(
-      this.dragYawInput * 8.2 + pYaw * 0.78 + this.touchInput.steerYaw * 0.56 + (this.gyroEnabled ? this.gyroYaw * 0.72 : 0),
+      this.dragYawInput * 8.2 + pYaw * 0.78 + this.touchInput.steerYaw * 0.56 + (this.gyroEnabled ? this.gyroYaw * 0.72 : 0) + xrYaw * 0.92,
       -1.25,
       1.25,
     );
     const pitchInput = THREE.MathUtils.clamp(
-      this.dragPitchInput * 8.2 + pPitch * 0.72 + this.touchInput.steerPitch * 0.50 + (this.gyroEnabled ? this.gyroPitch * 0.68 : 0),
+      this.dragPitchInput * 8.2 + pPitch * 0.72 + this.touchInput.steerPitch * 0.50 + (this.gyroEnabled ? this.gyroPitch * 0.68 : 0) + xrPitch * 0.88,
       -1.25,
       1.25,
     );
@@ -3723,9 +4597,11 @@ export class SpaceEngine {
         this.combatWorld.setAutoPursuitActive(false);
       }
     } else {
-      // 1. Crisp, responsive angular steering with tight stop damping (scaled by ship upgrades)
-      const angRate = (cruiseActive ? 0.98 : 1.48) * this.shipStats.turnMult;
-      const rollRate = 1.32 * this.shipStats.turnMult;
+      // 1. Crisp, responsive angular steering with tight stop damping (scaled by ship upgrades & cockpit state)
+      const subTurnMult = this.combatWorld?.getSubsystemEffects().turnMult ?? 1;
+      const pwrTurnMult = this.combatWorld?.getPowerEngineMultipliers().turnMult ?? 1;
+      const angRate = (cruiseActive ? 0.98 : 1.48) * this.shipStats.turnMult * subTurnMult * pwrTurnMult;
+      const rollRate = 1.32 * this.shipStats.turnMult * subTurnMult * pwrTurnMult;
       const pitchLambda = Math.abs(pitchInput) < 0.02 ? 12.5 : 10.5;
       const yawLambda = Math.abs(yawInput) < 0.02 ? 12.5 : 10.5;
       this.angVel.x = THREE.MathUtils.damp(this.angVel.x, pitchInput * angRate, pitchLambda, dt);
@@ -4022,13 +4898,22 @@ export class SpaceEngine {
       return Math.min(SAFE_FINITE_SPEED_GUARD, base * rampBoost);
     };
 
+    const subFxFlight = this.combatWorld?.getSubsystemEffects();
+    const pwrThrustMult = this.combatWorld?.getPowerEngineMultipliers().thrustMult ?? 1;
+    const subThrustMult = this.combatWorld?.isDisabledCruiser()
+      ? 0
+      : (subFxFlight?.thrustMult ?? 1) * pwrThrustMult;
+    const subSpeedMult = this.combatWorld?.isDisabledCruiser()
+      ? 0
+      : (subFxFlight?.maxSpeedMult ?? 1);
+
     const combatCap = inActiveCombat ? (combatFleeActive ? 620 : 480) : Infinity;
     const slowFlightCap = Math.min(
       SLOW_MODE_MAX_SPEED,
       this.inGasGiant ? 850 : Infinity,
       proximitySpeedCap,
       combatCap,
-    );
+    ) * subSpeedMult;
 
     const safeApproachCap = minSolidApproach < Infinity ? Math.max(220, minSolidApproach * 0.55) : Infinity;
     const combinedApproachCap = Math.min(safeApproachCap, destApproachCap);
@@ -4037,7 +4922,7 @@ export class SpaceEngine {
     const keyboardFastTargetSpeed = Math.min(
       SAFE_FINITE_SPEED_GUARD,
       900 * Math.exp(this.fastThrustHoldSec * 0.92) * Math.max(0.4, this.throttleLimit),
-    );
+    ) * subSpeedMult;
     const maxSpeed = fastModeActive && !inActiveCombat
       ? Math.min(
           SAFE_FINITE_SPEED_GUARD,
@@ -4134,7 +5019,7 @@ export class SpaceEngine {
               : targetStickSpeed <= 260
                 ? 1.45
                 : 1.35;
-        const dampRate = baseLambda * this.shipStats.accelMult * (isSlowing || fastModeActive ? 1.0 : proximityAccelMult);
+        const dampRate = baseLambda * this.shipStats.accelMult * subThrustMult * (isSlowing || fastModeActive ? 1.0 : proximityAccelMult);
         this.shipVel.x = THREE.MathUtils.damp(this.shipVel.x, _vecWish.x, dampRate, dt);
         this.shipVel.y = THREE.MathUtils.damp(this.shipVel.y, _vecWish.y, dampRate, dt);
         this.shipVel.z = THREE.MathUtils.damp(this.shipVel.z, _vecWish.z, dampRate, dt);
@@ -4159,11 +5044,11 @@ export class SpaceEngine {
       }
     } else {
       const maneuverAccel =
-        (fastModeActive ? 140 : 95) * this.throttleLimit * this.shipStats.accelMult * proximityAccelMult;
+        (fastModeActive ? 140 : 95) * this.throttleLimit * this.shipStats.accelMult * subThrustMult * proximityAccelMult;
       const dynamicAccel = Math.max(maneuverAccel, maxSpeed * 1.15);
       const thrustAccel = fastModeActive && !inActiveCombat ? dynamicAccel : maneuverAccel;
       const strafeAccel =
-        60 * this.throttleLimit * this.shipStats.accelMult * proximityAccelMult;
+        60 * this.throttleLimit * this.shipStats.accelMult * subThrustMult * proximityAccelMult;
 
       _vecWish.set(0, 0, 0);
       _vecWish.addScaledVector(_vecForward, effectiveFwd * thrustAccel);
@@ -4335,6 +5220,7 @@ export class SpaceEngine {
       addMetersInPlace(this.floatingOrigin, ox, oy, oz);
       this.shipLocalPos.set(0, 0, 0);
       this.combatWorld?.shiftOrigin(ox, oy, oz);
+      this.fleetEscorts?.shiftOrigin(ox, oy, oz);
       for (const vis of this.allyVisuals.values()) {
         if (vis.initialized) {
           vis.smoothPos.x -= ox;
@@ -4418,6 +5304,10 @@ export class SpaceEngine {
   }
 
   private updateCamera(dt: number): void {
+    if (this.xrSessionActive) {
+      this.updateXrCockpitPose(dt);
+      return;
+    }
     const speed = this.shipVel.length();
     const speedNorm = Math.min(1, Math.log10(1 + speed) / 4.8);
 
@@ -4625,10 +5515,11 @@ export class SpaceEngine {
     const fmt = formatSpeed(speed);
 
     const sysKey = this.systemManager.currentSpec.key;
+    const worldCamPos = this.getWorldCameraPos();
     if (force || sysKey !== this.lastDestSystemKey || now - this.lastDestRefreshTime > 550) {
       const allTargets = this.systemManager.getSelectableTargets(
         this.floatingOrigin,
-        this.camera.position,
+        worldCamPos,
         this.selectedTargetId,
       );
       this.cachedDestinations = allTargets.map((t) => ({
@@ -4648,7 +5539,7 @@ export class SpaceEngine {
       !allyTarget && this.selectedTargetId
         ? this.systemManager.findTargetById(
             this.floatingOrigin,
-            this.camera.position,
+            worldCamPos,
             this.selectedTargetId,
             true,
           )
@@ -4850,7 +5741,14 @@ export class SpaceEngine {
       isCarrier: this.shipMetrics.isCarrier,
       autoSlowdown: this.autoSlowdownActive,
       nearEntityMode: this.nearEntityMode,
+      fleetOps: this.buildFleetOpsTelemetry(),
       perf: this.lastPerfMetrics,
+      webXr: {
+        supported: this.xrSupported,
+        active: this.xrSessionActive,
+        statusLabel: this.xrStatusLabel,
+        comfort: { ...this.vrComfortSettings },
+      },
     });
   }
 
@@ -4890,7 +5788,7 @@ export class SpaceEngine {
       !allyTarget && this.selectedTargetId
         ? this.systemManager.findTargetById(
             this.floatingOrigin,
-            this.camera.position,
+            this.getWorldCameraPos(),
             this.selectedTargetId,
             true,
           )
@@ -4957,7 +5855,7 @@ export class SpaceEngine {
     frame.weaponHeat = c?.weaponHeat ?? 0;
     frame.hitMarkerAlpha = c?.hitMarkerAlpha ?? 0;
     frame.thrustRampRatio = Math.min(1, this.continuousThrustSec / 28);
-    frame.combatMarkers = c?.markers ?? [];
+    frame.combatMarkers = this.appendEscortMarkers(c?.markers ?? []);
     frame.allyMarkers = this.computeAllyScreenMarkers();
 
     this.onReticleFrame(frame);
@@ -5248,7 +6146,7 @@ export class SpaceEngine {
         vis.sprite.visible = false;
       } else {
         vis.sprite.visible = true;
-        const renderDist = vis.smoothPos.distanceTo(this.camera.position);
+        const renderDist = vis.smoothPos.distanceTo(this.getWorldCameraPos());
         const glowScale = Math.min(110, Math.max(3.2, renderDist * 0.014));
         vis.sprite.scale.setScalar(glowScale);
         vis.spriteMat.opacity = realDist < 1500 ? 0.48 : 0.76;
@@ -5335,11 +6233,20 @@ export class SpaceEngine {
 
   public dispose(): void {
     this.disposed = true;
+    if (this.xrSession) {
+      this.xrSession.removeEventListener('end', this.handleXrSessionEnd);
+      void this.xrSession.end().catch(() => {});
+      this.xrSession = null;
+    }
+    this.xrSessionActive = false;
     cancelAnimationFrame(this.frameId);
     window.clearTimeout(this.frameId);
     this.unbindEvents();
+    this.vrCockpitFrame?.dispose();
+    this.vrVignette?.dispose();
     this.audio.dispose();
     this.playerShieldRig?.dispose();
+    this.fleetEscorts?.dispose();
     this.combatWorld?.dispose();
     this.hyperspaceFx?.dispose();
     this.systemManager?.dispose();
@@ -5358,9 +6265,12 @@ export class SpaceEngine {
     this.env?.dispose();
     this.textures?.dispose();
     this.envTexture?.dispose();
+    this.aoPass?.dispose();
+    this.aoPass = null;
     this.composer?.dispose();
     this.composerTarget?.dispose();
     if (this.renderer) {
+      this.renderer.setAnimationLoop?.(null);
       this.renderer.domElement.remove();
       this.renderer.dispose();
       this.renderer = null;

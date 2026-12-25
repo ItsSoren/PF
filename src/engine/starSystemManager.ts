@@ -20,6 +20,7 @@ import {
 import {
   DISTANT_GALAXIES,
   generateGalacticStars,
+  generateSectorProfile,
   generateStarSystem,
   getSpectralTempK,
   systemCellKey,
@@ -244,10 +245,12 @@ void main() {
     spikes = (spikeX + spikeY) * vBright * 0.36;
   }
 
-  float hdrBoost = 1.0 + vBright * 0.62;
-  vec3 col = (vColor * (halo * 0.78 + spikes) + vec3(1.0) * core * 0.84) * hdrBoost;
-  float alpha = clamp((halo * 0.84 + core * 0.56 + spikes * 0.72) * vTwinkle, 0.0, 1.0);
+  float hdrBoost = 1.0 + vBright * 0.92;
+  vec3 col = (vColor * (halo * 0.62 + spikes * 0.85) + vec3(1.0) * core * 0.95) * hdrBoost;
+  float alpha = clamp((halo * 0.72 + core * 0.58 + spikes * 0.65) * vTwinkle, 0.0, 1.0);
   gl_FragColor = vec4(col * alpha, alpha);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }
 `;
 
@@ -376,23 +379,25 @@ void main() {
   float ndv = clamp(dot(normalize(vWorldNormal), normalize(vViewDir)), 0.0, 1.0);
   float limb = pow(ndv, 0.44);
 
-  // Blazing HDR incandescent photosphere (rich convective contrast + golden fiery limb darkening)
-  vec3 whiteHot = mix(uCoreColor, vec3(1.0, 0.99, 0.94), 0.80) * 1.92;
-  vec3 warmCell = mix(uEdgeColor, uCoreColor, 0.45) * 1.04;
+  // Blazing HDR incandescent photosphere calibrated for ACES Filmic tone mapping
+  vec3 whiteHot = mix(uCoreColor, vec3(1.0, 0.98, 0.88), 0.78) * 2.35;
+  vec3 warmCell = mix(uEdgeColor, uCoreColor, 0.45) * 1.18;
   float cellMix = clamp(pow(granules, 1.15) * 0.68 + fineCells * 0.32, 0.0, 1.0);
   vec3 photosphere = mix(warmCell, whiteHot, 0.30 + 0.70 * cellMix);
-  photosphere *= mix(0.88, 1.18, macroBrightness);
+  photosphere *= mix(0.84, 1.22, macroBrightness);
 
-  vec3 col = mix(uEdgeColor * 1.02, photosphere, 0.38 + 0.62 * limb);
-  col = mix(col, uEdgeColor * 0.24, penumbra * 0.58);
-  col = mix(col, vec3(0.06, 0.018, 0.006), umbra * 0.90);
-  col += (uCoreColor + vec3(0.48)) * faculae * 0.58;
+  vec3 col = mix(uEdgeColor * 1.08, photosphere, 0.38 + 0.62 * limb);
+  col = mix(col, uEdgeColor * 0.16, penumbra * 0.62);
+  col = mix(col, vec3(0.012, 0.0025, 0.0006), umbra * 0.92);
+  col += (uCoreColor + vec3(0.45)) * faculae * 0.72;
 
   // Blinding chromosphere rim scatter with subtle magnetic flare surge
   float rimSurge = 0.85 + 0.25 * snoise(p * 11.0 + vec3(t * 2.2, -t * 1.4, t * 1.8));
-  col += mix(uEdgeColor, vec3(1.0, 0.95, 0.82), 0.48) * pow(1.0 - ndv, 2.8) * 0.92 * rimSurge;
+  col += mix(uEdgeColor, vec3(1.0, 0.90, 0.66), 0.48) * pow(1.0 - ndv, 2.8) * 1.12 * rimSurge;
 
-  gl_FragColor = vec4(col, 1.0);
+  gl_FragColor = vec4(max(vec3(0.0), col), 1.0);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }
 `;
 
@@ -466,9 +471,11 @@ void main() {
   float alpha = clamp(innerLimb * (0.48 + prominences * 1.08) + outerWindFade * windStreamers * 0.95, 0.0, 0.96);
   if (alpha < 0.01) discard;
 
-  vec3 col = mix(uEdgeColor, mix(uCoreColor, vec3(1.0, 0.98, 0.92), 0.58), prominences * 0.68 + windStreamers * 0.36);
-  col *= 1.24 + prominences * 1.05 + windStreamers * 0.65;
-  gl_FragColor = vec4(col * alpha, alpha);
+  vec3 col = mix(uEdgeColor, mix(uCoreColor, vec3(1.0, 0.95, 0.82), 0.58), prominences * 0.68 + windStreamers * 0.36);
+  col *= 0.92 + prominences * 0.95 + windStreamers * 0.58;
+  gl_FragColor = vec4(max(vec3(0.0), col * alpha), alpha);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }
 `;
 
@@ -671,7 +678,7 @@ export class StarSystemManager {
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       fog: false,
-      toneMapped: false,
+      toneMapped: true,
     });
     this.transientMats.push(flareMat);
     this.hostStarFlareMat = flareMat;
@@ -812,7 +819,7 @@ export class StarSystemManager {
       depthTest: true,
       depthWrite: false,
       fog: false,
-      toneMapped: false,
+      toneMapped: true,
     });
     this.transientMats.push(starMat);
     this.galacticStarMat = starMat;
@@ -1330,6 +1337,12 @@ export class StarSystemManager {
       const sz = _diff.z;
       diffMeters(entry.spec.coords, origin, _diff);
       const shipDist = Math.hypot(_diff.x, _diff.y, _diff.z);
+      const profile = generateSectorProfile(
+        this.universeSeed,
+        entry.spec.galaxy,
+        entry.spec.sector,
+        entry.spec.system,
+      );
       return {
         id: entry.spec.id,
         name: entry.spec.name,
@@ -1340,6 +1353,17 @@ export class StarSystemManager {
         zMeters: sz,
         colorHex: entry.spec.colorHex,
         distanceLabel: formatDist(shipDist),
+        sectorKey: profile.key,
+        safety: profile.safety,
+        safetyLabel: profile.safetyLabel,
+        dangerLevel: profile.dangerLevel,
+        dangerLabel: profile.dangerLabel,
+        controllingFactionLabel: profile.controllingFactionLabel,
+        bastionName: profile.bastion?.name,
+        hasAmbush: profile.hasAmbush,
+        hasStation: profile.hasStation,
+        botSkirmishActive: profile.botSkirmishActive,
+        activitiesSummary: profile.activitiesSummary,
       };
     });
 

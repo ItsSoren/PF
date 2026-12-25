@@ -249,15 +249,17 @@ void main() {
 
   if (alpha <= 0.004) discard;
 
-  vec3 hitTint = mix(baseColor, vec3(0.86, 0.96, 1.0), 0.25);
-  vec3 breakTint = mix(uColorLow, vec3(1.0, 0.72, 0.42), 0.32);
-  vec3 col = baseColor * (0.68 + fresnel * 0.75 + hexLine * 0.45);
-  col += hitTint * hitVis * 0.68;
+  vec3 hitTint = mix(baseColor, vec3(0.72, 0.92, 1.0), 0.28);
+  vec3 breakTint = mix(uColorLow, vec3(1.0, 0.48, 0.16), 0.32);
+  vec3 col = baseColor * (0.62 + fresnel * 0.78 + hexLine * 0.52);
+  col += hitTint * hitVis * 0.78;
   col += uColorFull * regenVis * 0.72;
-  col += uColorFull * contourVis * 1.15;
-  col = mix(col, breakTint * 1.1, clamp(uBreakFlash * 0.62, 0.0, 1.0));
+  col += uColorFull * contourVis * 1.08;
+  col = mix(col, breakTint * 1.25, clamp(uBreakFlash * 0.62, 0.0, 1.0));
 
-  gl_FragColor = vec4(col, alpha);
+  gl_FragColor = vec4(max(vec3(0.0), col), alpha);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }
 `;
 
@@ -520,7 +522,7 @@ export class HexShieldRig {
       polygonOffsetUnits: -2,
       blending: THREE.AdditiveBlending,
       side: THREE.FrontSide,
-      toneMapped: false,
+      toneMapped: true,
       uniforms: {
         uTime: { value: 0 },
         uShieldRatio: { value: 1 },

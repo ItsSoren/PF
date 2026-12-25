@@ -19,7 +19,10 @@ import {
   type EnemyArch,
   type EnemyFactionTheme,
   generateEnemyShipSpec,
+  resolveClassCounterMultiplier,
+  type ShipClassId,
 } from './enemyShipGenerator';
+import { computeDamageLoot, ECONOMY_CONFIG } from './economyConfig';
 import {
   type ComputedShipStats,
   formatLootSummary,
@@ -31,12 +34,71 @@ import {
 import { hashInt, hashString, hashToUnit } from './hash';
 import { HexShieldRig } from './shieldDome';
 import type { SpacecraftAssembly, TurretRig } from './shipBuilder';
+import {
+  applySubsystemDamage,
+  cloneSubsystems,
+  computeSubsystemEffects,
+  createFullSubsystems,
+  isCruiserRecovered,
+  SUBSYSTEM_DEFS,
+  type ComputedSubsystemEffects,
+  type ShipSubsystems,
+  type SubsystemId,
+} from './shipSubsystems';
+import {
+  canRunEmergencyRepair,
+  stepEmergencyRepair,
+} from './repairBay';
+import {
+  applyMissileInterceptDamage,
+  CAPITAL_COMBAT_PACING,
+  CHARGE_LASER_CONFIG,
+  computeHangarLaunchCapacity,
+  computePowerMultipliers,
+  DEFAULT_POWER_ALLOCATION,
+  HANGAR_BASE_MAX_CORVETTES,
+  HEAVY_ATTACK_TELEGRAPH_SEC,
+  HEAVY_MISSILE_CONFIG,
+  normalizePowerAllocation,
+  stepChargeLaser,
+  type ChargeLaserState,
+  type HangarOrder,
+  type PowerAllocation,
+  type PowerMultipliers,
+  type TelegraphedAttackInfo,
+} from './capitalCombat';
+import {
+  formatFleeReportHeadline,
+  getHyperspaceFleeChargeSec,
+  resolveHyperspaceFleeOutcome,
+  type HyperspaceFleeReport,
+} from './hyperspaceFlee';
+import {
+  AI_FORMATION_LABELS,
+  AI_FORMATIONS,
+  applyDestroyerPartLoss,
+  buildChainExplosionSchedule,
+  computeFormationOffset,
+  createBaseDestroyerModifiers,
+  DESTROYER_PART_DEFS,
+  pickAiTargetByRole,
+  resolveAiRoleForArch,
+  stepTacticalAiState,
+  type AiFormationId,
+  type AiRole,
+  type AiTargetCandidate,
+  type DestroyerCombatModifiers,
+  type DestroyerPartKind,
+  type TacticalAiState,
+} from './destroyerAndAi';
 import type { CombatTelemetry, PlayerWeaponId, QualityMode, RadarTacticalBlip, SectorThreat, TacticalScreenMarker } from './types';
 
 const MAX_ESCORT_FIGHTERS = 6;
+const MAX_ESCORT_UNITS = MAX_ESCORT_FIGHTERS + HANGAR_BASE_MAX_CORVETTES;
 type FighterState = 'docked' | 'launching' | 'escort' | 'returning';
 interface EscortFighter {
   state: FighterState;
+  isCorvette: boolean;
   bayIndex: number;
   pos: THREE.Vector3;
   vel: THREE.Vector3;
@@ -161,7 +223,12 @@ export interface CombatCallbacks {
   onPvpHitDealt: (targetSlot: number, damage: number) => void;
   onPlayerFiredLaser: () => void;
   onPlayerShieldHit?: (worldHitDir: THREE.Vector3, shieldBroken: boolean) => void;
-  onCombatFled?: (loss: ResourceCargo, summary: string) => void;
+  onCombatFled?: (loss: ResourceCargo, summary: string, report?: HyperspaceFleeReport) => void;
+  onSubsystemsChanged?: (
+    subsystems: ShipSubsystems,
+    hitId?: SubsystemId,
+    disabledCruiser?: boolean,
+  ) => void;
 }
 
 type AsteroidKind = 'titane' | 'silicium' | 'plasma';
@@ -182,7 +249,7 @@ export function isPlanetHostile(systemSeed: number, planetKey: string | undefine
   return threat === 'pirate' ? u < 0.52 : u < 0.18;
 }
 
-type WeakPointKind = 'reactor' | 'shield' | 'bridge';
+type WeakPointKind = 'reactor' | 'shield' | 'bridge' | DestroyerPartKind;
 
 interface EnemyWeakPoint {
   id: string;
@@ -196,6 +263,16 @@ interface EnemyWeakPoint {
   destroyed: boolean;
   mesh: THREE.Mesh;
   halo: THREE.Mesh;
+}
+
+interface PendingExplosionSlot {
+  active: boolean;
+  timer: number;
+  pos: THREE.Vector3;
+  scale: number;
+  colorHex: number;
+  shake: number;
+  large: boolean;
 }
 
 interface EnemyUnit {
@@ -228,9 +305,15 @@ interface EnemyUnit {
   patrolAnchor: THREE.Vector3;
   patrolPhase: number;
   aiPhase: EnemyAiPhase;
+  aiState: TacticalAiState;
+  aiRole: AiRole;
+  formationSlot: number;
+  destroyerMods?: DestroyerCombatModifiers;
+  destroyerHangarTimer?: number;
   phaseTimer: number;
   overshootDir: THREE.Vector3;
   hitFlash: number;
+  heavyTelegraphTimer?: number;
   navSprite?: THREE.Sprite;
   navBaseScale?: number;
 }
@@ -262,6 +345,9 @@ interface DerelictWreck {
   progress: number; // 0..1 salvage progress
   looted: boolean;
   yields: Partial<ResourceCargo>;
+  botLootProgress?: number; // 0..1 hostile bot siphon progress
+  towedByCruiser?: boolean;
+  lootedByBotId?: string | null;
 }
 
 interface LaserBolt {
@@ -279,6 +365,7 @@ interface LaserBolt {
   lengthScale: number;
   trailAccum: number;
   color: THREE.Color;
+  attackerArch?: EnemyArch;
 }
 
 interface GuidedMissile {
@@ -292,6 +379,10 @@ interface GuidedMissile {
   life: number;
   speed: number;
   trailAccum: number;
+  hp: number;
+  maxHp: number;
+  isHeavy: boolean;
+  attackerArch?: EnemyArch;
 }
 
 interface MuzzleFlash {
@@ -384,6 +475,8 @@ void main() {
   float a = tex.a * vAlpha;
   if (a <= 0.004) discard;
   gl_FragColor = vec4(vColor * tex.rgb, a);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }
 `;
 
@@ -409,6 +502,7 @@ function createRadialGlowTexture(size: number, innerColor: string, midColor: str
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, size, size);
   const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
   return tex;
 }
@@ -443,6 +537,12 @@ const RES_COLORS: Record<ResourceKey, number> = {
   silicium: 0x38bdf8,
   plasma: 0xf59e0b,
   quantique: 0xa78bfa,
+  metaux: 0x94a3b8,
+  cristaux: 0x67e8f9,
+  gaz: 0x86efac,
+  alliages: 0xe2e8f0,
+  composants: 0x60a5fa,
+  carburant: 0xfbbf24,
   credits: 0x34d399,
 };
 
@@ -560,6 +660,42 @@ export class CombatWorld {
   private missileFireCooldown = 0;
   private enemyLockIndex = 0;
   private enemyTargetCount = 0;
+  private subsystems: ShipSubsystems = createFullSubsystems();
+  private subsystemEffects: ComputedSubsystemEffects = computeSubsystemEffects(this.subsystems);
+  private lastShipQuat = new THREE.Quaternion();
+  private subsystemHitSeq = 0;
+  private lastSubsystemHitId: SubsystemId | null = null;
+  private lastSubsystemHitNotice = '';
+  private lastSubsystemHitAge = 99;
+  private hangarOrder: HangarOrder = 'protect_me';
+  private powerAllocation: PowerAllocation = { ...DEFAULT_POWER_ALLOCATION };
+  private powerMultipliers: PowerMultipliers = computePowerMultipliers(DEFAULT_POWER_ALLOCATION);
+  private chargeLaserState: ChargeLaserState = { charging: false, charge: 0, cooldown: 0 };
+  private chargeLaserHolding = false;
+  private turretInterceptsCount = 0;
+  private capitalNotice = '';
+  private capitalNoticeTimer = 0;
+  private activeFormation: AiFormationId = 'wedge';
+  private pendingExplosions: PendingExplosionSlot[] = [];
+  private aiTargetScratch: AiTargetCandidate[] = [];
+  private aiTargetPool: AiTargetCandidate[] = Array.from({ length: MAX_ESCORT_UNITS + 1 }, () => ({
+    id: '',
+    kind: 'player',
+    dist: 0,
+    hpRatio: 1,
+    threatened: false,
+  }));
+  private enemyByIdMap = new Map<string, EnemyUnit>();
+  private activePlayerShipClass: ShipClassId = 'fighter';
+  private disabledCruiser = false;
+  private isCruiserClass = false;
+  private emergencyRepairActive = false;
+  private wreckEventNotice = '';
+  private wreckEventTimer = 0;
+  private towBeams!: THREE.LineSegments;
+  private towBeamPositions = new Float32Array(24 * 6);
+  private botLootBeams!: THREE.LineSegments;
+  private botLootBeamPositions = new Float32Array(24 * 6);
 
   // Lock-on, gimbal & tactical state
   private lockedTargetId: string | null = null;
@@ -643,9 +779,16 @@ export class CombatWorld {
   private fleeConfirmOpen = false;
   private fleeActive = false;
   private fleeStatus: 'idle' | 'advancing' | 'hit' | 'caught' | 'stalled' = 'idle';
+  private fleeTotalSec = FLEE_DURATION_SEC;
   private fleeRemainingSec = FLEE_DURATION_SEC;
+  private fleeElapsedSec = 0;
+  private fleeInterruptedCount = 0;
+  private fleeRecalledCount = 0;
+  private fleeReport: HyperspaceFleeReport | null = null;
+  private currentSystemName = 'Secteur local';
   private fleeHitFreezeTimer = 0;
   private fleeFinishedNotice = '';
+  private damageLootAccum = 0;
   private fleeNoticeTimer = 0;
   private prevInCombat = false;
 
@@ -764,7 +907,7 @@ export class CombatWorld {
         emissiveIntensity: 0.26,
       }),
     );
-    this.fighterInst = new THREE.InstancedMesh(fShape, fMat, MAX_ESCORT_FIGHTERS);
+    this.fighterInst = new THREE.InstancedMesh(fShape, fMat, MAX_ESCORT_UNITS);
     this.fighterInst.frustumCulled = false;
     this.fighterInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.group.add(this.fighterInst);
@@ -794,19 +937,21 @@ export class CombatWorld {
         toneMapped: false,
       }),
     );
-    this.fighterPlumeInst = new THREE.InstancedMesh(fpGeo, fpMat, MAX_ESCORT_FIGHTERS);
+    this.fighterPlumeInst = new THREE.InstancedMesh(fpGeo, fpMat, MAX_ESCORT_UNITS);
     this.fighterPlumeInst.frustumCulled = false;
     this.fighterPlumeInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.group.add(this.fighterPlumeInst);
 
-    for (let i = 0; i < MAX_ESCORT_FIGHTERS; i++) {
+    for (let i = 0; i < MAX_ESCORT_UNITS; i++) {
+      const isCorvette = i >= MAX_ESCORT_FIGHTERS;
       this.escortFighters.push({
         state: 'docked',
+        isCorvette,
         bayIndex: i % 2,
         pos: new THREE.Vector3(),
         vel: new THREE.Vector3(),
         quat: new THREE.Quaternion(),
-        orbitAngle: (i / MAX_ESCORT_FIGHTERS) * Math.PI * 2,
+        orbitAngle: (i / MAX_ESCORT_UNITS) * Math.PI * 2,
         fireCooldown: 0.25 + i * 0.14,
         launchTimer: 0,
       });
@@ -903,6 +1048,9 @@ export class CombatWorld {
         life: 0,
         speed: 440,
         trailAccum: 0,
+        hp: 0,
+        maxHp: 0,
+        isHeavy: false,
       });
     }
 
@@ -972,7 +1120,7 @@ export class CombatWorld {
         transparent: true,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
-        toneMapped: false,
+        toneMapped: true,
       }),
     );
     this.firePoints = new THREE.Points(this.fireGeo, this.fireMat);
@@ -1032,6 +1180,39 @@ export class CombatWorld {
     this.lootInst.frustumCulled = false;
     this.lootInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.group.add(this.lootInst);
+
+    // Tractor tow beam lines (cyan: friendly cruiser towing wrecks) & bot siphon lines (amber: bots looting wrecks)
+    const towGeo = this.trackGeo(new THREE.BufferGeometry());
+    towGeo.setAttribute('position', new THREE.BufferAttribute(this.towBeamPositions, 3));
+    const towMat = this.trackMat(
+      new THREE.LineBasicMaterial({
+        color: 0x38bdf8,
+        transparent: true,
+        opacity: 0.78,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+    );
+    this.towBeams = new THREE.LineSegments(towGeo, towMat);
+    this.towBeams.frustumCulled = false;
+    this.towBeams.visible = false;
+    this.group.add(this.towBeams);
+
+    const botLootGeo = this.trackGeo(new THREE.BufferGeometry());
+    botLootGeo.setAttribute('position', new THREE.BufferAttribute(this.botLootBeamPositions, 3));
+    const botLootMat = this.trackMat(
+      new THREE.LineBasicMaterial({
+        color: 0xfbbf24,
+        transparent: true,
+        opacity: 0.72,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+    );
+    this.botLootBeams = new THREE.LineSegments(botLootGeo, botLootMat);
+    this.botLootBeams.frustumCulled = false;
+    this.botLootBeams.visible = false;
+    this.group.add(this.botLootBeams);
     for (let i = 0; i < MAX_LOOT_PODS; i++) {
       this.lootPods.push({
         active: false,
@@ -1084,6 +1265,10 @@ export class CombatWorld {
       reactor: this.trackMat(new THREE.MeshBasicMaterial({ color: 0xfef08a, toneMapped: false })),
       shield: this.trackMat(new THREE.MeshBasicMaterial({ color: 0x7dd3fc, toneMapped: false })),
       bridge: this.trackMat(new THREE.MeshBasicMaterial({ color: 0xfda4af, toneMapped: false })),
+      weapons: this.trackMat(new THREE.MeshBasicMaterial({ color: 0xfb923c, toneMapped: false })),
+      shields: this.trackMat(new THREE.MeshBasicMaterial({ color: 0x7dd3fc, toneMapped: false })),
+      hangar: this.trackMat(new THREE.MeshBasicMaterial({ color: 0x6ee7b7, toneMapped: false })),
+      engines: this.trackMat(new THREE.MeshBasicMaterial({ color: 0xfef08a, toneMapped: false })),
     };
     this.weakHaloMats = {
       reactor: this.trackMat(
@@ -1116,7 +1301,60 @@ export class CombatWorld {
           toneMapped: false,
         }),
       ),
+      weapons: this.trackMat(
+        new THREE.MeshBasicMaterial({
+          color: 0xf97316,
+          transparent: true,
+          opacity: 0.46,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+          toneMapped: false,
+        }),
+      ),
+      shields: this.trackMat(
+        new THREE.MeshBasicMaterial({
+          color: 0x38bdf8,
+          transparent: true,
+          opacity: 0.46,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+          toneMapped: false,
+        }),
+      ),
+      hangar: this.trackMat(
+        new THREE.MeshBasicMaterial({
+          color: 0x10b981,
+          transparent: true,
+          opacity: 0.45,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+          toneMapped: false,
+        }),
+      ),
+      engines: this.trackMat(
+        new THREE.MeshBasicMaterial({
+          color: 0xfacc15,
+          transparent: true,
+          opacity: 0.48,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+          toneMapped: false,
+        }),
+      ),
     };
+
+    // Pre-allocated pooled chain-explosion queue (Prompt 15 / 16 — zero runtime allocation)
+    for (let i = 0; i < 32; i++) {
+      this.pendingExplosions.push({
+        active: false,
+        timer: 0,
+        pos: new THREE.Vector3(),
+        scale: 30,
+        colorHex: 0xfbbf24,
+        shake: 0.4,
+        large: true,
+      });
+    }
 
     // 3 shared asteroid PBR materials (one per resource kind) — avoids per-asteroid material churn!
     const makeAsteroidMat = (hex: number, metalness: number) =>
@@ -1180,7 +1418,60 @@ export class CombatWorld {
   public repairFullHull(): void {
     this.hull = this.stats.maxHull;
     this.shield = Math.max(this.shield, this.stats.maxShield * 0.5);
+    this.subsystems = createFullSubsystems();
+    this.subsystemEffects = computeSubsystemEffects(this.subsystems);
+    this.disabledCruiser = false;
+    this.lastSubsystemHitId = null;
+    this.lastSubsystemHitNotice = '';
+    this.lastSubsystemHitAge = 99;
     this.audio.playRepair();
+    this.callbacks.onSubsystemsChanged?.(cloneSubsystems(this.subsystems), undefined, false);
+  }
+
+  public setSubsystems(next: ShipSubsystems, isCruiser?: boolean): void {
+    this.subsystems = cloneSubsystems(next);
+    this.subsystemEffects = computeSubsystemEffects(this.subsystems);
+    if (isCruiser !== undefined) {
+      this.isCruiserClass = isCruiser;
+    }
+    const maxShieldCap = this.stats.maxShield * this.subsystemEffects.shieldCapMult;
+    this.shield = Math.min(this.shield, maxShieldCap);
+    const wasDisabled = this.disabledCruiser;
+    this.disabledCruiser =
+      (this.isCruiserClass || this.carrierCapacity > 0) &&
+      (this.hull <= 0 || !isCruiserRecovered(this.subsystems));
+    if (wasDisabled && !this.disabledCruiser) {
+      this.emergencyRepairActive = false;
+    }
+  }
+
+  public setActiveShipClass(shipClass: ShipClassId): void {
+    this.activePlayerShipClass = shipClass;
+  }
+
+  public getSubsystems(): ShipSubsystems {
+    return cloneSubsystems(this.subsystems);
+  }
+
+  public getSubsystemEffects(): ComputedSubsystemEffects {
+    return this.subsystemEffects;
+  }
+
+  public isDisabledCruiser(): boolean {
+    return this.disabledCruiser;
+  }
+
+  public toggleEmergencyRepair(): boolean {
+    if (!canRunEmergencyRepair(this.subsystems) && !this.disabledCruiser) {
+      this.emergencyRepairActive = false;
+      return false;
+    }
+    this.emergencyRepairActive = !this.emergencyRepairActive;
+    if (this.emergencyRepairActive) {
+      this.wreckEventNotice = 'Réparation d’urgence gratuite active (propulsion & réacteur -> 20 %).';
+      this.wreckEventTimer = 4.2;
+    }
+    return this.emergencyRepairActive;
   }
 
   public getActiveWeapon(): PlayerWeaponId {
@@ -1240,10 +1531,28 @@ export class CombatWorld {
     }
     this.fleeConfirmOpen = false;
     this.fleeActive = true;
-    this.fleeRemainingSec = FLEE_DURATION_SEC;
+    this.fleeTotalSec = getHyperspaceFleeChargeSec(this.activePlayerShipClass);
+    this.fleeRemainingSec = this.fleeTotalSec;
+    this.fleeElapsedSec = 0;
+    this.fleeInterruptedCount = 0;
     this.fleeHitFreezeTimer = 0;
-    this.fleeStatus = 'stalled';
+    this.fleeStatus = 'advancing';
+    this.fleeReport = null;
     this.autoPursuitActive = false;
+
+    // Prompt 19: recall all embarked fighters/corvettes before jumping out
+    let recalled = 0;
+    for (let i = 0; i < this.escortFighters.length; i++) {
+      const f = this.escortFighters[i];
+      if (f.state !== 'docked') {
+        f.state = 'returning';
+        recalled += 1;
+      }
+    }
+    this.fleeRecalledCount = recalled;
+    if (recalled > 0) {
+      this.fightersRecalling = true;
+    }
   }
 
   public cancelFlee(): void {
@@ -1251,7 +1560,21 @@ export class CombatWorld {
     this.fleeActive = false;
     this.fleeHitFreezeTimer = 0;
     this.fleeStatus = 'idle';
-    this.fleeRemainingSec = FLEE_DURATION_SEC;
+    this.fleeTotalSec = getHyperspaceFleeChargeSec(this.activePlayerShipClass);
+    this.fleeRemainingSec = this.fleeTotalSec;
+    this.fleeElapsedSec = 0;
+    this.fleeInterruptedCount = 0;
+    this.fleeRecalledCount = 0;
+  }
+
+  public dismissFleeReport(): void {
+    this.fleeReport = null;
+  }
+
+  public setSectorName(name: string): void {
+    if (name && name.trim().length > 0) {
+      this.currentSystemName = name.trim();
+    }
   }
 
   private resetCombatLootAndFlee(): void {
@@ -1264,7 +1587,11 @@ export class CombatWorld {
     this.fleeActive = false;
     this.fleeHitFreezeTimer = 0;
     this.fleeStatus = 'idle';
-    this.fleeRemainingSec = FLEE_DURATION_SEC;
+    this.fleeTotalSec = getHyperspaceFleeChargeSec(this.activePlayerShipClass);
+    this.fleeRemainingSec = this.fleeTotalSec;
+    this.fleeElapsedSec = 0;
+    this.fleeInterruptedCount = 0;
+    this.fleeRecalledCount = 0;
     this.prevInCombat = false;
   }
 
@@ -1299,8 +1626,8 @@ export class CombatWorld {
     const parts: string[] = [];
     for (let i = 0; i < RESOURCE_ORDER.length; i++) {
       const k = RESOURCE_ORDER[i];
-      const earned = this.combatLootEarned[k];
-      const owned = this.playerCargoSnapshot[k];
+      const earned = this.combatLootEarned[k] ?? 0;
+      const owned = this.playerCargoSnapshot[k] ?? 0;
       const lootPart = Math.floor(earned * lootLossRate);
       const baseHold = Math.max(0, owned - earned);
       const holdRate = k === 'credits' ? cargoLossRate * 0.5 : cargoLossRate;
@@ -1331,7 +1658,26 @@ export class CombatWorld {
       quantique: est.loss.quantique,
       credits: est.loss.credits,
     };
-    this.callbacks.onCombatFled?.(lostCopy, est.summary);
+    const unitsOutsideLabels: string[] = [];
+    for (let i = 0; i < this.escortFighters.length; i++) {
+      const f = this.escortFighters[i];
+      if (f.state !== 'docked') {
+        unitsOutsideLabels.push(f.isCorvette ? `Corvette ${i + 1}` : `Chasseur ${i + 1}`);
+        f.state = 'docked';
+      }
+    }
+    const report = resolveHyperspaceFleeOutcome({
+      shipClass: this.activePlayerShipClass,
+      chargeSec: this.fleeTotalSec,
+      elapsedSec: this.fleeElapsedSec,
+      interruptedCount: this.fleeInterruptedCount,
+      fightersRecalled: this.fleeRecalledCount,
+      unitsOutsideLabels,
+      lostCargoSummary: est.summary,
+      hullDamagePct: est.hullDamagePct,
+      sectorName: this.currentSystemName,
+    });
+    this.callbacks.onCombatFled?.(lostCopy, est.summary, report);
 
     // Clear the active hostile squadron and any incoming enemy missiles
     for (let i = this.enemies.length - 1; i >= 0; i--) {
@@ -1360,14 +1706,12 @@ export class CombatWorld {
 
     this.sectorRefreshCooldown = 12.0;
     this.resetCombatLootAndFlee();
-    this.fleeFinishedNotice =
-      est.summary && !est.summary.startsWith('Aucune')
-        ? `Fuite réussie · ${est.summary}`
-        : 'Combat quitté en sécurité';
-    this.fleeNoticeTimer = 5.0;
+    this.fleeReport = report;
+    this.fleeFinishedNotice = formatFleeReportHeadline(report);
+    this.fleeNoticeTimer = 8.0;
   }
 
-  /** Launch or recall the carrier's embarked escort fighter squadron. */
+  /** Launch or recall the carrier's embarked escort fighter squadron (scaled by live hangar health). */
   public toggleCarrierFighters(
     capacity: number,
     shipPos: THREE.Vector3,
@@ -1379,10 +1723,25 @@ export class CombatWorld {
     this.carrierCapacity = cap;
     if (cap <= 0) return 'none';
 
-    const anyOut = this.escortFighters.slice(0, cap).some((f) => f.state !== 'docked');
+    const hangarCap = computeHangarLaunchCapacity(
+      this.subsystems.hangars,
+      cap,
+      HANGAR_BASE_MAX_CORVETTES,
+      this.disabledCruiser,
+    );
+    const anyOut = this.escortFighters.some((f) => f.state !== 'docked');
     if (!anyOut || this.fightersRecalling) {
+      if (!hangarCap.canLaunch || hangarCap.maxFighters <= 0) {
+        this.capitalNotice = hangarCap.tierLabel;
+        this.capitalNoticeTimer = 3.5;
+        return 'none';
+      }
+      const cooldownMult = Math.max(1, this.subsystemEffects.hangarLaunchCooldownMult);
       this.fightersRecalling = false;
-      for (let i = 0; i < cap; i++) {
+      if (this.hangarOrder === 'return_to_hangar') {
+        this.hangarOrder = 'protect_me';
+      }
+      for (let i = 0; i < hangarCap.maxFighters; i++) {
         const f = this.escortFighters[i];
         if (f.state === 'docked') {
           f.bayIndex = i % Math.max(1, hangarBayPoints?.length || 2);
@@ -1394,19 +1753,118 @@ export class CombatWorld {
           }
           f.vel.copy(shipVel);
           f.quat.copy(shipQuat);
-          f.launchTimer = 0.65 + (i % 3) * 0.25;
+          f.launchTimer = (0.65 + (i % 3) * 0.25) * cooldownMult;
         }
         f.state = 'launching';
       }
+      this.capitalNotice = `Escadrille lancée (${hangarCap.maxFighters} chass.)`;
+      this.capitalNoticeTimer = 3.2;
       return 'launched';
     } else {
+      this.setHangarOrder('return_to_hangar');
+      return 'recalling';
+    }
+  }
+
+  /** Launches escort corvettes from the cruiser hangar when hangar integrity allows (> 50%). */
+  public launchHangarCorvettes(
+    capacity: number,
+    shipPos: THREE.Vector3,
+    shipQuat: THREE.Quaternion,
+    shipVel: THREE.Vector3,
+    hangarBayPoints?: THREE.Vector3[],
+  ): number {
+    const cap = Math.max(0, Math.min(MAX_ESCORT_FIGHTERS, capacity));
+    this.carrierCapacity = cap;
+    const hangarCap = computeHangarLaunchCapacity(
+      this.subsystems.hangars,
+      cap,
+      HANGAR_BASE_MAX_CORVETTES,
+      this.disabledCruiser,
+    );
+    if (!hangarCap.canLaunch || hangarCap.maxCorvettes <= 0) {
+      this.capitalNotice =
+        this.subsystems.hangars <= 50
+          ? 'Hangars < 51% : corvettes indisponibles'
+          : hangarCap.tierLabel;
+      this.capitalNoticeTimer = 3.5;
+      return 0;
+    }
+    const cooldownMult = Math.max(1, this.subsystemEffects.hangarLaunchCooldownMult);
+    this.fightersRecalling = false;
+    if (this.hangarOrder === 'return_to_hangar') {
+      this.hangarOrder = 'protect_me';
+    }
+    let launched = 0;
+    for (let c = 0; c < hangarCap.maxCorvettes; c++) {
+      const f = this.escortFighters[MAX_ESCORT_FIGHTERS + c];
+      if (!f) continue;
+      if (f.state === 'docked') {
+        f.bayIndex = c % Math.max(1, hangarBayPoints?.length || 2);
+        if (hangarBayPoints && hangarBayPoints.length > 0) {
+          f.pos.copy(hangarBayPoints[f.bayIndex]).applyQuaternion(shipQuat).add(shipPos);
+        } else {
+          const side = c % 2 === 0 ? -1 : 1;
+          f.pos.set(side * 28, -4, 0).applyQuaternion(shipQuat).add(shipPos);
+        }
+        f.vel.copy(shipVel);
+        f.quat.copy(shipQuat);
+        f.launchTimer = (1.1 + c * 0.4) * cooldownMult;
+        f.state = 'launching';
+        launched += 1;
+      } else if (f.state === 'returning') {
+        f.state = 'escort';
+        launched += 1;
+      }
+    }
+    if (launched > 0) {
+      this.capitalNotice = `${launched} corvette${launched > 1 ? 's' : ''} lancée${launched > 1 ? 's' : ''}`;
+      this.capitalNoticeTimer = 3.2;
+    }
+    return launched;
+  }
+
+  /** Updates the tactical order for all deployed cruiser hangar fighters & corvettes. */
+  public setHangarOrder(order: HangarOrder): void {
+    this.hangarOrder = order;
+    if (order === 'return_to_hangar') {
       this.fightersRecalling = true;
-      for (let i = 0; i < cap; i++) {
+      for (let i = 0; i < MAX_ESCORT_UNITS; i++) {
         const f = this.escortFighters[i];
         if (f.state !== 'docked') f.state = 'returning';
       }
-      return 'recalling';
+      this.capitalNotice = 'Ordre hangar : retour escorte';
+    } else {
+      this.fightersRecalling = false;
+      for (let i = 0; i < MAX_ESCORT_UNITS; i++) {
+        const f = this.escortFighters[i];
+        if (f.state === 'returning') f.state = 'escort';
+      }
+      this.capitalNotice =
+        order === 'attack_target'
+          ? 'Ordre hangar : attaquer ma cible'
+          : 'Ordre hangar : me protéger';
     }
+    this.capitalNoticeTimer = 2.8;
+  }
+
+  /** Sets the 3-way capital ship power allocation (normalized to 100%). */
+  public setPowerAllocation(alloc: PowerAllocation): PowerAllocation {
+    this.powerAllocation = normalizePowerAllocation(alloc);
+    this.powerMultipliers = computePowerMultipliers(this.powerAllocation);
+    return { ...this.powerAllocation };
+  }
+
+  public getPowerEngineMultipliers(): { thrustMult: number; turnMult: number } {
+    return {
+      thrustMult: this.powerMultipliers.thrustMult,
+      turnMult: this.powerMultipliers.turnMult,
+    };
+  }
+
+  /** Holds or releases the chargeable capital laser weapon. */
+  public setChargeLaserHold(holding: boolean): void {
+    this.chargeLaserHolding = holding;
   }
 
   /**
@@ -1687,6 +2145,13 @@ export class CombatWorld {
         this.shards[i].pos.z -= dz;
       }
     }
+    for (let i = 0; i < this.pendingExplosions.length; i++) {
+      if (this.pendingExplosions[i].active) {
+        this.pendingExplosions[i].pos.x -= dx;
+        this.pendingExplosions[i].pos.y -= dy;
+        this.pendingExplosions[i].pos.z -= dz;
+      }
+    }
   }
 
   /** Clear & deterministically generate asteroids, wrecks, and threat-appropriate patrols ahead of ship. */
@@ -1794,18 +2259,39 @@ export class CombatWorld {
     right.normalize();
     const up = new THREE.Vector3().crossVectors(right, fwd).normalize();
 
-    const hasCruiser = this.enemies.some((e) => e.arch === 'cruiser');
-    if (!hasCruiser) {
+    this.activeFormation = AI_FORMATIONS[this.encounterCounter % AI_FORMATIONS.length];
+    const hasCapital = this.enemies.some((e) => e.isCapital);
+    if (!hasCapital) {
+      // Prompt 17: cycle deterministically across dreadnought, carrier, destroyer & cruiser compositions
+      const compIdx = this.encounterCounter % 4;
+      const capArch: EnemyArch =
+        compIdx === 0
+          ? 'dreadnought'
+          : compIdx === 1
+            ? 'carrier'
+            : compIdx === 2
+              ? 'destroyer'
+              : 'cruiser';
+      const escortArchs: [EnemyArch, EnemyArch] =
+        compIdx === 0
+          ? ['frigate', 'bomber']
+          : compIdx === 1
+            ? ['frigate', 'corsair']
+            : compIdx === 2
+              ? ['corvette', 'corsair']
+              : ['frigate', 'bomber'];
       const cPos = playerPos
         .clone()
         .addScaledVector(fwd, rng.range(1350, 1750))
         .addScaledVector(right, rng.range(-180, 180))
         .addScaledVector(up, rng.range(-60, 100));
       if (!this.isInsidePlanet(cPos, planetCtx, 520)) {
-        const cruiser = this.spawnEnemy(cPos, 'cruiser', rng, fwd);
-        cruiser.aggro = true;
-        cruiser.aiPhase = 'attack_pass';
-        cruiser.phaseTimer = 8.0;
+        const cap = this.spawnEnemy(cPos, capArch, rng, fwd);
+        cap.aggro = true;
+        cap.aiPhase = 'attack_pass';
+        cap.aiState = 'approach';
+        cap.phaseTimer = 8.0;
+        cap.formationSlot = 0;
       }
       for (let i = 0; i < 2; i++) {
         const side = i === 0 ? -1 : 1;
@@ -1815,15 +2301,17 @@ export class CombatWorld {
           .addScaledVector(fwd, -rng.range(140, 260))
           .addScaledVector(up, rng.range(-70, 90));
         if (this.isInsidePlanet(pos, planetCtx, 280)) continue;
-        const unit = this.spawnEnemy(pos, i === 0 ? 'corvette' : 'corsair', rng, fwd);
+        const unit = this.spawnEnemy(pos, escortArchs[i], rng, fwd);
         unit.aggro = true;
         unit.aiPhase = 'attack_pass';
+        unit.aiState = 'approach';
+        unit.formationSlot = i + 1;
         unit.phaseTimer = rng.range(4.5, 6.5);
       }
       return;
     }
 
-    const existing = this.enemies.filter((e) => !e.isAerial && e.arch !== 'cruiser').length;
+    const existing = this.enemies.filter((e) => !e.isAerial && !e.isCapital).length;
     const toAdd = Math.max(1, Math.min(3, 4 - existing));
     for (let i = 0; i < toAdd; i++) {
       const spread = (i - (toAdd - 1) * 0.5) * 0.36 + rng.range(-0.1, 0.1);
@@ -1834,7 +2322,8 @@ export class CombatWorld {
         .addScaledVector(right, Math.sin(spread) * dist)
         .addScaledVector(up, rng.range(-120, 150));
       if (this.isInsidePlanet(pos, planetCtx, 280)) continue;
-      const arch: EnemyArch = i === toAdd - 1 && toAdd >= 2 ? 'corvette' : 'corsair';
+      const arch: EnemyArch =
+        i === 0 ? 'bomber' : i === toAdd - 1 && toAdd >= 2 ? 'frigate' : 'corsair';
       const unit = this.spawnEnemy(pos, arch, rng, fwd);
       unit.aggro = true;
       unit.aiPhase = 'attack_pass';
@@ -1925,8 +2414,15 @@ export class CombatWorld {
     );
 
     const isCruiser = arch === 'cruiser';
+    const isDestroyer = arch === 'destroyer';
+    const isCarrier = arch === 'carrier';
+    const isDreadnought = arch === 'dreadnought';
+    const isFrigate = arch === 'frigate';
+    const isBomber = arch === 'bomber';
     const isCorvette = arch === 'corvette';
     const isAerial = arch === 'aerial_fighter' || arch === 'aerial_drone';
+    const isCapitalShip = isCruiser || isDestroyer || isCarrier || isDreadnought;
+    const hasDestroyerParts = isDestroyer || isCarrier || isDreadnought;
     const s = blueprint.scale;
 
     // Conformal 3D hexagonal energy shield + distant silhouette contour (stronger rim on agile fighters)
@@ -1935,10 +2431,10 @@ export class CombatWorld {
       colorFull: faction.shieldColorHex,
       colorMid: 0xf59e0b,
       colorLow: 0xef4444,
-      baseOpacity: isCruiser ? 0.18 : 0.24,
-      hexScale: isCruiser ? 14.5 : isCorvette ? 9.5 : 7.4,
-      offsetFactor: isCruiser ? 0.045 : 0.034,
-      distantOutline: isCruiser ? 0.55 : isCorvette ? 0.74 : 0.94,
+      baseOpacity: isCapitalShip ? 0.18 : 0.24,
+      hexScale: isCapitalShip ? 14.5 : isCorvette || isFrigate ? 9.5 : 7.4,
+      offsetFactor: isCapitalShip ? 0.045 : 0.034,
+      distantOutline: isCapitalShip ? 0.55 : isCorvette || isFrigate ? 0.74 : 0.94,
     });
 
     // Rear thruster glow flare so enemy fighters & engines stay clearly identifiable at range
@@ -1959,7 +2455,7 @@ export class CombatWorld {
     }
     const navSprite = new THREE.Sprite(navMat);
     navSprite.position.set(0, 0.12 * s, 2.35 * s);
-    const navScale = isCruiser ? 13 : isCorvette ? 7.6 : isAerial ? 5.8 : 6.8;
+    const navScale = isCapitalShip ? 13 : isFrigate ? 9.4 : isCorvette || isBomber ? 7.6 : isAerial ? 5.8 : 6.8;
     navSprite.scale.set(navScale, navScale, 1);
 
     const root = new THREE.Group();
@@ -1967,28 +2463,39 @@ export class CombatWorld {
     root.add(shieldRig.mesh);
     root.add(navSprite);
 
-    // Mount 4 glowing destructible weak-point subsystems directly on gigantic cruisers
+    // Mount 4 glowing destructible weak-point subsystems on heavy capitals (cruiser, destroyer, carrier, dreadnought)
     const weakPoints: EnemyWeakPoint[] = [];
-    if (isCruiser) {
+    if (isCapitalShip) {
       const box = new THREE.Box3().setFromObject(assembly.group);
       const size = new THREE.Vector3();
       const center = new THREE.Vector3();
       box.getSize(size);
       box.getCenter(center);
 
-      const defs: Array<{ key: string; label: string; kind: WeakPointKind; ox: number; oy: number; oz: number; rFactor: number; hp: number }> = [
-        { key: 'port', label: 'Réacteur B.', kind: 'reactor', ox: -0.34, oy: 0.05, oz: 0.36, rFactor: 0.14, hp: 165 },
-        { key: 'stbd', label: 'Réacteur T.', kind: 'reactor', ox: 0.34, oy: 0.05, oz: 0.36, rFactor: 0.14, hp: 165 },
-        { key: 'shield', label: 'Bouclier', kind: 'shield', ox: 0.0, oy: 0.56, oz: 0.06, rFactor: 0.13, hp: 185 },
-        { key: 'bridge', label: 'Pont', kind: 'bridge', ox: 0.0, oy: 0.52, oz: -0.26, rFactor: 0.12, hp: 155 },
-      ];
+      const defs: Array<{ key: string; label: string; kind: WeakPointKind; ox: number; oy: number; oz: number; rFactor: number; hp: number }> = hasDestroyerParts
+        ? DESTROYER_PART_DEFS.map((d) => ({
+            key: d.key,
+            label: d.label,
+            kind: d.key,
+            ox: d.ox,
+            oy: d.oy,
+            oz: d.oz,
+            rFactor: d.rFactor,
+            hp: d.hp,
+          }))
+        : [
+            { key: 'port', label: 'Réacteur B.', kind: 'reactor', ox: -0.34, oy: 0.05, oz: 0.36, rFactor: 0.14, hp: 165 },
+            { key: 'stbd', label: 'Réacteur T.', kind: 'reactor', ox: 0.34, oy: 0.05, oz: 0.36, rFactor: 0.14, hp: 165 },
+            { key: 'shield', label: 'Bouclier', kind: 'shield', ox: 0.0, oy: 0.56, oz: 0.06, rFactor: 0.13, hp: 185 },
+            { key: 'bridge', label: 'Pont', kind: 'bridge', ox: 0.0, oy: 0.52, oz: -0.26, rFactor: 0.12, hp: 155 },
+          ];
       for (const d of defs) {
         const lp = new THREE.Vector3(
           center.x + size.x * d.ox,
           center.y + size.y * d.oy,
           center.z + size.z * d.oz,
         );
-        const wpRad = Math.max(7.5, Math.min(20, size.y * d.rFactor * 1.15));
+        const wpRad = Math.max(7.5, Math.min(22, size.y * d.rFactor * 1.15));
         const core = new THREE.Mesh(this.weakCoreGeo, this.weakCoreMats[d.kind]);
         core.scale.setScalar(wpRad * 0.52);
         core.position.copy(lp);
@@ -2017,11 +2524,45 @@ export class CombatWorld {
     this.group.add(root);
 
     const id = `enemy-${this.encounterCounter}-${this.enemies.length}-${rng.int(100, 9999)}`;
-    const maxHp = isCruiser ? 1150 : isCorvette ? 280 : isAerial ? 70 : 88;
-    const maxShield = isCruiser ? 520 : isCorvette ? 175 : isAerial ? 48 : 62;
-    const hitRadius = isCruiser
-      ? Math.max(48, 8.8 * s)
-      : Math.max(9.0, 7.6 * s);
+    const maxHp = isDreadnought
+      ? 2350
+      : isDestroyer
+        ? 1680
+        : isCarrier
+          ? 1520
+          : isCruiser
+            ? 1150
+            : isFrigate
+              ? 520
+              : isCorvette
+                ? 280
+                : isBomber
+                  ? 135
+                  : isAerial
+                    ? 70
+                    : 88;
+    const maxShield = isDreadnought
+      ? 1100
+      : isDestroyer
+        ? 720
+        : isCarrier
+          ? 820
+          : isCruiser
+            ? 520
+            : isFrigate
+              ? 360
+              : isCorvette
+                ? 175
+                : isBomber
+                  ? 80
+                  : isAerial
+                    ? 48
+                    : 62;
+    const hitRadius = isCapitalShip
+      ? Math.max(isDreadnought ? 72 : isCarrier ? 62 : isDestroyer ? 58 : 48, (isDreadnought ? 9.2 : 8.8) * s)
+      : isFrigate
+        ? Math.max(18.0, 8.2 * s)
+        : Math.max(9.0, 7.6 * s);
 
     // Initial heading faces roughly back toward the player for dramatic visual approach
     const initQuat = new THREE.Quaternion();
@@ -2037,7 +2578,7 @@ export class CombatWorld {
       arch,
       faction,
       isAerial,
-      isCapital: isCruiser,
+      isCapital: isCapitalShip,
       group: root,
       assembly,
       shieldRig,
@@ -2061,9 +2602,15 @@ export class CombatWorld {
       patrolAnchor: pos.clone(),
       patrolPhase: rng.range(0, Math.PI * 2),
       aiPhase: 'patrol',
+      aiState: 'patrol',
+      aiRole: resolveAiRoleForArch(arch),
+      formationSlot: this.enemies.length,
+      destroyerMods: hasDestroyerParts ? createBaseDestroyerModifiers() : undefined,
+      destroyerHangarTimer: isDestroyer || isCarrier ? (isCarrier ? 14.0 : 16.0) : undefined,
       phaseTimer: rng.range(3.5, 5.5),
       overshootDir: new THREE.Vector3(0, 0, -1),
       hitFlash: 0,
+      heavyTelegraphTimer: 0,
       navSprite,
       navBaseScale: navScale,
     };
@@ -2590,6 +3137,7 @@ export class CombatWorld {
     kind: BoltKind = fromPlayer ? 'laser' : 'enemy',
     lengthScale = 1.0,
     inheritedVel?: THREE.Vector3,
+    attackerArch?: EnemyArch,
   ): void {
     for (let i = 0; i < MAX_BOLTS; i++) {
       const b = this.bolts[i];
@@ -2612,6 +3160,7 @@ export class CombatWorld {
         b.lengthScale = lengthScale;
         b.trailAccum = 0;
         b.color.setHex(colorHex);
+        b.attackerArch = attackerArch;
         return;
       }
     }
@@ -2711,6 +3260,8 @@ export class CombatWorld {
     damage: number,
     relSpeed: number,
     inheritedVel?: THREE.Vector3,
+    isHeavy = false,
+    attackerArch?: EnemyArch,
   ): void {
     for (let i = 0; i < MAX_MISSILES; i++) {
       const m = this.missiles[i];
@@ -2718,7 +3269,8 @@ export class CombatWorld {
         m.active = true;
         m.fromPlayer = fromPlayer;
         m.pos.copy(origin);
-        m.vel.copy(initDir).normalize().multiplyScalar(relSpeed);
+        const effSpeed = !fromPlayer && isHeavy ? relSpeed * CAPITAL_COMBAT_PACING.missileSpeedMult : relSpeed;
+        m.vel.copy(initDir).normalize().multiplyScalar(effSpeed);
         if (inheritedVel) {
           m.vel.add(inheritedVel);
         }
@@ -2726,9 +3278,13 @@ export class CombatWorld {
         m.pvpTargetSlot = pvpTargetSlot;
         m.damage = damage;
         m.speed = m.vel.length();
-        m.life = fromPlayer ? 11.5 : 8.5;
+        m.life = fromPlayer ? 11.5 : isHeavy ? 11.0 : 8.5;
         m.trailAccum = 0;
-        this.spawnMuzzleFlash(origin, 2.5, fromPlayer ? 0xfbbf24 : 0xf43f5e);
+        m.isHeavy = isHeavy;
+        m.maxHp = isHeavy ? HEAVY_MISSILE_CONFIG.hp : 0;
+        m.hp = m.maxHp;
+        m.attackerArch = attackerArch;
+        this.spawnMuzzleFlash(origin, isHeavy ? 3.4 : 2.5, fromPlayer ? 0xfbbf24 : 0xf43f5e);
         return;
       }
     }
@@ -2923,15 +3479,29 @@ export class CombatWorld {
 
   // --- Damage Handling (with localized 3D Hex Shield impact ripples!) ---
 
-  private damagePlayer(amount: number, shipPos: THREE.Vector3, impactWorldDir?: THREE.Vector3): void {
-    if (this.destroyedTimer > 0) return;
-    this.shieldDelayTimer = this.stats.shieldDelaySec;
+  private damagePlayer(
+    amount: number,
+    shipPos: THREE.Vector3,
+    impactWorldDir?: THREE.Vector3,
+    attackerArch?: EnemyArch,
+  ): void {
+    if (this.destroyedTimer > 0 || this.disabledCruiser) return;
+    this.shieldDelayTimer =
+      this.stats.shieldDelaySec *
+      this.subsystemEffects.shieldDelayMult *
+      this.powerMultipliers.shieldDelayMult;
     if (this.fleeActive) {
+      if (this.fleeHitFreezeTimer <= 0.1) {
+        this.fleeInterruptedCount += 1;
+      }
       this.fleeHitFreezeTimer = FLEE_HIT_FREEZE_SEC;
       this.fleeStatus = 'hit';
     }
-    let rem = amount;
-    if (this.shield > 0) {
+    const counterMult = attackerArch
+      ? resolveClassCounterMultiplier(attackerArch, this.activePlayerShipClass)
+      : 1.0;
+    let rem = amount * counterMult;
+    if (!this.subsystemEffects.shieldsOffline && this.shield > 0) {
       const absorbed = Math.min(this.shield, rem);
       this.shield -= absorbed;
       rem -= absorbed;
@@ -2943,11 +3513,63 @@ export class CombatWorld {
       }
     }
     if (rem > 0) {
-      this.hull = Math.max(0, this.hull - rem * this.stats.hullDamageMult);
+      const scaledDmg = rem * this.stats.hullDamageMult;
+      this.hull = Math.max(0, this.hull - scaledDmg);
       this.damageFlash = Math.min(1, this.damageFlash + 0.85);
       this.audio.playHit(false, true);
+
+      // Deterministic per-subsystem damage routing based on local-space impact direction
+      _quat.copy(this.lastShipQuat).invert();
+      _v4.copy(impactWorldDir ?? _v4.set(0, 0.15, -1)).applyQuaternion(_quat);
+      this.subsystemHitSeq += 1;
+      const dmgRes = applySubsystemDamage(
+        this.subsystems,
+        scaledDmg,
+        this.stats.maxHull,
+        { x: _v4.x, y: _v4.y, z: _v4.z },
+        this.subsystemHitSeq,
+      );
+      this.subsystems = dmgRes.next;
+      this.subsystemEffects = computeSubsystemEffects(this.subsystems);
+      this.shield = Math.min(this.shield, this.stats.maxShield * this.subsystemEffects.shieldCapMult);
+      this.lastSubsystemHitId = dmgRes.hitId;
+      this.lastSubsystemHitAge = 0;
+      const def = SUBSYSTEM_DEFS[dmgRes.hitId];
+      const pct = this.subsystems[dmgRes.hitId];
+      this.lastSubsystemHitNotice =
+        pct <= 0 ? `${def.label} hors service (0 %)` : `${def.label} endommagé : ${pct} %`;
+      this.callbacks.onSubsystemsChanged?.(
+        cloneSubsystems(this.subsystems),
+        dmgRes.hitId,
+        this.disabledCruiser,
+      );
     }
     if (this.hull <= 0) {
+      if (this.isCruiserClass || this.carrierCapacity > 0) {
+        // REGLES.md / Prompt 9: Croiseur à 0 % — jamais détruit, immobile, sans lancement, visible mais inattaquable jusqu'à 20 % de propulsion et de réacteur.
+        this.disabledCruiser = true;
+        this.subsystems.propulsion = 0;
+        this.subsystems.reactor = 0;
+        this.subsystems.hangars = 0;
+        this.subsystemEffects = computeSubsystemEffects(this.subsystems);
+        this.shield = 0;
+        this.fightersRecalling = true;
+        for (let i = 0; i < this.escortFighters.length; i++) {
+          if (this.escortFighters[i].state !== 'docked') {
+            this.escortFighters[i].state = 'returning';
+          }
+        }
+        this.lastSubsystemHitId = 'propulsion';
+        this.lastSubsystemHitAge = 0;
+        this.lastSubsystemHitNotice =
+          'Croiseur immobilisé (0 %) — réparation d’urgence ou hangar requis (20 % prop. & réacteur)';
+        this.callbacks.onSubsystemsChanged?.(
+          cloneSubsystems(this.subsystems),
+          'propulsion',
+          true,
+        );
+        return;
+      }
       this.triggerPlayerDeath(shipPos);
     }
   }
@@ -2980,7 +3602,9 @@ export class CombatWorld {
     e.shieldRegenDelay = 4.4;
     this.hitMarkerAlpha = 1.0;
 
-    let rem = amount;
+    // Prompt 17: rock-paper-scissors counter multiplier (bombers vs dreadnoughts, fighters vs bombers, frigates escort)
+    const effectiveAmount = amount * resolveClassCounterMultiplier(this.activePlayerShipClass, e.arch);
+    let rem = effectiveAmount;
     if (e.shield > 0) {
       const abs = Math.min(e.shield, rem);
       e.shield -= abs;
@@ -3002,30 +3626,117 @@ export class CombatWorld {
       this.audio.playHit(false, false);
     }
 
-    if (e.hp <= 0) {
-      const isCruiser = e.arch === 'cruiser';
-      const isCorvette = e.arch === 'corvette';
-      this.spawnExplosion(
-        e.pos,
-        isCruiser ? 110 : isCorvette ? 48 : 28,
-        isCruiser ? 0xfbbf24 : isCorvette ? 0xf59e0b : 0xf97316,
-        isCruiser || isCorvette,
-      );
-      if (isCruiser) {
-        // Secondary chain-reaction blasts across the dying battlecruiser!
-        for (let k = 0; k < Math.min(3, e.weakPoints.length); k++) {
-          this.spawnExplosion(e.weakPoints[k].worldPos, 46, 0xf97316, true);
+    // Prompt 11: dealing damage immediately earns proportional credits & raw materials
+    if (effectiveAmount > 0) {
+      this.damageLootAccum += effectiveAmount;
+      if (this.damageLootAccum >= ECONOMY_CONFIG.damageLoot.minDamageThreshold || e.hp <= 0) {
+        const batch = this.damageLootAccum;
+        this.damageLootAccum = 0;
+        const dmgGain = computeDamageLoot(batch, e.arch, this.systemSeed);
+        if (Object.keys(dmgGain).length > 0) {
+          this.callbacks.onLootCollected(dmgGain, 'kill');
         }
       }
-      const bounty: Partial<ResourceCargo> = isCruiser
-        ? { titane: 135, silicium: 95, plasma: 82, quantique: 8, credits: 980 }
-        : isCorvette
-          ? { titane: 52, silicium: 34, plasma: 32, quantique: 3, credits: 390 }
-          : e.isAerial
-            ? { titane: 26, silicium: 28, plasma: 15, credits: 185 }
-            : { titane: 30, silicium: 16, plasma: 20, credits: 210 };
-      this.scatterLoot(e.pos, bounty, 'kill', hashInt(this.systemSeed + Math.round(e.pos.x * 13)));
-      this.callbacks.onEnemyDestroyed(isCruiser ? 'cruiser' : isCorvette ? 'corvette' : e.isAerial ? 'aerial' : 'space');
+    }
+
+    if (e.hp <= 0) {
+      const isDreadnought = e.arch === 'dreadnought';
+      const isCarrier = e.arch === 'carrier';
+      const isDestroyer = e.arch === 'destroyer';
+      const isCruiser = e.arch === 'cruiser';
+      const isFrigate = e.arch === 'frigate';
+      const isBomber = e.arch === 'bomber';
+      const isCorvette = e.arch === 'corvette';
+      const isHeavyCapital = isDestroyer || isDreadnought || isCarrier;
+      if (isHeavyCapital || isCruiser) {
+        // Prompt 15/17: multi-stage chain explosion sequence via pre-allocated pool
+        const schedule = buildChainExplosionSchedule(
+          hashInt(this.systemSeed + Math.round(e.pos.x * 13 + e.pos.z * 7)),
+          isDreadnought ? 72 : isDestroyer || isCarrier ? 60 : 48,
+          isHeavyCapital,
+        );
+        for (let b = 0; b < schedule.length; b++) {
+          const item = schedule[b];
+          if (item.delaySec <= 0.01) {
+            this.spawnExplosion(e.pos, item.scale, 0xfbbf24, true);
+            this.cameraShakeImpulse = Math.max(this.cameraShakeImpulse, item.shake);
+          } else {
+            for (let slotIdx = 0; slotIdx < this.pendingExplosions.length; slotIdx++) {
+              const slot = this.pendingExplosions[slotIdx];
+              if (!slot.active) {
+                slot.active = true;
+                slot.timer = item.delaySec;
+                slot.pos.set(
+                  e.pos.x + item.offsetX,
+                  e.pos.y + item.offsetY,
+                  e.pos.z + item.offsetZ,
+                );
+                slot.scale = item.scale;
+                slot.colorHex = item.isFinalCore ? 0xfde047 : b % 2 === 0 ? 0xf97316 : 0xfbbf24;
+                slot.shake = item.shake;
+                slot.large = true;
+                break;
+              }
+            }
+          }
+        }
+        this.capitalNotice = isHeavyCapital
+          ? `${e.name} — Explosions en chaîne !`
+          : `${e.name} détruit !`;
+        this.capitalNoticeTimer = 3.6;
+      } else {
+        this.spawnExplosion(
+          e.pos,
+          isFrigate ? 54 : isCorvette ? 48 : isBomber ? 34 : 28,
+          isFrigate ? 0x22d3ee : isCorvette || isBomber ? 0xf59e0b : 0xf97316,
+          isCorvette || isFrigate,
+        );
+        this.cameraShakeImpulse = Math.max(this.cameraShakeImpulse, isFrigate ? 0.52 : isCorvette ? 0.42 : 0.22);
+      }
+      const bounty: Partial<ResourceCargo> = isDreadnought
+        ? { titane: 310, silicium: 215, plasma: 195, quantique: 22, credits: 2550 }
+        : isCarrier
+          ? { titane: 230, silicium: 185, plasma: 150, quantique: 16, credits: 1880 }
+          : isDestroyer
+            ? { titane: 210, silicium: 145, plasma: 130, quantique: 14, credits: 1650 }
+            : isCruiser
+              ? { titane: 135, silicium: 95, plasma: 82, quantique: 8, credits: 980 }
+              : isFrigate
+                ? { titane: 78, silicium: 58, plasma: 48, quantique: 5, credits: 610 }
+                : isCorvette
+                  ? { titane: 52, silicium: 34, plasma: 32, quantique: 3, credits: 390 }
+                  : isBomber
+                    ? { titane: 40, silicium: 28, plasma: 26, quantique: 2, credits: 310 }
+                    : e.isAerial
+                      ? { titane: 26, silicium: 28, plasma: 15, credits: 185 }
+                      : { titane: 30, silicium: 16, plasma: 20, credits: 210 };
+
+      // Prompt 9: à 0 %, le vaisseau laisse une épave pillable contenant une part de sa cargaison
+      const instantShare: Partial<ResourceCargo> = {
+        titane: Math.round((bounty.titane ?? 0) * 0.4),
+        silicium: Math.round((bounty.silicium ?? 0) * 0.4),
+        plasma: Math.round((bounty.plasma ?? 0) * 0.4),
+        quantique: Math.round((bounty.quantique ?? 0) * 0.4),
+        credits: Math.round((bounty.credits ?? 0) * 0.5),
+      };
+      const wreckCargo: Partial<ResourceCargo> = {
+        titane: Math.max(0, (bounty.titane ?? 0) - (instantShare.titane ?? 0)),
+        silicium: Math.max(0, (bounty.silicium ?? 0) - (instantShare.silicium ?? 0)),
+        plasma: Math.max(0, (bounty.plasma ?? 0) - (instantShare.plasma ?? 0)),
+        quantique: Math.max(0, (bounty.quantique ?? 0) - (instantShare.quantique ?? 0)),
+        credits: Math.max(0, (bounty.credits ?? 0) - (instantShare.credits ?? 0)),
+      };
+      this.scatterLoot(e.pos, instantShare, 'kill', hashInt(this.systemSeed + Math.round(e.pos.x * 13)));
+      this.spawnCombatWreck(e.pos, e.name, e.arch, wreckCargo);
+      this.callbacks.onEnemyDestroyed(
+        isHeavyCapital || isCruiser
+          ? 'cruiser'
+          : isCorvette || isFrigate
+            ? 'corvette'
+            : e.isAerial
+              ? 'aerial'
+              : 'space',
+      );
 
       if (this.lockedTargetId === e.id) {
         this.lockedTargetId = null;
@@ -3034,6 +3745,62 @@ export class CombatWorld {
       this.disposeEnemy(e);
       this.enemies.splice(idx, 1);
     }
+  }
+
+  private spawnCombatWreck(
+    pos: THREE.Vector3,
+    name: string,
+    arch: string,
+    yields: Partial<ResourceCargo>,
+  ): void {
+    const isHeavy =
+      arch === 'cruiser' || arch === 'destroyer' || arch === 'carrier' || arch === 'dreadnought';
+    const isMid = arch === 'corvette' || arch === 'frigate';
+    const radius = isHeavy ? 38 : isMid ? 22 : 14;
+    const grp = new THREE.Group();
+    const hullGeo = new THREE.BoxGeometry(radius * 0.9, radius * 0.35, radius * 1.35);
+    const hullMat = new THREE.MeshStandardMaterial({
+      color: 0x334155,
+      roughness: 0.78,
+      metalness: 0.55,
+    });
+    const hullMesh = new THREE.Mesh(hullGeo, hullMat);
+    hullMesh.rotation.set(0.24, 0.32, -0.35);
+    grp.add(hullMesh);
+
+    const beaconLight = new THREE.Sprite(this.wreckBeaconMat);
+    beaconLight.position.set(0, radius * 0.6 + 2, 0);
+    beaconLight.scale.set(9.5, 9.5, 1);
+    grp.add(beaconLight);
+
+    grp.position.copy(pos);
+    this.group.add(grp);
+
+    if (this.wrecks.length >= 14) {
+      const oldestIdx = this.wrecks.findIndex((w) => w.looted);
+      if (oldestIdx >= 0) {
+        const old = this.wrecks[oldestIdx];
+        this.group.remove(old.group);
+        this.disposeObjectGroup(old.group, true);
+        this.wrecks.splice(oldestIdx, 1);
+      }
+    }
+
+    this.wrecks.push({
+      id: `wreck-combat-${this.encounterCounter}-${Math.round(this.elapsed * 10)}-${this.wrecks.length}`,
+      name: `Épave ${name}`,
+      group: grp,
+      beaconLight,
+      pos: pos.clone(),
+      rotSpeed: 0.08,
+      radius,
+      progress: 0,
+      looted: false,
+      yields,
+      botLootProgress: 0,
+      towedByCruiser: false,
+      lootedByBotId: null,
+    });
   }
 
   private damageWeakPoint(enemyIdx: number, wpIdx: number, amount: number, impactPos: THREE.Vector3): void {
@@ -3055,7 +3822,30 @@ export class CombatWorld {
       this.spawnExplosion(wp.worldPos, 42, wp.kind === 'shield' ? 0x38bdf8 : 0xfbbf24, true);
       this.cameraShakeImpulse = Math.max(this.cameraShakeImpulse, 0.55);
 
-      if (wp.kind === 'reactor') {
+      if (
+        wp.kind === 'weapons' ||
+        wp.kind === 'shields' ||
+        wp.kind === 'hangar' ||
+        wp.kind === 'engines'
+      ) {
+        const nextMods = applyDestroyerPartLoss(
+          e.destroyerMods ?? createBaseDestroyerModifiers(),
+          wp.kind,
+        );
+        e.destroyerMods = nextMods;
+        e.speedMult = nextMods.speedMult;
+        e.shieldRegenMult = nextMods.shieldRegenMult;
+        e.turretFireMult = nextMods.fireCooldownMult;
+        if (nextMods.shieldInstantLossRatio > 0 && wp.kind === 'shields') {
+          e.shield = Math.max(0, e.shield * (1 - nextMods.shieldInstantLossRatio));
+        }
+        if (nextMods.forceRetreat) {
+          e.aiState = 'retreat';
+          e.phaseTimer = 9.0;
+        }
+        this.capitalNotice = nextMods.notice;
+        this.capitalNoticeTimer = 3.8;
+      } else if (wp.kind === 'reactor') {
         e.speedMult = Math.max(0.45, e.speedMult - 0.25);
       } else if (wp.kind === 'shield') {
         e.shield = Math.max(0, e.shield - e.maxShield * 0.45);
@@ -3099,6 +3889,7 @@ export class CombatWorld {
     inHyperspace: boolean;
     planetCtx: PlanetAtmosphereContext;
     pvpTargets: PvpTargetProxy[];
+    friendlyCruiserPos?: THREE.Vector3 | null;
   }): CombatTelemetry {
     const {
       dt,
@@ -3106,6 +3897,7 @@ export class CombatWorld {
       shipVel,
       shipQuat,
       shipScale,
+      friendlyCruiserPos = null,
       weaponHardpoints,
       turretGroups,
       hangarBayPoints,
@@ -3119,6 +3911,7 @@ export class CombatWorld {
       pvpTargets,
     } = params;
     this.carrierCapacity = Math.max(0, Math.min(MAX_ESCORT_FIGHTERS, fighterBayCapacity));
+    this.lastShipQuat.copy(shipQuat);
     this.elapsed += dt;
 
     // Decay HUD feedback timers
@@ -3126,9 +3919,38 @@ export class CombatWorld {
     this.damageFlash = Math.max(0, this.damageFlash - dt * 2.4);
     this.shieldFlash = Math.max(0, this.shieldFlash - dt * 2.6);
     this.recentLootAge += dt;
+    this.lastSubsystemHitAge += dt;
     if (this.fleeNoticeTimer > 0) {
       this.fleeNoticeTimer = Math.max(0, this.fleeNoticeTimer - dt);
       if (this.fleeNoticeTimer <= 0) this.fleeFinishedNotice = '';
+    }
+    if (this.wreckEventTimer > 0) {
+      this.wreckEventTimer = Math.max(0, this.wreckEventTimer - dt);
+      if (this.wreckEventTimer <= 0) this.wreckEventNotice = '';
+    }
+
+    // Free, slow emergency repair (propulsion & reactor -> 20 %)
+    if (this.emergencyRepairActive) {
+      const em = stepEmergencyRepair(this.subsystems, dt);
+      if (em.changed) {
+        this.subsystems = em.subsystems;
+        this.subsystemEffects = computeSubsystemEffects(this.subsystems);
+        if (em.recovered || (this.disabledCruiser && isCruiserRecovered(this.subsystems))) {
+          this.disabledCruiser = false;
+          this.emergencyRepairActive = false;
+          this.hull = Math.max(this.hull, Math.round(this.stats.maxHull * 0.2));
+          this.wreckEventNotice =
+            'Propulsion et réacteur à 20 % — croiseur de nouveau opérationnel.';
+          this.wreckEventTimer = 5.0;
+        }
+        this.callbacks.onSubsystemsChanged?.(
+          cloneSubsystems(this.subsystems),
+          'propulsion',
+          this.disabledCruiser,
+        );
+      } else {
+        this.emergencyRepairActive = false;
+      }
     }
 
     // Handle Destruction & Respawn countdown
@@ -3139,10 +3961,17 @@ export class CombatWorld {
       if (this.destroyedTimer <= 0) {
         this.shield = this.stats.maxShield;
         this.hull = this.stats.maxHull;
+        this.subsystems = createFullSubsystems();
+        this.subsystemEffects = computeSubsystemEffects(this.subsystems);
+        this.disabledCruiser = false;
+        this.lastSubsystemHitId = null;
+        this.lastSubsystemHitNotice = '';
+        this.lastSubsystemHitAge = 99;
         this.weaponHeat = 0;
         this.overheated = false;
         this.fireSpreadBloom = 0;
         this.missileAmmo = this.stats.missileMaxAmmo;
+        this.callbacks.onSubsystemsChanged?.(cloneSubsystems(this.subsystems), undefined, false);
         this.callbacks.onPlayerRespawn();
       }
       return this.buildTelemetry(dt, shipPos, shipVel, shipQuat, camera, pvpTargets, planetCtx);
@@ -3220,32 +4049,100 @@ export class CombatWorld {
       this.aerialSpawnCooldown = Math.max(0, this.aerialSpawnCooldown - dt);
     }
 
-    // Shield regeneration
-    if (this.shieldDelayTimer > 0) {
+    if (this.capitalNoticeTimer > 0) {
+      this.capitalNoticeTimer = Math.max(0, this.capitalNoticeTimer - dt);
+    }
+
+    // Shield regeneration (scaled by Shields, Power, Reactor & capital power allocation)
+    const subFx = this.subsystemEffects;
+    const pwrFx = this.powerMultipliers;
+    const effectiveMaxShield = this.stats.maxShield * subFx.shieldCapMult;
+    if (this.shield > effectiveMaxShield) {
+      this.shield = effectiveMaxShield;
+    }
+    if (subFx.shieldsOffline || this.disabledCruiser) {
+      this.shield = 0;
+    } else if (this.shieldDelayTimer > 0) {
       this.shieldDelayTimer = Math.max(0, this.shieldDelayTimer - dt);
-    } else if (this.shield < this.stats.maxShield) {
-      this.shield = Math.min(this.stats.maxShield, this.shield + this.stats.shieldRegenPerSec * dt);
+    } else if (this.shield < effectiveMaxShield) {
+      this.shield = Math.min(
+        effectiveMaxShield,
+        this.shield + this.stats.shieldRegenPerSec * subFx.shieldRegenMult * pwrFx.shieldRegenMult * dt,
+      );
     }
 
     // Weapon heat cooling, sustained-fire spread bloom recovery & missile auto-reload
     this.laserCooldownTimer = Math.max(0, this.laserCooldownTimer - dt);
     this.missileFireCooldown = Math.max(0, this.missileFireCooldown - dt);
-    if (!fireLaser || this.overheated) {
-      this.weaponHeat = Math.max(0, this.weaponHeat - this.stats.laserCoolRate * dt * (this.overheated ? 1.15 : 1));
+    const coolRate = this.stats.laserCoolRate * subFx.weaponCoolRateMult * pwrFx.weaponCoolMult;
+    if (!fireLaser || this.overheated || subFx.fireBlocked) {
+      this.weaponHeat = Math.max(0, this.weaponHeat - coolRate * dt * (this.overheated ? 1.15 : 1));
       this.fireSpreadBloom = Math.max(0, this.fireSpreadBloom - dt * 1.35);
       if (this.overheated && this.weaponHeat <= 0.22) this.overheated = false;
     } else {
-      this.weaponHeat = Math.max(0, this.weaponHeat - this.stats.laserCoolRate * 0.25 * dt);
+      this.weaponHeat = Math.max(0, this.weaponHeat - coolRate * 0.25 * dt);
       this.fireSpreadBloom = Math.max(0, this.fireSpreadBloom - dt * 0.20);
     }
 
-    if (this.missileAmmo < this.stats.missileMaxAmmo) {
-      this.missileReloadTimer += dt;
+    // Charge Laser step (Prompt 14: hold to charge, release or auto-fire at 100%, spikes heat)
+    const chargeRes = stepChargeLaser(
+      this.chargeLaserState,
+      this.chargeLaserHolding && !inHyperspace,
+      this.overheated,
+      subFx.fireBlocked || this.disabledCruiser,
+      dt,
+      this.weaponHeat,
+    );
+    this.chargeLaserState = chargeRes.state;
+    if (chargeRes.releasePower > 0) {
+      const chargeDmg =
+        this.stats.laserDamage *
+        CHARGE_LASER_CONFIG.damageMultAtFull *
+        chargeRes.releasePower *
+        subFx.weaponDamageMult *
+        pwrFx.weaponDmgMult;
+      const chargeDir = _v2.copy(_fwd);
+      if (this.gimbalActive) {
+        const assistOrigin = _v3.copy(this.gimbalSmoothedPoint).sub(shipPos);
+        if (assistOrigin.lengthSq() > 1e-4) {
+          assistOrigin.normalize();
+          chargeDir.lerp(assistOrigin, 0.72).normalize();
+        }
+      }
+      _v1.copy(shipPos).addScaledVector(_fwd, 5.2 * shipScale);
+      this.spawnBolt(
+        _v1,
+        chargeDir,
+        CHARGE_LASER_CONFIG.boltSpeed,
+        chargeDmg,
+        true,
+        0xfde047,
+        false,
+        2.35,
+        'heavy',
+        3.2,
+        shipVel,
+      );
+      this.spawnMuzzleFlash(_v1, 3.8, 0xfbbf24);
+      this.weaponHeat = Math.min(1, this.weaponHeat + chargeRes.heatGain);
+      if (chargeRes.triggeredOverheat || this.weaponHeat >= 0.995) {
+        this.overheated = true;
+        this.capitalNotice = 'Laser à charge tiré — SURCHAUFFE !';
+      } else {
+        this.capitalNotice = `Laser à charge (${Math.round(chargeRes.releasePower * 100)}%)`;
+      }
+      this.capitalNoticeTimer = 2.6;
+      this.cameraShakeImpulse = Math.max(this.cameraShakeImpulse, 0.62 * chargeRes.releasePower);
+      this.audio.playLaser(false);
+    }
+
+    if (this.missileAmmo < this.stats.missileMaxAmmo && !subFx.powerCut && !subFx.missilesBlocked) {
+      this.missileReloadTimer += dt * subFx.powerDistMult;
       if (this.missileReloadTimer >= this.stats.missileReloadSec) {
         this.missileReloadTimer = 0;
         this.missileAmmo += 1;
       }
-    } else {
+    } else if (this.missileAmmo >= this.stats.missileMaxAmmo) {
       this.missileReloadTimer = 0;
     }
 
@@ -3261,43 +4158,29 @@ export class CombatWorld {
     this.prevInCombat = inCombatNow;
 
     if (this.fleeActive && inCombatNow) {
-      let nearestEnemy: EnemyUnit | null = null;
-      let nearestDistSq = Infinity;
-      for (let i = 0; i < this.enemies.length; i++) {
-        const e = this.enemies[i];
-        if (!e.aggro) continue;
-        const dSq = e.pos.distanceToSquared(shipPos);
-        if (dSq < nearestDistSq) {
-          nearestDistSq = dSq;
-          nearestEnemy = e;
+      this.fleeElapsedSec += dt;
+      if (this.fleeHitFreezeTimer > 0) {
+        this.fleeHitFreezeTimer = Math.max(0, this.fleeHitFreezeTimer - dt);
+        this.fleeStatus = 'hit';
+      } else {
+        let nearestDist = Infinity;
+        for (let i = 0; i < this.enemies.length; i++) {
+          const e = this.enemies[i];
+          if (!e.aggro) continue;
+          const d = e.pos.distanceTo(shipPos);
+          if (d < nearestDist) nearestDist = d;
+        }
+        if (nearestDist < 340) {
+          this.fleeStatus = 'caught';
+          this.fleeRemainingSec = Math.max(0, this.fleeRemainingSec - dt * 0.25);
+        } else {
+          this.fleeStatus = 'advancing';
+          this.fleeRemainingSec = Math.max(0, this.fleeRemainingSec - dt);
         }
       }
 
-      if (nearestEnemy) {
-        const nearestDist = Math.sqrt(nearestDistSq);
-        _v1.copy(shipPos).sub(nearestEnemy.pos);
-        if (_v1.lengthSq() > 1e-4) _v1.normalize();
-        else _v1.copy(_fwd);
-        const relVx = shipVel.x - nearestEnemy.vel.x;
-        const relVy = shipVel.y - nearestEnemy.vel.y;
-        const relVz = shipVel.z - nearestEnemy.vel.z;
-        const sepRate = _v1.x * relVx + _v1.y * relVy + _v1.z * relVz;
-
-        if (this.fleeHitFreezeTimer > 0) {
-          this.fleeHitFreezeTimer = Math.max(0, this.fleeHitFreezeTimer - dt);
-          this.fleeStatus = 'hit';
-        } else if (nearestDist < 480 || (nearestDist < 1600 && sepRate < 15)) {
-          this.fleeStatus = 'caught';
-        } else if (sepRate >= 20 || (nearestDist >= 3200 && shipSpeed >= 40)) {
-          this.fleeStatus = 'advancing';
-          this.fleeRemainingSec = Math.max(0, this.fleeRemainingSec - dt);
-        } else {
-          this.fleeStatus = 'stalled';
-        }
-
-        if (this.fleeRemainingSec <= 0) {
-          this.completeFlee();
-        }
+      if (this.fleeRemainingSec <= 0) {
+        this.completeFlee();
       }
     }
 
@@ -3310,7 +4193,7 @@ export class CombatWorld {
     const wasGimbalActive = this.gimbalActive;
     this.gimbalActive = false;
     const gimbalMaxRange = Math.min(6200, Math.max(3800, this.stats.laserRange * 2.1));
-    if (activeLock && activeLock.dist <= gimbalMaxRange) {
+    if (activeLock && activeLock.dist <= gimbalMaxRange && subFx.gimbalMult > 0) {
       // Slightly under-compensated lead + subtle tracking wander so evasive ships can be missed
       const tFlight = Math.min(1.35, activeLock.dist / effectiveRelSpeed) * 0.84;
       _v3.copy(activeLock.pos).addScaledVector(activeLock.vel, tFlight);
@@ -3328,7 +4211,7 @@ export class CombatWorld {
           this.gimbalSmoothedInit = true;
         } else {
           // Deliberate servo lag so fast-strafing targets outrun auto-aim unless led manually
-          const gAlpha = 1 - Math.exp(-4.2 * dt);
+          const gAlpha = 1 - Math.exp(-4.2 * subFx.gimbalMult * dt);
           this.gimbalSmoothedPoint.lerp(_v3, gAlpha);
         }
       }
@@ -3354,9 +4237,14 @@ export class CombatWorld {
                 : 2;
     const pairCount = Math.max(1, Math.floor(totalBarrels / 2));
     const baseSalvoDmg =
-      this.stats.laserDamage * wpn.damageMult * (1.55 + (pairCount - 1) * 0.085) * 0.56;
-    const baseCycleSec = this.stats.laserCooldown * wpn.cooldownMult;
-    const baseCycleHeat = this.stats.laserHeatPerShot * wpn.heatMult;
+      this.stats.laserDamage *
+      wpn.damageMult *
+      (1.55 + (pairCount - 1) * 0.085) *
+      0.56 *
+      subFx.weaponDamageMult *
+      this.powerMultipliers.weaponDmgMult;
+    const baseCycleSec = this.stats.laserCooldown * wpn.cooldownMult * subFx.weaponCooldownMult;
+    const baseCycleHeat = this.stats.laserHeatPerShot * wpn.heatMult * subFx.weaponHeatGainMult;
 
     // For laser & heavy: split each salvo into rapid alternating single-barrel pulses preserving exact DPS
     const pulsesPerCycle =
@@ -3402,7 +4290,7 @@ export class CombatWorld {
         }
       }
 
-      const effectiveSpread = wpn.spreadRad * (1.0 + this.fireSpreadBloom * 2.25);
+      const effectiveSpread = wpn.spreadRad * subFx.weaponSpreadMult * (1.0 + this.fireSpreadBloom * 2.25);
       if (effectiveSpread > 0) {
         const sh = hashInt(
           Math.round(this.elapsed * 997) + pulseIdx * 7919 + this.hardpointCursor * 1301 + this.fireCursor * 17,
@@ -3441,7 +4329,7 @@ export class CombatWorld {
     };
 
     // Process queued burst follow-up darts cleanly (alternating gatling burst!)
-    if (!inHyperspace && this.burstQueueRemaining > 0 && !this.overheated) {
+    if (!inHyperspace && !subFx.fireBlocked && !this.disabledCruiser && this.burstQueueRemaining > 0 && !this.overheated) {
       this.burstQueueTimer -= dt;
       let burstSteps = 0;
       const burstPerDartDmg = (baseSalvoDmg * wpn.burstCount) / burstTotalDarts;
@@ -3460,7 +4348,7 @@ export class CombatWorld {
     }
 
     // Primary trigger fire: gatling rapid alternation preserving exact DPS & heat/sec
-    if (!inHyperspace && fireLaser && !this.overheated && this.laserCooldownTimer <= 0) {
+    if (!inHyperspace && !subFx.fireBlocked && !this.disabledCruiser && fireLaser && !this.overheated && this.laserCooldownTimer <= 0) {
       if (wpn.burstCount > 1) {
         this.laserCooldownTimer = baseCycleSec;
         this.weaponHeat = Math.min(1, this.weaponHeat + baseCycleHeat);
@@ -3489,7 +4377,14 @@ export class CombatWorld {
     }
 
     // Player Guided Shockwave Missile Launch (inherits full ship velocity + high chase speed!)
-    if (!inHyperspace && fireMissile && this.missileAmmo > 0 && this.missileFireCooldown <= 0) {
+    if (
+      !inHyperspace &&
+      !subFx.missilesBlocked &&
+      !this.disabledCruiser &&
+      fireMissile &&
+      this.missileAmmo > 0 &&
+      this.missileFireCooldown <= 0
+    ) {
       this.missileAmmo -= 1;
       this.missileFireCooldown = 0.58;
       const launchSide = this.missileAmmo % 2 === 0 ? 1 : -1;
@@ -3522,30 +4417,46 @@ export class CombatWorld {
       this.audio.playMissileLaunch();
     }
 
-    // 360-degree Rotating Auto-Tracking Turrets on capital ships & carriers
-    if (!inHyperspace && turretGroups && turretGroups.length > 0) {
-      let targetEnemy: EnemyUnit | null = null;
-      if (activeLock && !activeLock.isPvp) {
-        targetEnemy = this.enemies.find((e) => e.id === activeLock.id) ?? null;
-      }
-      if (!targetEnemy) {
-        let bestDistSq = 2800 * 2800;
-        for (let i = 0; i < this.enemies.length; i++) {
-          const e = this.enemies[i];
-          const dSq = e.pos.distanceToSquared(shipPos);
-          if (dSq < bestDistSq) {
-            bestDistSq = dSq;
-            targetEnemy = e;
-          }
+    // 360-degree Rotating Point-Defense Auto-Tracking Turrets (intercept heavy missiles first!)
+    if (!inHyperspace && turretGroups && turretGroups.length > 0 && !this.disabledCruiser && !subFx.fireBlocked) {
+      let interceptMissile: GuidedMissile | null = null;
+      let bestMissDistSq = HEAVY_MISSILE_CONFIG.playerTurretRangeM * HEAVY_MISSILE_CONFIG.playerTurretRangeM;
+      for (let mIdx = 0; mIdx < MAX_MISSILES; mIdx++) {
+        const m = this.missiles[mIdx];
+        if (!m.active || m.fromPlayer || !m.isHeavy) continue;
+        const dSq = m.pos.distanceToSquared(shipPos);
+        if (dSq < bestMissDistSq) {
+          bestMissDistSq = dSq;
+          interceptMissile = m;
         }
       }
+      let targetPosWorld: THREE.Vector3 | null = interceptMissile ? interceptMissile.pos : null;
+      if (!targetPosWorld) {
+        let targetEnemy: EnemyUnit | null = null;
+        if (activeLock && !activeLock.isPvp) {
+          targetEnemy = this.enemies.find((e) => e.id === activeLock.id) ?? null;
+        }
+        if (!targetEnemy) {
+          let bestDistSq = 2800 * 2800;
+          for (let i = 0; i < this.enemies.length; i++) {
+            const e = this.enemies[i];
+            const dSq = e.pos.distanceToSquared(shipPos);
+            if (dSq < bestDistSq) {
+              bestDistSq = dSq;
+              targetEnemy = e;
+            }
+          }
+        }
+        targetPosWorld = targetEnemy ? targetEnemy.pos : null;
+      }
       _invShipQuat.copy(shipQuat).invert();
-      const turretCadenceSec = 1.85 + Math.max(0, turretGroups.length - 2) * 0.22;
+      const baseCadence = 1.85 + Math.max(0, turretGroups.length - 2) * 0.22;
+      const turretCadenceSec = baseCadence / Math.max(0.5, this.powerMultipliers.turretRateMult);
       for (let i = 0; i < turretGroups.length; i++) {
         const t = turretGroups[i];
         t.cooldown = Math.max(0, t.cooldown - dt);
-        if (targetEnemy) {
-          _turretTargetLocal.copy(targetEnemy.pos).sub(shipPos).applyQuaternion(_invShipQuat).sub(t.basePosLocal);
+        if (targetPosWorld) {
+          _turretTargetLocal.copy(targetPosWorld).sub(shipPos).applyQuaternion(_invShipQuat).sub(t.basePosLocal);
           const dist = _turretTargetLocal.length();
           if (dist > 1) {
             const desiredYaw = Math.atan2(-_turretTargetLocal.x, -_turretTargetLocal.z);
@@ -3557,37 +4468,50 @@ export class CombatWorld {
             let yawDiff = desiredYaw - t.yaw;
             while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
             while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
-            const slew = Math.min(1, dt * 3.4);
+            const slew = Math.min(1, dt * 4.2);
             t.yaw += yawDiff * slew;
             t.pitch += (desiredPitch - t.pitch) * slew;
             t.yawPivot.rotation.y = t.yaw;
             t.pitchPivot.rotation.x = t.pitch;
 
-            // Point-defense turrets: short-to-medium range, modest DPS, slight spread so agile fighters can dodge
-            if (t.cooldown <= 0 && dist < 2600 && Math.abs(yawDiff) < 0.42) {
-              t.cooldown = turretCadenceSec;
+            const maxRange = interceptMissile ? HEAVY_MISSILE_CONFIG.playerTurretRangeM : 2600;
+            if (t.cooldown <= 0 && dist < maxRange && Math.abs(yawDiff) < 0.48) {
+              t.cooldown = interceptMissile ? turretCadenceSec * 0.65 : turretCadenceSec;
               _turretMuzzleWorld.copy(t.basePosLocal).applyQuaternion(shipQuat).add(shipPos);
-              _turretDirWorld.copy(targetEnemy.pos).sub(_turretMuzzleWorld).normalize();
+              _turretDirWorld.copy(targetPosWorld).sub(_turretMuzzleWorld).normalize();
               const th = hashInt(Math.round(this.elapsed * 331) + i * 2971);
               const tAng = hashToUnit(th) * Math.PI * 2;
-              const tMag = (0.3 + hashToUnit(th ^ 0x61c88647) * 0.7) * 0.024;
+              const tMag = (0.3 + hashToUnit(th ^ 0x61c88647) * 0.7) * (interceptMissile ? 0.008 : 0.024);
               _turretDirWorld
                 .addScaledVector(_right, Math.cos(tAng) * tMag)
                 .addScaledVector(_up, Math.sin(tAng) * tMag)
                 .normalize();
+              const turretDmg = this.stats.laserDamage * 0.24 * this.powerMultipliers.weaponDmgMult;
               this.spawnBolt(
                 _turretMuzzleWorld,
                 _turretDirWorld,
-                Math.max(2100, shipSpeed + 1900),
-                this.stats.laserDamage * 0.24,
+                Math.max(2300, shipSpeed + 2000),
+                turretDmg,
                 true,
-                0x38bdf8,
+                interceptMissile ? 0xfbbf24 : 0x38bdf8,
                 false,
                 Math.max(0.85, Math.min(1.45, shipScale * 0.05 + 0.58)),
                 'laser',
                 1.45,
                 shipVel,
               );
+              // Direct point-defense intercept assist against incoming heavy missile
+              if (interceptMissile && interceptMissile.active && dist < 1600) {
+                const res = applyMissileInterceptDamage(interceptMissile.hp, 14);
+                interceptMissile.hp = res.hp;
+                if (res.destroyed) {
+                  interceptMissile.active = false;
+                  this.turretInterceptsCount += 1;
+                  this.spawnExplosion(interceptMissile.pos, 7.5, 0xfbbf24, false);
+                  this.capitalNotice = 'Missile lourd intercepté (tourelle)';
+                  this.capitalNoticeTimer = 2.4;
+                }
+              }
             }
           }
         } else {
@@ -3599,12 +4523,12 @@ export class CombatWorld {
       }
     }
 
-    // Allied Carrier Escort Fighter Squadron update (1 InstancedMesh draw call!)
+    // Allied Carrier Escort Fighters + Corvettes update (1 InstancedMesh draw call!)
     if (this.fighterInst && this.fighterPlumeInst) {
       let allDocked = true;
-      for (let i = 0; i < MAX_ESCORT_FIGHTERS; i++) {
+      for (let i = 0; i < MAX_ESCORT_UNITS; i++) {
         const f = this.escortFighters[i];
-        if (i >= this.carrierCapacity || inHyperspace) {
+        if ((!f.isCorvette && i >= this.carrierCapacity) || inHyperspace) {
           f.state = 'docked';
         }
         if (f.state === 'docked') {
@@ -3617,7 +4541,7 @@ export class CombatWorld {
         allDocked = false;
         f.fireCooldown = Math.max(0, f.fireCooldown - dt);
 
-        // Compute target destination for this fighter
+        // Compute bay anchor
         let bayWorldX = shipPos.x;
         let bayWorldY = shipPos.y;
         let bayWorldZ = shipPos.z;
@@ -3628,22 +4552,38 @@ export class CombatWorld {
           bayWorldZ = _v1.z;
         }
 
-        const fTarget =
-          f.state === 'escort'
-            ? (activeLock && !activeLock.isPvp
-                ? this.enemies.find((e) => e.id === activeLock.id) ?? null
-                : this.enemies[0] ?? null)
-            : null;
+        // Resolve target based on active HangarOrder (attack_target / protect_me / return_to_hangar)
+        let fTarget: EnemyUnit | null = null;
+        if (f.state === 'escort') {
+          if (this.hangarOrder === 'attack_target') {
+            fTarget =
+              activeLock && !activeLock.isPvp
+                ? this.enemies.find((e) => e.id === activeLock.id) ?? this.enemies[0] ?? null
+                : this.enemies[0] ?? null;
+          } else if (this.hangarOrder === 'protect_me') {
+            let bestScore = Infinity;
+            for (let ei = 0; ei < this.enemies.length; ei++) {
+              const cand = this.enemies[ei];
+              const d = cand.pos.distanceTo(shipPos);
+              const score = (cand.heavyTelegraphTimer ?? 0) > 0 ? d * 0.4 : d;
+              if (score < bestScore) {
+                bestScore = score;
+                fTarget = cand;
+              }
+            }
+          }
+        }
 
         if (f.state === 'launching') {
           f.launchTimer -= dt;
           const side = f.bayIndex % 2 === 0 ? -1 : 1;
-          _v2.set(side * 1.0, 0.25, -0.4).applyQuaternion(shipQuat).normalize();
-          _v3.copy(shipVel).addScaledVector(_v2, 160 + shipScale * 4);
+          _v2.set(side * 1.0, f.isCorvette ? -0.15 : 0.25, -0.4).applyQuaternion(shipQuat).normalize();
+          _v3.copy(shipVel).addScaledVector(_v2, (f.isCorvette ? 120 : 160) + shipScale * 4);
           f.vel.lerp(_v3, Math.min(1, dt * 3.5));
           f.pos.addScaledVector(f.vel, dt);
-          if (f.launchTimer <= 0) f.state = 'escort';
-        } else if (f.state === 'returning') {
+          if (f.launchTimer <= 0) f.state = this.hangarOrder === 'return_to_hangar' ? 'returning' : 'escort';
+        } else if (f.state === 'returning' || this.hangarOrder === 'return_to_hangar') {
+          f.state = 'returning';
           _v2.set(bayWorldX - f.pos.x, bayWorldY - f.pos.y, bayWorldZ - f.pos.z);
           const dBay = _v2.length();
           if (dBay < Math.max(24, shipScale * 2.2)) {
@@ -3656,35 +4596,49 @@ export class CombatWorld {
             f.pos.addScaledVector(f.vel, dt);
           }
         } else {
-          // Escort orbit or intercept hostile targets
-          f.orbitAngle += dt * 0.72;
-          if (fTarget) {
+          f.orbitAngle += dt * (f.isCorvette ? 0.42 : 0.72);
+          if (fTarget && (this.hangarOrder === 'attack_target' || fTarget.pos.distanceTo(shipPos) < 3200)) {
             _v2.copy(fTarget.pos).sub(f.pos);
             const dEnemy = _v2.length();
             if (dEnemy > 1) {
               _v2.normalize();
-              const desiredOff = dEnemy < 160 ? -0.35 : 1.0;
-              _v3.copy(_v2).multiplyScalar(320 * desiredOff);
-              _v3.x += Math.cos(f.orbitAngle + i) * 140;
+              const desiredOff = dEnemy < (f.isCorvette ? 320 : 160) ? -0.35 : 1.0;
+              const spd = f.isCorvette ? 230 : 320;
+              _v3.copy(_v2).multiplyScalar(spd * desiredOff);
+              _v3.x += Math.cos(f.orbitAngle + i) * (f.isCorvette ? 180 : 140);
               _v3.y += Math.sin(f.orbitAngle * 1.3 + i) * 65;
-              _v3.z += Math.sin(f.orbitAngle + i) * 140;
-              f.vel.lerp(_v3, Math.min(1, dt * 3.2));
+              _v3.z += Math.sin(f.orbitAngle + i) * (f.isCorvette ? 180 : 140);
+              f.vel.lerp(_v3, Math.min(1, dt * 3.0));
               f.pos.addScaledVector(f.vel, dt);
-              if (f.fireCooldown <= 0 && dEnemy < 2800) {
-                f.fireCooldown = 1.25;
+              const range = f.isCorvette ? 3200 : 2800;
+              if (f.fireCooldown <= 0 && dEnemy < range) {
+                f.fireCooldown = f.isCorvette ? 1.05 : 1.25;
                 const fh = hashInt(Math.round(this.elapsed * 409) + i * 3571);
                 const fAng = hashToUnit(fh) * Math.PI * 2;
-                const fMag = (0.3 + hashToUnit(fh ^ 0x517cc1b7) * 0.7) * 0.028;
+                const fMag = (0.3 + hashToUnit(fh ^ 0x517cc1b7) * 0.7) * (f.isCorvette ? 0.018 : 0.028);
                 _v4
                   .copy(_v2)
                   .addScaledVector(_right, Math.cos(fAng) * fMag)
                   .addScaledVector(_up, Math.sin(fAng) * fMag)
                   .normalize();
-                this.spawnBolt(f.pos, _v4, 2100, this.stats.laserDamage * 0.20, true, 0x34d399, false, 0.72, 'burst', 0.9, f.vel);
+                this.spawnBolt(
+                  f.pos,
+                  _v4,
+                  f.isCorvette ? 2400 : 2100,
+                  this.stats.laserDamage * (f.isCorvette ? 0.42 : 0.20),
+                  true,
+                  f.isCorvette ? 0xfbbf24 : 0x34d399,
+                  false,
+                  f.isCorvette ? 1.15 : 0.72,
+                  f.isCorvette ? 'heavy' : 'burst',
+                  f.isCorvette ? 1.35 : 0.9,
+                  f.vel,
+                );
               }
             }
           } else {
-            const orbitR = Math.max(60, shipScale * 9.5 + 32);
+            const baseOrbit = this.hangarOrder === 'protect_me' ? 48 : 68;
+            const orbitR = Math.max(baseOrbit, shipScale * (f.isCorvette ? 11.5 : 8.5) + 28);
             _v2
               .set(Math.cos(f.orbitAngle) * orbitR, Math.sin(f.orbitAngle * 0.8 + i) * (shipScale * 2.2 + 12), Math.sin(f.orbitAngle) * orbitR)
               .applyQuaternion(shipQuat)
@@ -3700,7 +4654,8 @@ export class CombatWorld {
           _fighterLookMat.lookAt(f.pos, _v2.copy(f.pos).add(_v4), _upAxis);
           f.quat.setFromRotationMatrix(_fighterLookMat);
         }
-        const fVisScale = Math.max(1.35, Math.min(2.45, 1.15 + shipScale * 0.06));
+        const fVisBase = Math.max(1.35, Math.min(2.45, 1.15 + shipScale * 0.06));
+        const fVisScale = f.isCorvette ? fVisBase * 1.85 : fVisBase;
         _scale.setScalar(fVisScale);
         _mat.compose(f.pos, f.quat, _scale);
         this.fighterInst.setMatrixAt(i, _mat);
@@ -3755,14 +4710,24 @@ export class CombatWorld {
       }
       if (a.hitFlash > 0) a.hitFlash = Math.max(0, a.hitFlash - dt);
     }
+    let towVerts = 0;
+    let botVerts = 0;
+    const activeCruiserAnchor =
+      friendlyCruiserPos ??
+      (this.isCruiserClass && !this.disabledCruiser ? shipPos : null);
+
     for (let i = 0; i < this.wrecks.length; i++) {
       const w = this.wrecks[i];
       const dSq = w.pos.distanceToSquared(shipPos);
       const vis = dSq < wreckCullDistSq;
       w.group.visible = vis;
+      w.group.position.copy(w.pos);
       if (vis && dSq < wreckDetailDistSq) {
         w.group.rotation.y += w.rotSpeed * dt;
       }
+      w.towedByCruiser = false;
+      w.lootedByBotId = null;
+
       if (!w.looted) {
         if (vis && dSq < wreckDetailDistSq) {
           w.beaconLight.visible = true;
@@ -3771,7 +4736,76 @@ export class CombatWorld {
         } else {
           w.beaconLight.visible = false;
         }
-        if (!inHyperspace && dSq <= (w.radius + 135) * (w.radius + 135)) {
+
+        // 1. Nearby friendly cruiser tows the wreck automatically & recovers its cargo
+        let towedNow = false;
+        if (!inHyperspace && activeCruiserAnchor) {
+          const cDist = w.pos.distanceTo(activeCruiserAnchor);
+          if (cDist <= w.radius + 290) {
+            towedNow = true;
+            w.towedByCruiser = true;
+            if (cDist > 68) {
+              const pull = Math.min(cDist - 60, 42 * dt);
+              _v1.copy(activeCruiserAnchor).sub(w.pos).normalize();
+              w.pos.addScaledVector(_v1, pull);
+              w.group.position.copy(w.pos);
+            }
+            w.progress = Math.min(1, w.progress + dt * 0.34);
+            if (towVerts + 6 <= this.towBeamPositions.length) {
+              this.towBeamPositions[towVerts++] = activeCruiserAnchor.x;
+              this.towBeamPositions[towVerts++] = activeCruiserAnchor.y;
+              this.towBeamPositions[towVerts++] = activeCruiserAnchor.z;
+              this.towBeamPositions[towVerts++] = w.pos.x;
+              this.towBeamPositions[towVerts++] = w.pos.y;
+              this.towBeamPositions[towVerts++] = w.pos.z;
+            }
+            if (w.progress >= 1) {
+              w.looted = true;
+              this.spawnExplosion(w.pos, 18, 0x38bdf8, false);
+              this.callbacks.onLootCollected(w.yields, 'wreck');
+              this.callbacks.onWreckLooted();
+              this.wreckEventNotice = `${w.name} remorquée par le croiseur (+cargaison).`;
+              this.wreckEventTimer = 4.6;
+              this.recentLootText = 'Épave remorquée';
+              this.recentLootAge = 0;
+            }
+          }
+        }
+
+        // 2. Hostile bots nearby siphon / loot the wreck if unclaimed
+        if (!towedNow && !inHyperspace && this.enemies.length > 0) {
+          let looter: EnemyUnit | null = null;
+          let bestBotDistSq = (w.radius + 320) * (w.radius + 320);
+          for (let ei = 0; ei < this.enemies.length; ei++) {
+            const en = this.enemies[ei];
+            const bdSq = en.pos.distanceToSquared(w.pos);
+            if (bdSq < bestBotDistSq) {
+              bestBotDistSq = bdSq;
+              looter = en;
+            }
+          }
+          if (looter) {
+            w.lootedByBotId = looter.id;
+            w.botLootProgress = Math.min(1, (w.botLootProgress ?? 0) + dt * 0.14);
+            if (botVerts + 6 <= this.botLootBeamPositions.length) {
+              this.botLootBeamPositions[botVerts++] = looter.pos.x;
+              this.botLootBeamPositions[botVerts++] = looter.pos.y;
+              this.botLootBeamPositions[botVerts++] = looter.pos.z;
+              this.botLootBeamPositions[botVerts++] = w.pos.x;
+              this.botLootBeamPositions[botVerts++] = w.pos.y;
+              this.botLootBeamPositions[botVerts++] = w.pos.z;
+            }
+            if ((w.botLootProgress ?? 0) >= 1) {
+              w.looted = true;
+              this.spawnExplosion(w.pos, 16, 0xf59e0b, false);
+              this.wreckEventNotice = `${w.name} pillée par ${looter.name}.`;
+              this.wreckEventTimer = 4.6;
+            }
+          }
+        }
+
+        // 3. Direct close-range player salvage
+        if (!w.looted && !inHyperspace && dSq <= (w.radius + 135) * (w.radius + 135)) {
           w.progress = Math.min(1, w.progress + dt * 0.65);
           if (w.progress >= 1) {
             w.looted = true;
@@ -3783,6 +4817,17 @@ export class CombatWorld {
       } else {
         w.beaconLight.visible = false;
       }
+    }
+
+    this.towBeams.visible = towVerts > 0;
+    if (towVerts > 0) {
+      this.towBeams.geometry.setDrawRange(0, towVerts / 3);
+      (this.towBeams.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    }
+    this.botLootBeams.visible = botVerts > 0;
+    if (botVerts > 0) {
+      this.botLootBeams.geometry.setDrawRange(0, botVerts / 3);
+      (this.botLootBeams.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
     }
 
     // Update Projectiles, Homing Missiles, Loot Pods & Particle Explosions
@@ -3933,9 +4978,16 @@ export class CombatWorld {
     const aimDot = _v1.copy(best.pos).sub(shipPos).normalize().dot(shipFwd);
     const inAcquireCone = aimDot > 0.895 && best.dist < 7600;
     const inHoldCone = aimDot > 0.86 && best.dist < 8000;
+    if (this.subsystemEffects.lockBlocked || this.disabledCruiser) {
+      this.lockProgress = Math.max(0, this.lockProgress - dt * 3.0);
+      return best;
+    }
     if (inAcquireCone) {
       const prev = this.lockProgress;
-      this.lockProgress = Math.min(1, this.lockProgress + dt / this.stats.missileLockSec);
+      this.lockProgress = Math.min(
+        1,
+        this.lockProgress + dt / (this.stats.missileLockSec * this.subsystemEffects.lockTimeMult),
+      );
       this.lockBeepTimer -= dt;
       if (prev < 1 && this.lockProgress >= 1) {
         this.audio.playLockBeep(true);
@@ -3995,7 +5047,11 @@ export class CombatWorld {
         e.shieldRig.mesh.visible = false;
       }
 
-      if (dist < (e.isCapital ? 2600 : aggroDist)) {
+      // REGLES.md / Prompt 9: un croiseur immobilisé à 0 % est visible mais inattaquable jusqu'à 20 % prop. & réacteur.
+      if (this.disabledCruiser) {
+        e.aggro = false;
+        e.aiPhase = 'patrol';
+      } else if (dist < (e.isCapital ? 2600 : aggroDist)) {
         if (!e.aggro) {
           e.aggro = true;
           e.aiPhase = 'attack_pass';
@@ -4004,60 +5060,179 @@ export class CombatWorld {
       }
       // Distance alone never ends an active fight — combat stays active until enemies are defeated or the player completes Flee!
 
-      // Fair, readable speeds & turn rates (cruisers lumber menacingly while rotating their 360° turrets!)
-      const maxSpeed = (e.arch === 'cruiser' ? 36 : e.arch === 'corvette' ? 78 : e.isAerial ? 136 : 118) * e.speedMult;
+      // Fair, readable speeds & turn rates
+      const maxSpeed =
+        (e.arch === 'dreadnought'
+          ? 20
+          : e.arch === 'carrier'
+            ? 25
+            : e.arch === 'destroyer'
+              ? 28
+              : e.arch === 'cruiser'
+                ? 36
+                : e.arch === 'frigate'
+                  ? 58
+                  : e.arch === 'corvette'
+                    ? 78
+                    : e.arch === 'bomber'
+                      ? 88
+                      : e.isAerial
+                        ? 136
+                        : 118) * e.speedMult;
       const desiredDir = _v2;
 
-      if (!e.aggro || e.aiPhase === 'patrol') {
+      // Destroyer & carrier escort wing launches (blocked if hangar part destroyed — Prompt 15/17)
+      if (
+        (e.arch === 'destroyer' || e.arch === 'carrier') &&
+        e.aggro &&
+        !(e.destroyerMods?.hangarDisabled ?? false) &&
+        !this.disabledCruiser &&
+        this.enemies.length < 7
+      ) {
+        e.destroyerHangarTimer = (e.destroyerHangarTimer ?? 16) - dt;
+        if (e.destroyerHangarTimer <= 0) {
+          const isCarrierUnit = e.arch === 'carrier';
+          e.destroyerHangarTimer = isCarrierUnit ? 18 : 22;
+          const launchRng = new DetRng(hashInt(this.systemSeed + Math.round(this.elapsed * 31) + i * 997));
+          const escortPos = e.pos.clone().addScaledVector(_right, (i % 2 === 0 ? 1 : -1) * 90);
+          const launchArch: EnemyArch =
+            isCarrierUnit && Math.round(this.elapsed) % 2 === 0 ? 'bomber' : 'corsair';
+          const launched = this.spawnEnemy(escortPos, launchArch, launchRng, shipFwd);
+          launched.aggro = true;
+          launched.aiState = 'approach';
+          launched.aiPhase = 'attack_pass';
+          launched.formationSlot = this.enemies.length - 1;
+          this.capitalNotice =
+            launchArch === 'bomber'
+              ? `${e.name} — Bombardier lancé`
+              : `${e.name} — Chasseur d’escorte lancé`;
+          this.capitalNoticeTimer = 2.6;
+        }
+      }
+
+      // Prompt 16/17/23: role-based target selection (zero-allocation pooled candidates)
+      this.aiTargetScratch.length = 0;
+      const playerCand = this.aiTargetPool[0];
+      playerCand.id = 'player';
+      playerCand.kind =
+        this.activePlayerShipClass === 'dreadnought'
+          ? 'dreadnought'
+          : this.activePlayerShipClass === 'bomber'
+            ? 'bomber'
+            : this.carrierCapacity > 0
+              ? 'cruiser'
+              : 'player';
+      playerCand.dist = dist;
+      playerCand.hpRatio = Math.max(0, this.hull / Math.max(1, this.stats.maxHull));
+      playerCand.threatened = e.hitFlash > 0;
+      this.aiTargetScratch.push(playerCand);
+
+      if (this.carrierCapacity > 0) {
+        let poolIdx = 1;
+        for (let fi = 0; fi < MAX_ESCORT_UNITS; fi++) {
+          const ef = this.escortFighters[fi];
+          if (ef.state === 'docked') continue;
+          const allyCand = this.aiTargetPool[poolIdx++];
+          allyCand.id = `ally-${fi}`;
+          allyCand.kind = ef.isCorvette ? 'corvette' : 'fighter';
+          allyCand.dist = ef.pos.distanceTo(e.pos);
+          allyCand.hpRatio = 1;
+          allyCand.threatened = false;
+          this.aiTargetScratch.push(allyCand);
+        }
+      }
+      const chosenTarget = pickAiTargetByRole(e.aiRole, this.aiTargetScratch);
+      let activeTargetPos = shipPos;
+      if (chosenTarget && chosenTarget.id.charCodeAt(0) === 97 /* 'a' */) {
+        const idxAlly = Number(chosenTarget.id.slice(5));
+        const ef = this.escortFighters[idxAlly];
+        if (ef && ef.state !== 'docked') activeTargetPos = ef.pos;
+      }
+
+      if (!e.aggro) {
+        e.aiState = 'patrol';
+        e.aiPhase = 'patrol';
         e.patrolPhase += dt * 0.28;
-        const tx = e.patrolAnchor.x + Math.cos(e.patrolPhase) * 320;
-        const ty = e.patrolAnchor.y + Math.sin(e.patrolPhase * 1.2) * 70;
-        const tz = e.patrolAnchor.z + Math.sin(e.patrolPhase) * 320;
+        const formOff = computeFormationOffset(
+          this.activeFormation,
+          e.formationSlot,
+          Math.max(1, this.enemies.length),
+          170,
+        );
+        const tx = e.patrolAnchor.x + Math.cos(e.patrolPhase) * 320 + formOff.x * 0.35;
+        const ty = e.patrolAnchor.y + Math.sin(e.patrolPhase * 1.2) * 70 + formOff.y * 0.35;
+        const tz = e.patrolAnchor.z + Math.sin(e.patrolPhase) * 320 + formOff.z * 0.35;
         desiredDir.set(tx - e.pos.x, ty - e.pos.y, tz - e.pos.z).normalize();
       } else {
-        const dirToP = _v3.copy(toPlayer).divideScalar(Math.max(1, dist));
-        const perp = _v4.crossVectors(dirToP, _upAxis);
+        const dirToT = _v3.copy(activeTargetPos).sub(e.pos);
+        const tDist = Math.max(1, dirToT.length());
+        dirToT.divideScalar(tDist);
+        const perp = _v4.crossVectors(dirToT, _upAxis);
         if (perp.lengthSq() < 0.01) perp.set(1, 0, 0);
         perp.normalize().multiplyScalar(e.strafeSign);
 
-        // Detect if enemy is lingering behind the player's tail — force an overshoot right PAST the player's front!
-        const playerToEnemyDot = -dirToP.dot(shipFwd); // < 0 means enemy is BEHIND player
+        const playerToEnemyDot = -_v3.copy(toPlayer).divideScalar(Math.max(1, dist)).dot(shipFwd);
         e.phaseTimer -= dt;
-
-        if (e.aiPhase === 'attack_pass') {
-          // Aim slightly ahead of player's nose so passes cross in front of the canopy!
-          const targetPt = _v4
-            .copy(shipPos)
-            .addScaledVector(shipFwd, 190)
-            .addScaledVector(perp, 110 * e.strafeSign);
-          desiredDir.copy(targetPt).sub(e.pos).normalize();
-
-          // If too close, stuck behind player, or pass timer elapsed -> OVERSHOOT ahead into player's view!
-          if (dist < 360 || (playerToEnemyDot < -0.15 && dist < 820) || e.phaseTimer <= 0) {
-            e.aiPhase = 'overshoot';
-            e.phaseTimer = e.arch === 'corvette' ? 4.2 : 3.4;
-            // Fly forward past the player's windshield at a slight lateral angle so the player gets a juicy shot!
+        const trans = stepTacticalAiState({
+          current: e.aiState,
+          aggro: e.aggro,
+          dist,
+          hpRatio: Math.max(0, e.hp / Math.max(1, e.maxHp)),
+          shieldRatio: Math.max(0, e.shield / Math.max(1, e.maxShield)),
+          phaseTimer: e.phaseTimer,
+          tooClose: dist < 360,
+          behindPlayer: playerToEnemyDot < -0.15 && dist < 820,
+          forceRetreat: Boolean(e.destroyerMods?.forceRetreat),
+          isCapital: e.isCapital,
+          recentlyHit: e.hitFlash > 0.05,
+        });
+        if (trans.changed) {
+          e.aiState = trans.next;
+          e.phaseTimer = trans.durationSec;
+          if (trans.next === 'evade') {
+            e.strafeSign = -e.strafeSign;
             e.overshootDir
               .copy(shipFwd)
-              .multiplyScalar(1.0)
-              .addScaledVector(perp, 0.32 * e.strafeSign)
-              .addScaledVector(_upAxis, 0.12)
+              .addScaledVector(perp, 0.52 * e.strafeSign)
+              .addScaledVector(_upAxis, 0.14)
               .normalize();
           }
-        } else if (e.aiPhase === 'overshoot') {
+        }
+        e.aiPhase =
+          e.aiState === 'attack'
+            ? 'attack_pass'
+            : e.aiState === 'evade'
+              ? 'overshoot'
+              : e.aiState === 'retreat'
+                ? 'regroup'
+                : 'patrol';
+
+        if (e.aiState === 'approach') {
+          const formOff = computeFormationOffset(
+            this.activeFormation,
+            e.formationSlot,
+            Math.max(1, this.enemies.length),
+            160,
+          );
+          desiredDir
+            .set(
+              activeTargetPos.x + formOff.x * 0.5 - e.pos.x,
+              activeTargetPos.y + formOff.y * 0.5 - e.pos.y,
+              activeTargetPos.z + formOff.z * 0.5 - e.pos.z,
+            )
+            .normalize();
+        } else if (e.aiState === 'attack') {
+          const targetPt = _v4
+            .copy(activeTargetPos)
+            .addScaledVector(shipFwd, e.isCapital ? 90 : 190)
+            .addScaledVector(perp, (e.isCapital ? 220 : 110) * e.strafeSign);
+          desiredDir.copy(targetPt).sub(e.pos).normalize();
+        } else if (e.aiState === 'evade') {
           desiredDir.copy(e.overshootDir);
-          if (e.phaseTimer <= 0 || dist > 860) {
-            e.aiPhase = 'regroup';
-            e.phaseTimer = 2.6;
-            e.strafeSign = -e.strafeSign;
-          }
+        } else if (e.aiState === 'retreat') {
+          desiredDir.copy(toPlayer).negate().normalize().addScaledVector(perp, 0.35).normalize();
         } else {
-          // 'regroup': wide cinematic banking turn at 650-950m before re-entering attack pass
-          desiredDir.copy(perp).multiplyScalar(0.72).addScaledVector(dirToP, 0.45).normalize();
-          if (e.phaseTimer <= 0 || (dist > 620 && playerToEnemyDot > 0.25)) {
-            e.aiPhase = 'attack_pass';
-            e.phaseTimer = 5.4;
-          }
+          desiredDir.copy(dirToT);
         }
       }
 
@@ -4073,17 +5248,19 @@ export class CombatWorld {
         }
       }
 
-      // Smooth human-beatable velocity steering; when player drifts far without fleeing, enemies close the gap instead of stranding
-      const turnRate = e.isCapital ? 0.34 : e.arch === 'corvette' ? 1.1 : e.isAerial ? 1.95 : 1.75;
+      // Smooth human-beatable velocity steering (slightly slowed pacing via CAPITAL_COMBAT_PACING)
+      const turnRate =
+        (e.isCapital ? 0.34 : e.arch === 'corvette' ? 1.1 : e.isAerial ? 1.95 : 1.75) *
+        CAPITAL_COMBAT_PACING.enemyTurnMult;
+      const pacedMaxSpeed = maxSpeed * CAPITAL_COMBAT_PACING.enemySpeedMult;
       let targetSpeed = e.isCapital
-        ? e.aiPhase === 'patrol' ? maxSpeed * 0.65 : maxSpeed
-        : e.aiPhase === 'overshoot' ? maxSpeed * 1.12 : e.aiPhase === 'patrol' ? maxSpeed * 0.55 : maxSpeed;
+        ? e.aiPhase === 'patrol' ? pacedMaxSpeed * 0.65 : pacedMaxSpeed
+        : e.aiPhase === 'overshoot' ? pacedMaxSpeed * 1.12 : e.aiPhase === 'patrol' ? pacedMaxSpeed * 0.55 : pacedMaxSpeed;
       if (e.aggro && !this.fleeActive && dist > 2600) {
         const playerSpeed = shipVel.length();
-        const catchupCap = e.isCapital ? Math.max(maxSpeed * 2.2, 220) : Math.min(820, Math.max(maxSpeed * 2.4, playerSpeed + 140));
+        const catchupCap = e.isCapital ? Math.max(pacedMaxSpeed * 2.2, 200) : Math.min(720, Math.max(pacedMaxSpeed * 2.4, playerSpeed + 120));
         const catchupT = THREE.MathUtils.clamp((dist - 2600) / 3600, 0, 1);
         targetSpeed = THREE.MathUtils.lerp(targetSpeed, catchupCap, catchupT);
-        // Point directly toward the player when closing long range
         desiredDir.copy(toPlayer).divideScalar(Math.max(1, dist));
       }
       e.vel.lerp(desiredDir.multiplyScalar(targetSpeed), 1 - Math.exp(-turnRate * dt));
@@ -4183,17 +5360,18 @@ export class CombatWorld {
             const turretMaxFireDist = e.isCapital ? 5200 : 3800;
             if (t.cooldown <= 0 && firedTurrets < 2 && tDist < turretMaxFireDist && Math.abs(yawDiff) < 0.45) {
               firedTurrets += 1;
-              t.cooldown = (e.isCapital ? 2.15 : 2.65) * e.turretFireMult;
+              t.cooldown = (e.isCapital ? 2.15 : 2.65) * e.turretFireMult * CAPITAL_COMBAT_PACING.enemyCooldownMult;
               _turretMuzzleWorld.copy(t.basePosLocal).applyQuaternion(e.quat).add(e.pos);
+              const boltSpd = 860 * CAPITAL_COMBAT_PACING.enemyBoltSpeedMult;
               _turretDirWorld
                 .copy(shipPos)
-                .addScaledVector(shipVel, (tDist / 860) * 0.28)
+                .addScaledVector(shipVel, (tDist / boltSpd) * 0.28)
                 .sub(_turretMuzzleWorld)
                 .normalize();
               this.spawnBolt(
                 _turretMuzzleWorld,
                 _turretDirWorld,
-                860,
+                boltSpd,
                 e.isCapital ? 8 : 6,
                 false,
                 e.faction.boltColorHex,
@@ -4202,6 +5380,7 @@ export class CombatWorld {
                 'enemy',
                 1.18,
                 e.vel,
+                e.arch,
               );
               this.spawnMuzzleFlash(_turretMuzzleWorld, e.isCapital ? 1.9 : 1.2, e.faction.boltColorHex);
             }
@@ -4209,37 +5388,70 @@ export class CombatWorld {
         }
       }
 
-      // Fair Enemy Forward Weapons Firing: slower bolts & fire cadence for tactical maneuvering/dodging
+      // Fair Enemy Forward Weapons Firing (slightly slower paced for capital ship battles)
       if (!e.isCapital && e.aggro && e.aiPhase === 'attack_pass' && dist > 220 && dist < 3200 && this.destroyedTimer <= 0) {
         e.fireCooldown -= dt;
         if (e.fireCooldown <= 0 && activeShootersThisFrame < 2) {
           const enemyFwd = _v4.set(0, 0, -1).applyQuaternion(e.quat);
-          const dirToP = _v3.copy(shipPos).addScaledVector(shipVel, (dist / 820) * 0.48).sub(e.pos).normalize();
+          const boltSpd = 820 * CAPITAL_COMBAT_PACING.enemyBoltSpeedMult;
+          const dirToP = _v3.copy(shipPos).addScaledVector(shipVel, (dist / boltSpd) * 0.48).sub(e.pos).normalize();
           if (enemyFwd.dot(dirToP) > 0.84) {
             activeShootersThisFrame += 1;
-            const boltDmg = e.arch === 'corvette' ? 9 : e.isAerial ? 5 : 6;
-            this.spawnBolt(e.pos, dirToP, 820, boltDmg, false, e.faction.boltColorHex, false, 0.92, 'enemy', 0.95, e.vel);
+            const boltDmg = e.arch === 'frigate' ? 11 : e.arch === 'corvette' ? 9 : e.arch === 'bomber' ? 12 : e.isAerial ? 5 : 6;
+            this.spawnBolt(e.pos, dirToP, boltSpd, boltDmg, false, e.faction.boltColorHex, false, e.arch === 'frigate' ? 1.15 : 0.92, 'enemy', 0.95, e.vel, e.arch);
             this.audio.playLaser(true);
-            e.fireCooldown = e.arch === 'corvette' ? 1.45 : 1.95;
+            e.fireCooldown = (e.arch === 'frigate' ? 1.15 : e.arch === 'corvette' ? 1.45 : e.arch === 'bomber' ? 2.2 : 1.95) * CAPITAL_COMBAT_PACING.enemyCooldownMult;
           } else {
             e.fireCooldown = 0.45;
           }
         }
 
-        if (e.arch === 'corvette') {
+        if (e.arch === 'corvette' || e.arch === 'bomber') {
           e.missileCooldown -= dt;
           if (e.missileCooldown <= 0 && dist > 450 && dist < 3600) {
             const dirToP = _v3.copy(shipPos).sub(e.pos).normalize();
-            this.spawnMissile(e.pos, dirToP, false, 'player', -1, 17, 300, e.vel);
-            e.missileCooldown = 14.5;
+            const isBomberTorp = e.arch === 'bomber';
+            this.spawnMissile(
+              e.pos,
+              dirToP,
+              false,
+              'player',
+              -1,
+              isBomberTorp ? 28 : 17,
+              HEAVY_MISSILE_CONFIG.baseSpeed * (isBomberTorp ? 0.92 : 1.0),
+              e.vel,
+              true,
+              e.arch,
+            );
+            e.missileCooldown = (isBomberTorp ? 11.5 : 14.5) * CAPITAL_COMBAT_PACING.enemyCooldownMult;
           }
         }
-      } else if (e.isCapital && e.aggro && this.destroyedTimer <= 0 && dist > 380 && dist < 6500) {
-        e.missileCooldown -= dt;
-        if (e.missileCooldown <= 0) {
-          const dirToP = _v3.copy(shipPos).sub(e.pos).normalize();
-          this.spawnMissile(e.pos, dirToP, false, 'player', -1, 21, 320, e.vel);
-          e.missileCooldown = 13.5 * e.turretFireMult;
+      } else if (
+        e.isCapital &&
+        e.aggro &&
+        this.destroyedTimer <= 0 &&
+        dist > 380 &&
+        dist < 6500 &&
+        !(e.destroyerMods?.heavySalvoBlocked ?? false)
+      ) {
+        // Telegraphed Heavy Attack on capital ships (blocked if destroyer weapon battery destroyed)
+        if ((e.heavyTelegraphTimer ?? 0) > 0) {
+          e.heavyTelegraphTimer = (e.heavyTelegraphTimer ?? 0) - dt;
+          if (e.heavyTelegraphTimer <= 0) {
+            e.heavyTelegraphTimer = 0;
+            const dirToP = _v3.copy(shipPos).sub(e.pos).normalize();
+            this.spawnMissile(e.pos, dirToP, false, 'player', -1, HEAVY_MISSILE_CONFIG.damage, HEAVY_MISSILE_CONFIG.baseSpeed, e.vel, true, e.arch);
+            const sideDir = _v4.copy(dirToP).addScaledVector(_right, 0.16).normalize();
+            this.spawnMissile(e.pos, sideDir, false, 'player', -1, HEAVY_MISSILE_CONFIG.damage * 0.85, HEAVY_MISSILE_CONFIG.baseSpeed * 0.94, e.vel, true, e.arch);
+            this.capitalNotice = `${e.name} — Salve lourde lancée !`;
+            this.capitalNoticeTimer = 2.8;
+            e.missileCooldown = 16.5 * e.turretFireMult * CAPITAL_COMBAT_PACING.enemyCooldownMult;
+          }
+        } else {
+          e.missileCooldown -= dt;
+          if (e.missileCooldown <= 0) {
+            e.heavyTelegraphTimer = HEAVY_ATTACK_TELEGRAPH_SEC;
+          }
         }
       }
     }
@@ -4324,6 +5536,43 @@ export class CombatWorld {
       if (b.isPvpVisual) continue;
 
       if (b.fromPlayer) {
+        // Intercept incoming enemy heavy missiles mid-flight (Prompt 14)
+        let intercepted = false;
+        for (let mIdx = 0; mIdx < MAX_MISSILES; mIdx++) {
+          const m = this.missiles[mIdx];
+          if (!m.active || m.fromPlayer || !m.isHeavy) continue;
+          if (
+            this.segHitsSphere(
+              b.prevPos.x,
+              b.prevPos.y,
+              b.prevPos.z,
+              b.pos.x,
+              b.pos.y,
+              b.pos.z,
+              m.pos.x,
+              m.pos.y,
+              m.pos.z,
+              HEAVY_MISSILE_CONFIG.interceptRadiusM,
+            )
+          ) {
+            const res = applyMissileInterceptDamage(m.hp, b.damage);
+            m.hp = res.hp;
+            this.spawnWeaponImpact(b.kind, b.pos, b.dir, false);
+            if (res.destroyed) {
+              m.active = false;
+              this.turretInterceptsCount += 1;
+              this.spawnExplosion(m.pos, 7.5, 0xfbbf24, false);
+              this.capitalNotice = 'Missile lourd intercepté';
+              this.capitalNoticeTimer = 2.4;
+            }
+            intercepted = true;
+            break;
+          }
+        }
+        if (intercepted) {
+          b.active = false;
+          continue;
+        }
         // Swept segment collision check against enemies (zero tunneling at ultra-high speed!)
         let hit = false;
         for (let j = this.enemies.length - 1; j >= 0; j--) {
@@ -4474,7 +5723,7 @@ export class CombatWorld {
           this.spawnWeaponImpact('enemy', b.pos, b.dir, this.shield > 0);
           const hitDir = _v4.copy(b.pos).sub(shipPos);
           if (hitDir.lengthSq() < 0.01) hitDir.copy(b.dir).negate();
-          this.damagePlayer(b.damage, shipPos, hitDir);
+          this.damagePlayer(b.damage, shipPos, hitDir, b.attackerArch);
           b.active = false;
         }
       }
@@ -4487,6 +5736,12 @@ export class CombatWorld {
     shipVel: THREE.Vector3,
     pvpTargets: PvpTargetProxy[],
   ): void {
+    // Prompt 23: rebuild O(1) id lookup map once per tick instead of scanning enemies per missile
+    this.enemyByIdMap.clear();
+    for (let j = 0; j < this.enemies.length; j++) {
+      this.enemyByIdMap.set(this.enemies[j].id, this.enemies[j]);
+    }
+    const acquireRangeSq = 900 * 900;
     const shipSpeed = shipVel.length();
     for (let i = 0; i < MAX_MISSILES; i++) {
       const m = this.missiles[i];
@@ -4505,31 +5760,32 @@ export class CombatWorld {
         const p = pvpTargets.find((t) => t.slot === m.pvpTargetSlot);
         if (p) targetPos = p.pos;
       } else if (m.targetId) {
-        const e = this.enemies.find((en) => en.id === m.targetId);
+        const e = this.enemyByIdMap.get(m.targetId);
         if (e) targetPos = e.pos;
       } else {
-        // Auto-acquire nearest enemy ahead
-        let bestD = 900;
+        // Auto-acquire nearest enemy ahead using squared distance (avoids Math.sqrt)
+        let bestDSq = acquireRangeSq;
         for (let j = 0; j < this.enemies.length; j++) {
-          const d = this.enemies[j].pos.distanceTo(m.pos);
-          if (d < bestD) {
-            bestD = d;
-            m.targetId = this.enemies[j].id;
-            targetPos = this.enemies[j].pos;
+          const en = this.enemies[j];
+          const dSq = en.pos.distanceToSquared(m.pos);
+          if (dSq < bestDSq) {
+            bestDSq = dSq;
+            m.targetId = en.id;
+            targetPos = en.pos;
           }
         }
       }
 
-      // Player missiles accelerate cleanly; enemy missiles turn gently enough to evade with crisp maneuvers
+      // Player missiles accelerate cleanly; enemy missiles turn gently enough to evade/intercept
       const desiredSpeed = m.fromPlayer
         ? Math.max(m.speed, shipSpeed + 850)
-        : Math.max(m.speed, 300);
+        : Math.max(m.speed, 300 * CAPITAL_COMBAT_PACING.missileSpeedMult);
       m.speed = THREE.MathUtils.damp(m.speed, desiredSpeed, 2.8, dt);
 
       if (targetPos) {
         _v1.copy(targetPos).sub(m.pos).normalize();
         const curDir = _v2.copy(m.vel).normalize();
-        const turnGain = m.fromPlayer ? 7.2 : 3.6;
+        const turnGain = m.fromPlayer ? 7.2 : 3.6 * CAPITAL_COMBAT_PACING.missileTurnMult;
         curDir.lerp(_v1, 1 - Math.exp(-turnGain * dt)).normalize();
         m.vel.copy(curDir).multiplyScalar(m.speed);
       } else {
@@ -4618,7 +5874,7 @@ export class CombatWorld {
           this.spawnExplosion(m.pos, 24, 0xef4444, true);
           this.cameraShakeImpulse = Math.max(this.cameraShakeImpulse, 0.95);
           const hitDir = _v4.copy(m.pos).sub(shipPos);
-          this.damagePlayer(m.damage, shipPos, hitDir);
+          this.damagePlayer(m.damage, shipPos, hitDir, m.attackerArch);
           m.active = false;
         }
       }
@@ -4710,6 +5966,17 @@ export class CombatWorld {
       s.pos.addScaledVector(s.vel, dt);
       s.vel.multiplyScalar(Math.exp(-0.55 * dt));
       s.rot.addScaledVector(s.rotVel, dt);
+    }
+    // Step pre-allocated chain explosion queue (Prompt 15 / 16 — zero allocation)
+    for (let i = 0; i < this.pendingExplosions.length; i++) {
+      const slot = this.pendingExplosions[i];
+      if (!slot.active) continue;
+      slot.timer -= dt;
+      if (slot.timer <= 0) {
+        slot.active = false;
+        this.spawnExplosion(slot.pos, slot.scale, slot.colorHex, slot.large);
+        this.cameraShakeImpulse = Math.max(this.cameraShakeImpulse, slot.shake);
+      }
     }
   }
 
@@ -5006,21 +6273,41 @@ export class CombatWorld {
 
       if (p && trackVisible) {
         const classTag =
-          e.arch === 'cruiser'
-            ? 'Croiseur'
-            : e.arch === 'corvette'
-              ? 'Corvette'
-              : e.arch === 'aerial_drone'
-                ? 'Drone'
-                : 'Chasseur';
+          e.arch === 'dreadnought'
+            ? 'Cuirassé'
+            : e.arch === 'carrier'
+              ? 'Porte-vaisseaux'
+              : e.arch === 'destroyer'
+                ? 'Destroyer'
+                : e.arch === 'cruiser'
+                  ? 'Croiseur'
+                  : e.arch === 'frigate'
+                    ? 'Frégate'
+                    : e.arch === 'corvette'
+                      ? 'Corvette'
+                      : e.arch === 'bomber'
+                        ? 'Bombardier'
+                        : e.arch === 'aerial_drone'
+                          ? 'Drone'
+                          : 'Chasseur';
         const markerColor =
-          e.arch === 'cruiser'
-            ? '#FBBF24'
-            : e.arch === 'corvette'
-              ? '#F59E0B'
-              : e.isAerial
-                ? '#FB923C'
-                : '#FF5C5C';
+          e.arch === 'dreadnought'
+            ? '#EF4444'
+            : e.arch === 'carrier'
+              ? '#A855F7'
+              : e.arch === 'destroyer'
+                ? '#F43F5E'
+                : e.arch === 'cruiser'
+                  ? '#FBBF24'
+                  : e.arch === 'frigate'
+                    ? '#22D3EE'
+                    : e.arch === 'corvette'
+                      ? '#F59E0B'
+                      : e.arch === 'bomber'
+                        ? '#F97316'
+                        : e.isAerial
+                          ? '#FB923C'
+                          : '#FF5C5C';
         markers.push({
           id: e.id,
           kind: e.isAerial ? 'aerial' : 'enemy',
@@ -5065,16 +6352,25 @@ export class CombatWorld {
               hpRatio: Math.max(0, wp.hp / wp.maxHp),
               shieldRatio: 0,
               isLocked: false,
-              colorHex: wp.kind === 'shield' ? '#38BDF8' : wp.kind === 'bridge' ? '#FB7185' : '#FBBF24',
+              colorHex:
+                wp.kind === 'shield' || wp.kind === 'shields'
+                  ? '#38BDF8'
+                  : wp.kind === 'bridge'
+                    ? '#FB7185'
+                    : wp.kind === 'hangar'
+                      ? '#34D399'
+                      : wp.kind === 'weapons'
+                        ? '#FB923C'
+                        : '#FBBF24',
             });
           }
         }
       }
     }
 
-    // Deployed Allied Carrier Escort Fighters — clear emerald markers & radar blips
+    // Deployed Allied Carrier Escort Fighters & Corvettes — clear emerald/amber markers & radar blips
     if (this.carrierCapacity > 0) {
-      for (let i = 0; i < this.carrierCapacity && i < MAX_ESCORT_FIGHTERS; i++) {
+      for (let i = 0; i < MAX_ESCORT_UNITS; i++) {
         const f = this.escortFighters[i];
         if (f.state === 'docked') continue;
         const dist = f.pos.distanceTo(shipPos);
@@ -5083,8 +6379,8 @@ export class CombatWorld {
           markers.push({
             id: `ally-fighter-${i}`,
             kind: 'ally_fighter',
-            label: `Chasseur ${i + 1}`,
-            classTag: 'Allié',
+            label: f.isCorvette ? `Corvette ${i - MAX_ESCORT_FIGHTERS + 1}` : `Chasseur ${i + 1}`,
+            classTag: f.isCorvette ? 'Escorte' : 'Allié',
             distanceLabel: formatShortDist(dist),
             onScreen: true,
             screenX: fp.sx,
@@ -5095,7 +6391,7 @@ export class CombatWorld {
             hpRatio: 1,
             shieldRatio: 1,
             isLocked: false,
-            colorHex: '#34D399',
+            colorHex: f.isCorvette ? '#FBBF24' : '#34D399',
           });
         }
         radarBlips.push({
@@ -5271,7 +6567,7 @@ export class CombatWorld {
       fleeActive: this.fleeActive && this.isInCombat(),
       fleeStatus: this.fleeActive && this.isInCombat() ? this.fleeStatus : 'idle',
       fleeRemainingSec: this.fleeRemainingSec,
-      fleeTotalSec: FLEE_DURATION_SEC,
+      fleeTotalSec: this.fleeTotalSec,
       fleeHitFreezeSec: this.fleeHitFreezeTimer,
       fleeEstimatedSummary: this.isInCombat() ? this.computeFleeEstimate().summary : '',
       fleeLootLossPct: this.isInCombat() ? this.computeFleeEstimate().lootLossPct : 0,
@@ -5279,6 +6575,90 @@ export class CombatWorld {
       fleeHullDamagePct: this.isInCombat() ? this.computeFleeEstimate().hullDamagePct : 0,
       fleeEngagedCount: this.isInCombat() ? this.computeFleeEstimate().engagedCount : 0,
       fleeFinishedNotice: this.fleeNoticeTimer > 0 ? this.fleeFinishedNotice : '',
+      fleeInterruptedCount: this.fleeInterruptedCount,
+      fleeRecalledCount: this.fleeRecalledCount,
+      fleeReport: this.fleeReport,
+      subsystems: cloneSubsystems(this.subsystems),
+      lastSubsystemHitId: this.lastSubsystemHitId,
+      lastSubsystemHitNotice: this.lastSubsystemHitAge < 4.2 ? this.lastSubsystemHitNotice : '',
+      lastSubsystemHitAge: this.lastSubsystemHitAge,
+      disabledCruiser: this.disabledCruiser,
+      emergencyRepairActive: this.emergencyRepairActive,
+      emergencyRepairPropulsionPct: Math.round(this.subsystems.propulsion),
+      emergencyRepairReactorPct: Math.round(this.subsystems.reactor),
+      wreckEventNotice: this.wreckEventTimer > 0 ? this.wreckEventNotice : '',
+      hangarOrder: this.hangarOrder,
+      hangarTierLabel: computeHangarLaunchCapacity(
+        this.subsystems.hangars,
+        this.carrierCapacity,
+        HANGAR_BASE_MAX_CORVETTES,
+        this.disabledCruiser,
+      ).tierLabel,
+      hangarMaxFighters: computeHangarLaunchCapacity(
+        this.subsystems.hangars,
+        this.carrierCapacity,
+        HANGAR_BASE_MAX_CORVETTES,
+        this.disabledCruiser,
+      ).maxFighters,
+      hangarFightersOut: this.escortFighters
+        .slice(0, MAX_ESCORT_FIGHTERS)
+        .filter((f) => f.state !== 'docked').length,
+      hangarMaxCorvettes: computeHangarLaunchCapacity(
+        this.subsystems.hangars,
+        this.carrierCapacity,
+        HANGAR_BASE_MAX_CORVETTES,
+        this.disabledCruiser,
+      ).maxCorvettes,
+      hangarCorvettesOut: this.escortFighters
+        .slice(MAX_ESCORT_FIGHTERS)
+        .filter((f) => f.state !== 'docked').length,
+      hangarCanLaunch: computeHangarLaunchCapacity(
+        this.subsystems.hangars,
+        this.carrierCapacity,
+        HANGAR_BASE_MAX_CORVETTES,
+        this.disabledCruiser,
+      ).canLaunch,
+      powerAllocation: { ...this.powerAllocation },
+      chargeLaserPct: Math.round(this.chargeLaserState.charge * 100),
+      chargeLaserActive: this.chargeLaserState.charging,
+      chargeLaserCooldownSec: Number(this.chargeLaserState.cooldown.toFixed(1)),
+      incomingHeavyMissiles: this.missiles.filter((m) => m.active && !m.fromPlayer && m.isHeavy).length,
+      turretInterceptsCount: this.turretInterceptsCount,
+      telegraphedAttack: ((): TelegraphedAttackInfo | null => {
+        let soonest: EnemyUnit | null = null;
+        for (let i = 0; i < this.enemies.length; i++) {
+          const e = this.enemies[i];
+          if ((e.heavyTelegraphTimer ?? 0) > 0) {
+            if (!soonest || (e.heavyTelegraphTimer ?? 0) < (soonest.heavyTelegraphTimer ?? 0)) {
+              soonest = e;
+            }
+          }
+        }
+        if (!soonest) return null;
+        return {
+          sourceId: soonest.id,
+          sourceName: soonest.name,
+          label: 'Salve lourde entrante',
+          remainingSec: Number((soonest.heavyTelegraphTimer ?? 0).toFixed(1)),
+          totalSec: HEAVY_ATTACK_TELEGRAPH_SEC,
+        };
+      })(),
+      capitalNotice: this.capitalNoticeTimer > 0 ? this.capitalNotice : '',
+      activeDestroyerName: this.enemies.find(
+        (e) => e.arch === 'destroyer' || e.arch === 'dreadnought' || e.arch === 'carrier',
+      )?.name,
+      activeDestroyerParts: this.enemies
+        .find(
+          (e) => e.arch === 'destroyer' || e.arch === 'dreadnought' || e.arch === 'carrier',
+        )
+        ?.weakPoints.map((wp) => ({
+          key: wp.kind,
+          label: wp.label,
+          hpRatio: Math.max(0, wp.hp / Math.max(1, wp.maxHp)),
+          destroyed: wp.destroyed,
+        })),
+      chainExplosionsActive: this.pendingExplosions.filter((s) => s.active).length,
+      aiFormationLabel: AI_FORMATION_LABELS[this.activeFormation],
       markers,
       radarBlips,
     };

@@ -20,6 +20,8 @@
  *                        preserves 100% of seed, 3 colors, livery, and all 6 Ultra 0–100% sliders!)
  */
 
+import type { ShipModule } from './shipModules';
+
 export const SHIP_GRID = 24;
 export const SHIP_GRID_MIN = 24;
 export const SHIP_GRID_MAX = 36;
@@ -147,12 +149,14 @@ export interface CustomShipBlueprint {
   textureWear: number;     // 0..15 (usure PBR 0%..100%)
   panelDetail: number;     // 0..7 (relief normal map & densité panneaux)
   hullSmooth: number;      // 0..3 (lissage aérodynamique)
+  /** Optional hand-editable structural modules (position, size, color, mirrorX). */
+  modules?: ShipModule[];
 }
 
-const LOCAL_SHIP_KEY_V5 = 'astraea_custom_ship_v5';
-const LOCAL_SHIP_KEY = 'astraea_custom_ship_v4';
-const LEGACY_LOCAL_V2_KEY = 'astraea_custom_ship_v2';
-const LEGACY_LOCAL_V1_KEY = 'astraea_custom_ship_v1';
+export const LOCAL_SHIP_KEY_V5 = 'astraea_custom_ship_v5';
+export const LOCAL_SHIP_KEY = 'astraea_custom_ship_v4';
+export const LEGACY_LOCAL_V2_KEY = 'astraea_custom_ship_v2';
+export const LEGACY_LOCAL_V1_KEY = 'astraea_custom_ship_v1';
 
 /** Exact dynamic grid size: 24 at low scale, +1 row/col every 2 scale units up to 36 at x24-x25. */
 export function gridSizeForScale(scale: number): number {
@@ -295,6 +299,7 @@ export function cloneBlueprint(bp: CustomShipBlueprint): CustomShipBlueprint {
     top: bp.top.slice(),
     side: bp.side.slice(),
     front: bp.front.slice(),
+    modules: bp.modules ? bp.modules.map((m) => ({ ...m })) : undefined,
   };
 }
 
@@ -1294,25 +1299,24 @@ export function encodeCloudShipCode(bp: CustomShipBlueprint): string {
   return `5${bits.toString(10).padStart(CLOUD_SHIP_DIGITS_V5, '0')}`;
 }
 
+/** Single canonical shipCode regex shared with firestore.rules, firebase-blueprint.json, firebaseSync.ts, and turbowarpCloud.ts. */
+export const UNIFIED_SHIP_CODE_REGEX = /^(0|1[0-9]{107}|2[0-9]{371}|3[0-9]{111}|4[0-9]{389}|5[0-9]{129})$/;
+/** Maximum shipCode length that fits inside TurboWarp's 256-digit cloud variable (120 header + 6 combat suffix). */
+export const TURBOWARP_MAX_SHIP_CODE_LENGTH = 130;
+
 export function isValidShipCode(code: string): boolean {
   if (!code || code === '0') return true;
-  return (
-    /^4\d{389}$/.test(code) ||
-    /^5\d{129}$/.test(code) ||
-    /^2\d{371}$/.test(code) ||
-    /^3\d{111}$/.test(code) ||
-    /^1\d{107}$/.test(code)
-  );
+  return UNIFIED_SHIP_CODE_REGEX.test(code);
 }
 
 export function isValidFirestoreShipCode(code: string): boolean {
   if (!code || code === '0') return true;
-  return /^4\d{389}$/.test(code) || /^2\d{371}$/.test(code) || /^1\d{107}$/.test(code);
+  return UNIFIED_SHIP_CODE_REGEX.test(code);
 }
 
 export function isValidCloudShipCode(code: string): boolean {
   if (!code || code === '0') return true;
-  return /^5\d{129}$/.test(code) || /^3\d{111}$/.test(code) || /^1\d{107}$/.test(code);
+  return UNIFIED_SHIP_CODE_REGEX.test(code) && code.length <= TURBOWARP_MAX_SHIP_CODE_LENGTH;
 }
 
 /** Decodes v4 (24×24 Ultra), v5 (live cloud Ultra), and legacy v1/v2/v3 pure-digit codes. */
@@ -2025,61 +2029,71 @@ function hydrateMask(arr: unknown, fallback: boolean[], targetSize?: number): bo
   return fallback.slice();
 }
 
+export function parseShipBlueprintObject(
+  rawObj: unknown,
+  isLegacy = false,
+): CustomShipBlueprint | null {
+  if (!rawObj || typeof rawObj !== 'object' || Array.isArray(rawObj)) return null;
+  const parsed = rawObj as Partial<CustomShipBlueprint>;
+  if (parsed.mode !== 'custom') return null;
+
+  const def = SHIP_PRESETS.catamaran;
+  const norm15 = (val: unknown, fallback: number) => {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return fallback;
+    return isLegacy ? migrate3To15(n) : Math.max(0, Math.min(DETAIL_MAX, n | 0));
+  };
+  const scale = Math.max(SHIP_SCALE_MIN, Math.min(SHIP_SCALE_MAX, Number(parsed.scale ?? 1)));
+  const inferredDim = Array.isArray(parsed.top) ? Math.round(Math.sqrt(parsed.top.length)) : SHIP_GRID;
+  const gridSize =
+    typeof parsed.gridSize === 'number' && Number.isFinite(parsed.gridSize)
+      ? Math.max(SHIP_GRID_MIN, Math.min(SHIP_GRID_MAX, Math.round(parsed.gridSize)))
+      : inferredDim >= SHIP_GRID_MIN && inferredDim <= SHIP_GRID_MAX
+        ? inferredDim
+        : SHIP_GRID;
+  return {
+    mode: 'custom',
+    presetName: String(parsed.presetName ?? 'Personnalisé').slice(0, 24),
+    gridSize,
+    isCarrier: Boolean(parsed.isCarrier) || scale >= 12,
+    top: enforceSymmetry(hydrateMask(parsed.top, def.top, gridSize), gridSize),
+    side: hydrateMask(parsed.side, def.side, gridSize),
+    front: enforceSymmetry(hydrateMask(parsed.front, def.front, gridSize), gridSize),
+    detailSeed: Math.max(0, Math.min(SEED_MAX, Number(parsed.detailSeed ?? def.detailSeed) | 0)),
+    primaryColor: clampHexColor(String(parsed.primaryColor ?? def.primaryColor), def.primaryColor),
+    armorColor: clampHexColor(String(parsed.armorColor ?? def.armorColor), def.armorColor),
+    accentColor: clampHexColor(String(parsed.accentColor ?? def.accentColor), def.accentColor),
+    liveryPattern: Math.max(0, Math.min(7, Number(parsed.liveryPattern ?? 0) | 0)),
+    thrusterTintIndex: Math.max(0, Math.min(7, Number(parsed.thrusterTintIndex ?? 0) | 0)),
+    scale,
+    thrusterDensity: norm15(parsed.thrusterDensity, def.thrusterDensity),
+    finStyle: norm15(parsed.finStyle, def.finStyle),
+    antennaStyle: norm15(parsed.antennaStyle, def.antennaStyle),
+    ventStyle: norm15(parsed.ventStyle, def.ventStyle),
+    armorGreebles: norm15(parsed.armorGreebles, def.armorGreebles),
+    hullLights: norm15(parsed.hullLights, def.hullLights),
+    cockpitStyle: Math.max(0, Math.min(7, Number(parsed.cockpitStyle ?? def.cockpitStyle) | 0)),
+    finish: Math.max(0, Math.min(3, Number(parsed.finish ?? def.finish) | 0)),
+    textureWear: isLegacy
+      ? Math.min(15, Math.max(0, Number(parsed.textureWear ?? 2) | 0) * 2)
+      : Math.max(0, Math.min(DETAIL_MAX, Number(parsed.textureWear ?? def.textureWear) | 0)),
+    panelDetail: isLegacy
+      ? Math.min(7, Math.max(0, Number(parsed.panelDetail ?? 2) | 0) * 2 + 1)
+      : Math.max(0, Math.min(7, Number(parsed.panelDetail ?? def.panelDetail) | 0)),
+    hullSmooth: Math.max(0, Math.min(3, Number(parsed.hullSmooth ?? def.hullSmooth) | 0)),
+  };
+}
+
 export function loadLocalShipBlueprint(): CustomShipBlueprint {
   try {
     const rawV5 = localStorage.getItem(LOCAL_SHIP_KEY_V5);
     const rawV4 = localStorage.getItem(LOCAL_SHIP_KEY);
     const raw = rawV5 ?? rawV4 ?? localStorage.getItem(LEGACY_LOCAL_V2_KEY) ?? localStorage.getItem(LEGACY_LOCAL_V1_KEY);
     if (!raw) return createDefaultBlueprint();
-    const parsed = JSON.parse(raw) as Partial<CustomShipBlueprint>;
-    if (parsed.mode === 'custom' && typeof parsed === 'object') {
-      const def = SHIP_PRESETS.catamaran;
-      const isLegacy = !rawV5 && !rawV4;
-      const norm15 = (val: unknown, fallback: number) => {
-        const n = Number(val);
-        if (!Number.isFinite(n)) return fallback;
-        return isLegacy ? migrate3To15(n) : Math.max(0, Math.min(DETAIL_MAX, n | 0));
-      };
-      const scale = Math.max(SHIP_SCALE_MIN, Math.min(SHIP_SCALE_MAX, Number(parsed.scale ?? 1)));
-      const inferredDim = Array.isArray(parsed.top) ? Math.round(Math.sqrt(parsed.top.length)) : SHIP_GRID;
-      const gridSize =
-        typeof parsed.gridSize === 'number' && Number.isFinite(parsed.gridSize)
-          ? Math.max(SHIP_GRID_MIN, Math.min(SHIP_GRID_MAX, Math.round(parsed.gridSize)))
-          : inferredDim >= SHIP_GRID_MIN && inferredDim <= SHIP_GRID_MAX
-            ? inferredDim
-            : SHIP_GRID;
-      return {
-        mode: 'custom',
-        presetName: String(parsed.presetName ?? 'Personnalisé').slice(0, 24),
-        gridSize,
-        isCarrier: Boolean(parsed.isCarrier) || scale >= 12,
-        top: enforceSymmetry(hydrateMask(parsed.top, def.top, gridSize), gridSize),
-        side: hydrateMask(parsed.side, def.side, gridSize),
-        front: enforceSymmetry(hydrateMask(parsed.front, def.front, gridSize), gridSize),
-        detailSeed: Math.max(0, Math.min(SEED_MAX, Number(parsed.detailSeed ?? def.detailSeed) | 0)),
-        primaryColor: clampHexColor(String(parsed.primaryColor ?? def.primaryColor), def.primaryColor),
-        armorColor: clampHexColor(String(parsed.armorColor ?? def.armorColor), def.armorColor),
-        accentColor: clampHexColor(String(parsed.accentColor ?? def.accentColor), def.accentColor),
-        liveryPattern: Math.max(0, Math.min(7, Number(parsed.liveryPattern ?? 0) | 0)),
-        thrusterTintIndex: Math.max(0, Math.min(7, Number(parsed.thrusterTintIndex ?? 0) | 0)),
-        scale,
-        thrusterDensity: norm15(parsed.thrusterDensity, def.thrusterDensity),
-        finStyle: norm15(parsed.finStyle, def.finStyle),
-        antennaStyle: norm15(parsed.antennaStyle, def.antennaStyle),
-        ventStyle: norm15(parsed.ventStyle, def.ventStyle),
-        armorGreebles: norm15(parsed.armorGreebles, def.armorGreebles),
-        hullLights: norm15(parsed.hullLights, def.hullLights),
-        cockpitStyle: Math.max(0, Math.min(7, Number(parsed.cockpitStyle ?? def.cockpitStyle) | 0)),
-        finish: Math.max(0, Math.min(3, Number(parsed.finish ?? def.finish) | 0)),
-        textureWear: isLegacy
-          ? Math.min(15, Math.max(0, Number(parsed.textureWear ?? 2) | 0) * 2)
-          : Math.max(0, Math.min(DETAIL_MAX, Number(parsed.textureWear ?? def.textureWear) | 0)),
-        panelDetail: isLegacy
-          ? Math.min(7, Math.max(0, Number(parsed.panelDetail ?? 2) | 0) * 2 + 1)
-          : Math.max(0, Math.min(7, Number(parsed.panelDetail ?? def.panelDetail) | 0)),
-        hullSmooth: Math.max(0, Math.min(3, Number(parsed.hullSmooth ?? def.hullSmooth) | 0)),
-      };
-    }
+    const parsed = JSON.parse(raw) as unknown;
+    const isLegacy = !rawV5 && !rawV4;
+    const bp = parseShipBlueprintObject(parsed, isLegacy);
+    if (bp) return bp;
   } catch {
     // ignore storage errors
   }

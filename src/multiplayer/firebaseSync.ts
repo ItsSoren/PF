@@ -22,6 +22,7 @@ import {
   CARGO_CODE_REGEX,
   UPGRADES_CODE_REGEX,
 } from '../engine/gameProgression';
+import { UNIFIED_SHIP_CODE_REGEX } from '../engine/shipBlueprint';
 import { sanitizeCallsign } from './turbowarpCloud';
 
 /**
@@ -115,10 +116,7 @@ export async function loadPilotProfile(uid: string): Promise<PilotProfileData | 
     if (!snap.exists()) return null;
     const d = snap.data();
     const rawShip = typeof d.shipCode === 'string' ? d.shipCode : '0';
-    const validShip =
-      /^4\d{389}$/.test(rawShip) || /^2\d{371}$/.test(rawShip) || /^1\d{107}$/.test(rawShip)
-        ? rawShip
-        : '0';
+    const validShip = UNIFIED_SHIP_CODE_REGEX.test(rawShip) ? rawShip : '0';
     const rawCargo = typeof d.cargoCode === 'string' ? d.cargoCode : '';
     const rawUpgrades = typeof d.upgradesCode === 'string' ? d.upgradesCode : '';
     const profile: PilotProfileData = {
@@ -161,10 +159,7 @@ export async function savePilotProfile(
   }
 
   const safeShip =
-    typeof profile.shipCode === 'string' &&
-    (/^4\d{389}$/.test(profile.shipCode) ||
-      /^2\d{371}$/.test(profile.shipCode) ||
-      /^1\d{107}$/.test(profile.shipCode))
+    typeof profile.shipCode === 'string' && UNIFIED_SHIP_CODE_REGEX.test(profile.shipCode)
       ? profile.shipCode
       : '0';
 

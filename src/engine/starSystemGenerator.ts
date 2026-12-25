@@ -690,3 +690,341 @@ export function generateGalacticStars(
   return stars;
 }
 
+// ============================================================================
+// Prompt 18 — Secteurs sûrs / disputés / ennemis, activités, bastions & bots
+// ============================================================================
+
+export type SectorSafety = 'safe' | 'contested' | 'enemy';
+
+export type SectorContentKind =
+  | 'patrol'
+  | 'convoy'
+  | 'wreck'
+  | 'station'
+  | 'ambush'
+  | 'bastion';
+
+export type SectorFactionId = 'alliance' | 'syndicate' | 'dominion' | 'rebel';
+
+export interface SectorActivityNode {
+  id: string;
+  kind: SectorContentKind;
+  label: string;
+  factionId: SectorFactionId;
+  count: number;
+  threatRating: number; // 1..5
+  resourceHint: 'metaux' | 'cristaux' | 'gaz' | 'alliages' | 'composants' | 'carburant' | 'credits';
+}
+
+export interface SectorBastionSpec {
+  id: string;
+  name: string;
+  factionId: SectorFactionId;
+  outputResource: 'metaux' | 'cristaux' | 'gaz' | 'alliages' | 'composants' | 'carburant';
+  productionPerTick: number;
+  strength: number;
+  maxStrength: number;
+}
+
+export interface SectorProfile {
+  key: string;
+  safety: SectorSafety;
+  safetyLabel: string;
+  dangerLevel: number; // 1..5
+  dangerLabel: string;
+  controllingFactionId: SectorFactionId;
+  controllingFactionLabel: string;
+  contestingFactionId: SectorFactionId | null;
+  activities: SectorActivityNode[];
+  bastion: SectorBastionSpec | null;
+  hasStation: boolean;
+  hasAmbush: boolean;
+  botSkirmishActive: boolean;
+  activitiesSummary: string;
+}
+
+export interface SectorControlState {
+  key: string;
+  ownerFactionId: SectorFactionId;
+  contestedByFactionId: SectorFactionId | null;
+  bastionStrength: number;
+  productionAccum: number;
+}
+
+const SECTOR_FACTION_LABELS: Record<SectorFactionId, string> = {
+  rebel: 'Cellule rebelle',
+  alliance: 'Alliance',
+  syndicate: 'Syndicat',
+  dominion: 'Dominion',
+};
+
+const SECTOR_SAFETY_LABELS: Record<SectorSafety, string> = {
+  safe: 'Sûr',
+  contested: 'Disputé',
+  enemy: 'Ennemi',
+};
+
+const DANGER_LABELS = ['Calme', 'Modéré', 'Tendu', 'Dangereux', 'Critique'] as const;
+const BASTION_PREFIXES = ['Bastion', 'Citadelle', 'Forge', 'Relais', 'Avant-poste'] as const;
+const BASTION_RESOURCES = ['metaux', 'cristaux', 'gaz', 'alliages', 'composants', 'carburant'] as const;
+const RIVAL_FACTIONS: readonly SectorFactionId[] = ['alliance', 'syndicate', 'dominion'];
+
+export function getSectorFactionLabel(factionId: SectorFactionId): string {
+  return SECTOR_FACTION_LABELS[factionId];
+}
+
+export function getSectorSafetyLabel(safety: SectorSafety): string {
+  return SECTOR_SAFETY_LABELS[safety];
+}
+
+/**
+ * Generates a deterministic tactical & economic sector profile from the universe seed
+ * and hierarchical cell coordinates (safe, contested, or enemy).
+ */
+export function generateSectorProfile(
+  universeSeed: number,
+  galaxy: IntVec3,
+  sector: IntVec3,
+  system: IntVec3,
+): SectorProfile {
+  const key = systemCellKey(galaxy, sector, system);
+  const isOrigin =
+    galaxy.x === 0 && galaxy.y === 0 && galaxy.z === 0 &&
+    sector.x === 0 && sector.y === 0 && sector.z === 0 &&
+    system.x === 0 && system.y === 0 && system.z === 0;
+
+  const seed = hashIntegers(
+    universeSeed,
+    galaxy.x,
+    galaxy.y,
+    galaxy.z,
+    sector.x,
+    sector.y,
+    sector.z,
+    system.x,
+    system.y,
+    system.z,
+    8087,
+  );
+  const rng = new SeededRng(seed);
+
+  let safety: SectorSafety;
+  let dangerLevel: number;
+  let controllingFactionId: SectorFactionId;
+  let contestingFactionId: SectorFactionId | null = null;
+
+  if (isOrigin) {
+    safety = 'safe';
+    dangerLevel = 1;
+    controllingFactionId = 'rebel';
+  } else {
+    const roll = rng.nextFloat();
+    if (roll < 0.30) {
+      safety = 'safe';
+      dangerLevel = rng.int(1, 2);
+      controllingFactionId = rng.nextFloat() < 0.45 ? 'rebel' : 'alliance';
+    } else if (roll < 0.68) {
+      safety = 'contested';
+      dangerLevel = rng.int(2, 4);
+      controllingFactionId = RIVAL_FACTIONS[rng.int(0, RIVAL_FACTIONS.length - 1)];
+      const others = RIVAL_FACTIONS.filter((f) => f !== controllingFactionId);
+      contestingFactionId = others[rng.int(0, others.length - 1)];
+    } else {
+      safety = 'enemy';
+      dangerLevel = rng.int(4, 5);
+      controllingFactionId = RIVAL_FACTIONS[rng.int(0, RIVAL_FACTIONS.length - 1)];
+      contestingFactionId = rng.nextFloat() < 0.35 ? 'rebel' : null;
+    }
+  }
+
+  const activities: SectorActivityNode[] = [];
+  const hasStation = isOrigin || safety === 'safe' || rng.nextFloat() < 0.42;
+  if (hasStation) {
+    activities.push({
+      id: `${key}:station`,
+      kind: 'station',
+      label: safety === 'safe' ? 'Station franche' : 'Relais orbital',
+      factionId: controllingFactionId,
+      count: 1,
+      threatRating: safety === 'enemy' ? 3 : 1,
+      resourceHint: 'credits',
+    });
+  }
+
+  // Patrols
+  const patrolCount = safety === 'safe' ? 1 : safety === 'contested' ? rng.int(2, 3) : rng.int(3, 4);
+  activities.push({
+    id: `${key}:patrol`,
+    kind: 'patrol',
+    label: safety === 'safe' ? 'Patrouille légère' : 'Patrouilles armées',
+    factionId: controllingFactionId,
+    count: patrolCount,
+    threatRating: dangerLevel,
+    resourceHint: 'metaux',
+  });
+
+  // Convoys
+  if (isOrigin || rng.nextFloat() < (safety === 'safe' ? 0.85 : safety === 'contested' ? 0.65 : 0.45)) {
+    activities.push({
+      id: `${key}:convoy`,
+      kind: 'convoy',
+      label: 'Convoi marchand',
+      factionId: safety === 'enemy' ? controllingFactionId : 'alliance',
+      count: rng.int(1, 2),
+      threatRating: Math.max(1, dangerLevel - 1),
+      resourceHint: 'carburant',
+    });
+  }
+
+  // Wrecks
+  const wreckCount = isOrigin ? 2 : rng.int(1, 3);
+  activities.push({
+    id: `${key}:wreck`,
+    kind: 'wreck',
+    label: wreckCount > 1 ? 'Champ d’épaves' : 'Épave dérivante',
+    factionId: controllingFactionId,
+    count: wreckCount,
+    threatRating: Math.max(1, dangerLevel - 1),
+    resourceHint: 'composants',
+  });
+
+  // Ambushes (never in origin safe sector)
+  const hasAmbush = !isOrigin && (safety === 'enemy' ? rng.nextFloat() < 0.72 : safety === 'contested' ? rng.nextFloat() < 0.38 : false);
+  if (hasAmbush) {
+    activities.push({
+      id: `${key}:ambush`,
+      kind: 'ambush',
+      label: 'Embuscade détectée',
+      factionId: contestingFactionId ?? controllingFactionId,
+      count: 1,
+      threatRating: Math.min(5, dangerLevel + 1),
+      resourceHint: 'alliages',
+    });
+  }
+
+  // Producing faction bastion in contested & enemy sectors
+  let bastion: SectorBastionSpec | null = null;
+  if (safety !== 'safe') {
+    const outRes = BASTION_RESOURCES[rng.int(0, BASTION_RESOURCES.length - 1)];
+    const maxStrength = safety === 'enemy' ? 140 : 100;
+    const startStrength = safety === 'enemy' ? rng.int(95, maxStrength) : rng.int(55, maxStrength);
+    bastion = {
+      id: `${key}:bastion`,
+      name: `${BASTION_PREFIXES[rng.int(0, BASTION_PREFIXES.length - 1)]} ${SECTOR_FACTION_LABELS[controllingFactionId]}`,
+      factionId: controllingFactionId,
+      outputResource: outRes,
+      productionPerTick: safety === 'enemy' ? 12 : 8,
+      strength: startStrength,
+      maxStrength,
+    };
+    activities.push({
+      id: bastion.id,
+      kind: 'bastion',
+      label: bastion.name,
+      factionId: controllingFactionId,
+      count: 1,
+      threatRating: dangerLevel,
+      resourceHint: outRes,
+    });
+  }
+
+  const botSkirmishActive = safety === 'contested' && contestingFactionId !== null;
+  const tagMap: Record<SectorContentKind, string> = {
+    patrol: 'Patrouilles',
+    convoy: 'Convoi',
+    wreck: 'Épaves',
+    station: 'Station',
+    ambush: 'Embuscade',
+    bastion: 'Bastion',
+  };
+  const activitiesSummary = activities.map((a) => tagMap[a.kind]).join(' · ');
+
+  return {
+    key,
+    safety,
+    safetyLabel: SECTOR_SAFETY_LABELS[safety],
+    dangerLevel,
+    dangerLabel: DANGER_LABELS[Math.max(0, Math.min(4, dangerLevel - 1))],
+    controllingFactionId,
+    controllingFactionLabel: SECTOR_FACTION_LABELS[controllingFactionId],
+    contestingFactionId,
+    activities,
+    bastion,
+    hasStation,
+    hasAmbush,
+    botSkirmishActive,
+    activitiesSummary,
+  };
+}
+
+/**
+ * Deterministically simulates faction bots contesting sectors and bastions producing resources.
+ */
+export function simulateSectorBotConflictStep(
+  sectors: SectorProfile[],
+  currentControl: Record<string, SectorControlState>,
+  tickSeed: number,
+  steps = 1,
+): { nextControl: Record<string, SectorControlState>; events: string[] } {
+  const nextControl: Record<string, SectorControlState> = { ...currentControl };
+  const events: string[] = [];
+  const iterations = Math.max(1, Math.min(10, Math.trunc(steps)));
+
+  for (let sIdx = 0; sIdx < sectors.length; sIdx++) {
+    const profile = sectors[sIdx];
+    const existing = nextControl[profile.key];
+    let ownerFactionId: SectorFactionId = existing?.ownerFactionId ?? profile.controllingFactionId;
+    let contestedByFactionId: SectorFactionId | null =
+      existing?.contestedByFactionId ?? profile.contestingFactionId;
+    let bastionStrength =
+      existing?.bastionStrength ?? profile.bastion?.strength ?? (profile.safety === 'enemy' ? 120 : 80);
+    let productionAccum = existing?.productionAccum ?? 0;
+
+    const maxStr = profile.bastion?.maxStrength ?? 100;
+    const prodRate = profile.bastion?.productionPerTick ?? 0;
+
+    for (let step = 0; step < iterations; step++) {
+      // Bastions produce resources for their controlling faction
+      if (prodRate > 0) {
+        productionAccum += prodRate;
+      }
+
+      if (profile.safety === 'safe') continue;
+
+      const stepRng = new SeededRng(
+        hashIntegers(tickSeed, sIdx + 1, step + 1, profile.dangerLevel, 5197),
+      );
+      if (contestedByFactionId) {
+        const pressure = stepRng.int(-8, 18);
+        bastionStrength = Math.max(0, Math.min(maxStr, bastionStrength - pressure));
+        if (bastionStrength === 0) {
+          const prevOwner = ownerFactionId;
+          ownerFactionId = contestedByFactionId;
+          contestedByFactionId = prevOwner;
+          bastionStrength = Math.round(maxStr * 0.65);
+          events.push(
+            `${SECTOR_FACTION_LABELS[ownerFactionId]} prend le contrôle du secteur ${profile.key}.`,
+          );
+        }
+      } else if (stepRng.nextFloat() < 0.25) {
+        const rivals = RIVAL_FACTIONS.filter((f) => f !== ownerFactionId);
+        contestedByFactionId = rivals[stepRng.int(0, rivals.length - 1)];
+        events.push(
+          `Escarmouche signalée : ${SECTOR_FACTION_LABELS[contestedByFactionId]} conteste ${profile.key}.`,
+        );
+      }
+    }
+
+    nextControl[profile.key] = {
+      key: profile.key,
+      ownerFactionId,
+      contestedByFactionId,
+      bastionStrength,
+      productionAccum,
+    };
+  }
+
+  return { nextControl, events };
+}
+
+

@@ -125,6 +125,13 @@ export class SpaceAudio {
   private lastLockBeepMs = 0;
   private lastExplosionMs = 0;
 
+  // Interruptible 20 s cruiser call charge rig
+  private cruiserChargeOsc: OscillatorNode | null = null;
+  private cruiserChargeSub: OscillatorNode | null = null;
+  private cruiserChargeGain: GainNode | null = null;
+  private cruiserChargeFilter: BiquadFilterNode | null = null;
+  private cruiserChargePingTimer: number | null = null;
+
   constructor() {
     this.settings = loadSavedSettings();
   }
@@ -1140,6 +1147,220 @@ export class SpaceAudio {
     }
   }
 
+  public startCruiserCallCharge(durationSec = 20): void {
+    this.stopCruiserCallCharge();
+    if (!this.canPlaySfx() || !this.ctx || !this.sfxBus) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const dur = Math.max(1, durationSec);
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(140, now);
+    filter.frequency.exponentialRampToValueAtTime(1650, now + dur);
+    filter.Q.value = 3.8;
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.16, now + dur * 0.85);
+    gain.gain.linearRampToValueAtTime(0.28, now + dur);
+
+    const osc = ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(52, now);
+    osc.frequency.exponentialRampToValueAtTime(168, now + dur);
+
+    const sub = ctx.createOscillator();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(34, now);
+    sub.frequency.exponentialRampToValueAtTime(92, now + dur);
+
+    osc.connect(filter);
+    sub.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.sfxBus);
+    osc.start(now);
+    sub.start(now);
+
+    this.cruiserChargeOsc = osc;
+    this.cruiserChargeSub = sub;
+    this.cruiserChargeGain = gain;
+    this.cruiserChargeFilter = filter;
+
+    // Periodic quantum beacon telemetry pulse
+    const startedAt = performance.now();
+    const firePing = () => {
+      if (!this.cruiserChargeOsc || !this.canPlaySfx() || !this.ctx || !this.sfxBus) return;
+      const elapsed = (performance.now() - startedAt) / 1000;
+      const p = Math.min(1, elapsed / dur);
+      const t = this.ctx.currentTime;
+      const ping = this.ctx.createOscillator();
+      const pingG = this.ctx.createGain();
+      ping.type = 'sine';
+      ping.frequency.setValueAtTime(420 + p * 540, t);
+      ping.frequency.exponentialRampToValueAtTime(310 + p * 680, t + 0.14);
+      pingG.gain.setValueAtTime(0.001, t);
+      pingG.gain.linearRampToValueAtTime(0.08 + p * 0.08, t + 0.02);
+      pingG.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
+      ping.connect(pingG);
+      pingG.connect(this.sfxBus);
+      this.trackVoice(ping, 0.2);
+      ping.start(t);
+      ping.stop(t + 0.2);
+
+      const nextIntervalMs = Math.max(360, 1450 - p * 1050);
+      this.cruiserChargePingTimer = window.setTimeout(firePing, nextIntervalMs);
+    };
+    firePing();
+  }
+
+  public stopCruiserCallCharge(): void {
+    if (this.cruiserChargePingTimer !== null) {
+      window.clearTimeout(this.cruiserChargePingTimer);
+      this.cruiserChargePingTimer = null;
+    }
+    const osc = this.cruiserChargeOsc;
+    const sub = this.cruiserChargeSub;
+    const gain = this.cruiserChargeGain;
+    this.cruiserChargeOsc = null;
+    this.cruiserChargeSub = null;
+    this.cruiserChargeGain = null;
+    this.cruiserChargeFilter = null;
+
+    if (this.ctx && gain) {
+      const now = this.ctx.currentTime;
+      try {
+        gain.gain.cancelScheduledValues(now);
+        gain.gain.setValueAtTime(Math.max(0.0001, gain.gain.value), now);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.12);
+      } catch {
+        // Ignore gain fade errors
+      }
+    }
+    const stopLate = (node: OscillatorNode | null) => {
+      if (!node) return;
+      try {
+        node.stop(this.ctx ? this.ctx.currentTime + 0.14 : 0);
+      } catch {
+        // Ignore already-stopped nodes
+      }
+    };
+    stopLate(osc);
+    stopLate(sub);
+  }
+
+  public playCruiserCallAbort(): void {
+    this.stopCruiserCallCharge();
+    if (!this.canPlaySfx() || !this.ctx || !this.sfxBus) return;
+    if (!this.acquireVoice(true)) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(420, now);
+    osc.frequency.exponentialRampToValueAtTime(72, now + 0.36);
+    gain.gain.setValueAtTime(0.22, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.4);
+    osc.connect(gain);
+    gain.connect(this.sfxBus);
+    this.trackVoice(osc, 0.42);
+    osc.start(now);
+    osc.stop(now + 0.42);
+  }
+
+  /** Massive capital-ship hyperspace exit sonic boom + wake tear. */
+  public playCruiserArrival(): void {
+    this.stopCruiserCallCharge();
+    if (!this.canPlaySfx() || !this.ctx || !this.sfxBus) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    // 1. Sub-bass shockwave impact
+    if (this.acquireVoice(true)) {
+      const boom = ctx.createOscillator();
+      const boomG = ctx.createGain();
+      boom.type = 'sine';
+      boom.frequency.setValueAtTime(128, now);
+      boom.frequency.exponentialRampToValueAtTime(24, now + 1.35);
+      boomG.gain.setValueAtTime(0.001, now);
+      boomG.gain.linearRampToValueAtTime(0.62, now + 0.03);
+      boomG.gain.exponentialRampToValueAtTime(0.001, now + 1.48);
+      boom.connect(boomG);
+      boomG.connect(this.sfxBus);
+      this.trackVoice(boom, 1.52);
+      boom.start(now);
+      boom.stop(now + 1.52);
+    }
+
+    // 2. Sonic hyperspace rip (filtered noise)
+    if (this.noiseBuffer && this.acquireVoice(true)) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(2600, now);
+      bp.frequency.exponentialRampToValueAtTime(160, now + 1.15);
+      bp.Q.value = 1.4;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(0.45, now + 0.04);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 1.25);
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(this.sfxBus);
+      this.trackVoice(src, 1.3);
+      src.start(now);
+      src.stop(now + 1.3);
+    }
+
+    // 3. Resonant steel horn / arrival chord
+    if (this.acquireVoice(false)) {
+      const horn = ctx.createOscillator();
+      const hornLp = ctx.createBiquadFilter();
+      const hornG = ctx.createGain();
+      horn.type = 'sawtooth';
+      horn.frequency.setValueAtTime(82.41, now + 0.06);
+      horn.frequency.exponentialRampToValueAtTime(73.42, now + 1.8);
+      hornLp.type = 'lowpass';
+      hornLp.frequency.setValueAtTime(520, now + 0.06);
+      hornLp.frequency.exponentialRampToValueAtTime(140, now + 1.8);
+      hornG.gain.setValueAtTime(0.001, now + 0.06);
+      hornG.gain.linearRampToValueAtTime(0.24, now + 0.18);
+      hornG.gain.exponentialRampToValueAtTime(0.001, now + 1.9);
+      horn.connect(hornLp);
+      hornLp.connect(hornG);
+      hornG.connect(this.sfxBus);
+      this.trackVoice(horn, 1.95);
+      horn.start(now + 0.06);
+      horn.stop(now + 1.95);
+    }
+  }
+
+  /** Crisp fast cockpit transfer cue (< 1.2 s). */
+  public playShipTransfer(): void {
+    if (!this.canPlaySfx() || !this.ctx || !this.sfxBus) return;
+    if (!this.acquireVoice(true)) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(240, now);
+    osc.frequency.exponentialRampToValueAtTime(640, now + 0.34);
+    osc.frequency.exponentialRampToValueAtTime(420, now + 0.56);
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.18, now + 0.08);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.62);
+    osc.connect(g);
+    g.connect(this.sfxBus);
+    this.trackVoice(osc, 0.65);
+    osc.start(now);
+    osc.stop(now + 0.65);
+  }
+
   public playUiClick(variant: 'tap' | 'confirm' = 'tap'): void {
     if (!this.canPlaySfx() || !this.ctx || !this.sfxBus) return;
     const nowMs = performance.now();
@@ -1221,6 +1442,7 @@ export class SpaceAudio {
         // Ignore already-stopped nodes
       }
     };
+    this.stopCruiserCallCharge();
     safeStop(this.lowOsc);
     safeStop(this.subOsc);
     safeStop(this.noiseSource);

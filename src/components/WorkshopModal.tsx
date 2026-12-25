@@ -18,27 +18,39 @@ import {
 } from 'lucide-react';
 import {
   canAfford,
+  canUnlockPlan,
+  computeFleetLevel,
   computeShipStats,
+  evaluateCampaignRoadmap,
+  getCaptainRank,
+  getEnemyAlertSummary,
   getFleetSlotUnlockCost,
   getRepairCost,
   MAX_FLEET_SLOTS,
   MAX_UPGRADE_LEVEL,
   RESOURCE_META,
   RESOURCE_ORDER,
+  SHIP_BLUEPRINT_PLANS,
   UPGRADE_DEFS,
   type PlayerProgressionState,
   type ResourceCargo,
   type ResourceKey,
   type UpgradeKey,
 } from '../engine/gameProgression';
+import { REBEL_CAPTAINS } from '../engine/fleetManager';
 import type { CombatTelemetry } from '../engine/types';
 
-type WorkshopTab = 'upgrades' | 'cargo' | 'fleet';
+type WorkshopTab = 'upgrades' | 'cargo' | 'fleet' | 'progress';
 
 interface WorkshopModalProps {
   open: boolean;
   progression: PlayerProgressionState;
   combat?: CombatTelemetry;
+  discoveredSystems?: number;
+  unlockedPlans?: string[];
+  captainXp?: Record<string, number>;
+  enemyAlert?: number;
+  onUnlockPlan?: (planId: string) => void;
   onClose: () => void;
   onUpgrade: (key: UpgradeKey) => void;
   onRepairHull: () => void;
@@ -138,6 +150,11 @@ export const WorkshopModal: React.FC<WorkshopModalProps> = ({
   open,
   progression,
   combat,
+  discoveredSystems = 1,
+  unlockedPlans = [],
+  captainXp = {},
+  enemyAlert = 0,
+  onUnlockPlan,
   onClose,
   onUpgrade,
   onRepairHull,
@@ -231,7 +248,7 @@ export const WorkshopModal: React.FC<WorkshopModalProps> = ({
                     {meta.short}
                   </span>
                   <span className="font-telemetry text-xs font-semibold text-sky-50">
-                    {cargo[rk].toLocaleString('fr-FR')}
+                    {(cargo[rk] ?? 0).toLocaleString('fr-FR')}
                   </span>
                 </div>
               );
@@ -268,7 +285,7 @@ export const WorkshopModal: React.FC<WorkshopModalProps> = ({
         <div className="holo-hairline shrink-0" />
 
         {/* Portrait / non-landscape resource ledger row */}
-        <div className="grid shrink-0 grid-cols-5 divide-x divide-sky-300/12 bg-sky-950/15 landscape:hidden">
+        <div className="grid shrink-0 grid-cols-4 gap-y-0.5 divide-x divide-sky-300/12 bg-sky-950/15 sm:grid-cols-6 landscape:hidden">
           {RESOURCE_ORDER.map((rk) => {
             const meta = RESOURCE_META[rk];
             return (
@@ -278,7 +295,7 @@ export const WorkshopModal: React.FC<WorkshopModalProps> = ({
                   <span className="sm:hidden">{meta.short}</span>
                 </div>
                 <div className="mt-0.5 font-telemetry text-xs font-semibold text-sky-50 sm:text-sm">
-                  {cargo[rk].toLocaleString('fr-FR')}
+                  {(cargo[rk] ?? 0).toLocaleString('fr-FR')}
                 </div>
               </div>
             );
@@ -289,7 +306,7 @@ export const WorkshopModal: React.FC<WorkshopModalProps> = ({
 
         {/* Compact Holographic Underline Navigation Rail */}
         <div
-          className="grid shrink-0 grid-cols-3 border-b border-sky-300/14 px-1.5 sm:px-4"
+          className="grid shrink-0 grid-cols-4 border-b border-sky-300/14 px-1.5 sm:px-4"
           style={{
             paddingLeft: 'max(0.4rem, env(safe-area-inset-left))',
             paddingRight: 'max(0.4rem, env(safe-area-inset-right))',
@@ -332,6 +349,18 @@ export const WorkshopModal: React.FC<WorkshopModalProps> = ({
             <span>
               Flotte ({fleet.ships.length}/{fleet.unlockedSlots})
             </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('progress')}
+            className={`flex min-h-[34px] items-center justify-center gap-1.5 px-1.5 text-[11px] font-medium transition-colors whitespace-nowrap sm:min-h-[38px] landscape:min-h-[32px] sm:gap-2 sm:text-xs ${
+              tab === 'progress'
+                ? 'bg-violet-400/10 text-violet-100 shadow-[inset_0_-2px_0_rgba(167,139,250,0.92)]'
+                : 'text-sky-200/55 hover:text-sky-100'
+            }`}
+          >
+            <Shield className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>Progression</span>
           </button>
         </div>
 
@@ -588,7 +617,7 @@ export const WorkshopModal: React.FC<WorkshopModalProps> = ({
                           {meta.label} ({meta.short})
                         </span>
                         <span className="font-telemetry text-sm font-semibold text-sky-50">
-                          {cargo[rk].toLocaleString('fr-FR')}
+                          {(cargo[rk] ?? 0).toLocaleString('fr-FR')}
                         </span>
                       </div>
                       <p className="text-[11px] text-sky-100/85">
@@ -796,6 +825,189 @@ export const WorkshopModal: React.FC<WorkshopModalProps> = ({
               </div>
             </div>
           )}
+
+          {tab === 'progress' && (() => {
+            const totalCapXp = Object.values(captainXp).reduce((a, b) => a + (b || 0), 0);
+            const fleetLvl = computeFleetLevel({
+              kills: progression.kills,
+              wrecksLooted: progression.wrecksLooted,
+              asteroidsMined: progression.asteroidsMined,
+              discoveredSystems,
+              totalCaptainXp: totalCapXp,
+            });
+            const alert = getEnemyAlertSummary(enemyAlert);
+            const roadmap = evaluateCampaignRoadmap({
+              fleetLevel: fleetLvl.level,
+              kills: progression.kills,
+              wrecksLooted: progression.wrecksLooted,
+              asteroidsMined: progression.asteroidsMined,
+              discoveredSystems,
+              ownedClasses: fleet.ships.map((s) => s.shipClass),
+              unlockedPlans,
+              resources: cargo,
+            });
+
+            return (
+              <div className="space-y-4">
+                {/* Fleet level + Enemy alert header cards */}
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  <div className="holo-card rounded-[3px] p-3 space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="font-display text-xs font-semibold uppercase tracking-wider text-violet-200">
+                        Flotte niv. {fleetLvl.level} · {fleetLvl.title}
+                      </span>
+                      <span className="font-telemetry text-[11px] text-sky-200/80">
+                        {fleetLvl.xp} / {fleetLvl.nextLevelXp} XP
+                      </span>
+                    </div>
+                    <div className="holo-bar-track w-full !h-[5px]">
+                      <div className="holo-bar-fill bg-violet-400" style={{ width: `${fleetLvl.progressPct}%` }} />
+                    </div>
+                  </div>
+                  <div className="holo-card rounded-[3px] p-3 space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="font-display text-xs font-semibold uppercase tracking-wider text-rose-200">
+                        Alerte ennemie · {alert.label}
+                      </span>
+                      <span className="font-telemetry text-[11px] text-rose-200">
+                        {alert.value} / 100
+                      </span>
+                    </div>
+                    <div className="holo-bar-track w-full !h-[5px]">
+                      <div
+                        className={`holo-bar-fill ${
+                          alert.tier === 'manhunt'
+                            ? 'bg-rose-500'
+                            : alert.tier === 'hunted'
+                              ? 'bg-orange-400'
+                              : alert.tier === 'watch'
+                                ? 'bg-amber-400'
+                                : 'bg-emerald-400'
+                        }`}
+                        style={{ width: `${alert.value}%` }}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* 30-minute roadmap */}
+                <div className="holo-card rounded-[3px] p-3 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <div className="font-display text-xs font-semibold uppercase tracking-wider text-sky-100">
+                      Parcours 30 min — De la corvette au premier croiseur
+                    </div>
+                    <span className="font-telemetry text-[11px] text-emerald-300">
+                      {roadmap.completedCount}/{roadmap.steps.length} · {roadmap.overallPct} %
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {roadmap.steps.map((step) => (
+                      <div
+                        key={step.id}
+                        className={`rounded-[2px] border p-2.5 space-y-1 ${
+                          step.done
+                            ? 'border-emerald-400/45 bg-emerald-500/10'
+                            : 'border-sky-300/20 bg-slate-900/40'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 text-[10.5px]">
+                          <span className="font-semibold text-slate-100">{step.title}</span>
+                          <span className="font-telemetry text-[10px] text-sky-300/80">{step.timeWindow}</span>
+                        </div>
+                        <p className="text-[10.5px] text-slate-300/90">{step.goal}</p>
+                        <div className="holo-bar-track w-full !h-[3px]">
+                          <div
+                            className={`holo-bar-fill ${step.done ? 'bg-emerald-400' : 'bg-sky-400'}`}
+                            style={{ width: `${step.progressPct}%` }}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Unlockable ship plans */}
+                <div className="holo-card rounded-[3px] p-3 space-y-2.5">
+                  <div className="font-display text-xs font-semibold uppercase tracking-wider text-amber-200">
+                    Plans de vaisseaux
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {SHIP_BLUEPRINT_PLANS.map((plan) => {
+                      const unlocked = unlockedPlans.includes(plan.id);
+                      const check = canUnlockPlan(plan, {
+                        cargo,
+                        fleetLevel: fleetLvl.level,
+                        kills: progression.kills,
+                        wrecksLooted: progression.wrecksLooted,
+                        discoveredSystems,
+                        unlockedPlans,
+                      });
+                      return (
+                        <div
+                          key={plan.id}
+                          className={`rounded-[2px] border p-2.5 flex flex-col justify-between gap-2 ${
+                            unlocked
+                              ? 'border-emerald-400/45 bg-emerald-500/10'
+                              : 'border-sky-300/20 bg-slate-950/50'
+                          }`}
+                        >
+                          <div className="space-y-0.5">
+                            <div className="flex items-center justify-between text-xs font-semibold text-slate-100">
+                              <span>{plan.title}</span>
+                              {unlocked && <Check className="h-3.5 w-3.5 text-emerald-300" aria-hidden="true" />}
+                            </div>
+                            <p className="text-[10.5px] text-slate-300/85">{plan.description}</p>
+                          </div>
+                          {!unlocked && (
+                            <div className="space-y-1.5">
+                              <CostReadout cost={plan.cost} cargo={cargo} showMissingLine={false} />
+                              <button
+                                type="button"
+                                disabled={!check.ok || !onUnlockPlan}
+                                onClick={() => onUnlockPlan?.(plan.id)}
+                                className={`min-h-[30px] w-full rounded-[2px] border text-[11px] font-medium transition-colors ${
+                                  check.ok
+                                    ? 'border-amber-300/70 bg-amber-400/18 text-amber-50 hover:bg-amber-400/28'
+                                    : 'border-slate-700/80 bg-slate-900/50 text-slate-400 cursor-not-allowed'
+                                }`}
+                              >
+                                {check.ok ? 'Débloquer le plan' : check.reason}
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Captain XP roster */}
+                <div className="holo-card rounded-[3px] p-3 space-y-2">
+                  <div className="font-display text-xs font-semibold uppercase tracking-wider text-sky-200">
+                    Expérience des capitaines
+                  </div>
+                  <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                    {REBEL_CAPTAINS.slice(0, 6).map((cap) => {
+                      const rank = getCaptainRank(cap.id, captainXp[cap.id] ?? 0);
+                      return (
+                        <div key={cap.id} className="rounded-[2px] border border-sky-300/15 bg-slate-950/40 px-2.5 py-2 space-y-1">
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="font-medium text-slate-100">{cap.name}</span>
+                            <span className="font-telemetry text-[10px] text-sky-300">
+                              Niv. {rank.level} · {rank.rankLabel}
+                            </span>
+                          </div>
+                          <div className="holo-bar-track w-full !h-[3px]">
+                            <div className="holo-bar-fill bg-sky-400" style={{ width: `${rank.progressPct}%` }} />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
         </div>
       </div>
     </div>

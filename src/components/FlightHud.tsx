@@ -2,7 +2,9 @@ import {
   Aperture,
   Camera,
   Compass,
+  Cpu,
   Crosshair,
+  Eye,
   EyeOff,
   Focus,
   Gauge,
@@ -20,15 +22,37 @@ import {
   Shield,
   SlidersHorizontal,
   Smartphone,
+  Store,
   Swords,
   Target,
+  Users,
   Volume2,
   VolumeX,
   Wrench,
   X,
 } from 'lucide-react';
 import { memo, useEffect, useRef, useState } from 'react';
-import type { FlightTelemetry, PlayerWeaponId, QualityMode, SpeedMode } from '../engine/types';
+import {
+  HANGAR_ORDERS,
+  POWER_PRESETS,
+  type HangarOrder,
+  type PowerAllocation,
+} from '../engine/capitalCombat';
+import {
+  readTutorialDismissed,
+  resolveUiHudMode,
+  SHORT_TUTORIAL_STEPS,
+  UI_MODE_META,
+  writeTutorialDismissed,
+} from '../engine/uiMode';
+import type {
+  FlightTelemetry,
+  PlayerWeaponId,
+  QualityMode,
+  SpeedMode,
+  VrComfortSettings,
+} from '../engine/types';
+import { DEFAULT_VR_COMFORT_SETTINGS } from '../engine/webXrCockpit';
 import type { ViewportLayoutMode } from '../hooks/useViewportMode';
 import { tapProps } from '../utils/tap';
 
@@ -83,16 +107,37 @@ interface FlightHudProps {
   onChangeMusicVolume: (volume: number) => void;
   onChangeSfxVolume: (volume: number) => void;
   onChangeQuality: (mode: QualityMode) => void;
+  onToggleWebXr?: () => void;
+  onRecenterWebXr?: () => void;
+  onUpdateVrComfort?: (patch: Partial<VrComfortSettings>) => void;
   onOpenMap: () => void;
   onOpenNetwork: () => void;
   onOpenHangar: () => void;
   onOpenWorkshop: () => void;
+  onOpenFleet: () => void;
+  onOpenSystems: () => void;
+  onOpenRepairBay: () => void;
+  onOpenEconomy?: () => void;
+  economyNotice?: string | null;
+  repairQueueCount?: number;
+  onQuickSwitchShip?: () => void;
+  onToggleCruiserCall?: () => void;
+  onToggleEmergencyRepair?: () => void;
+  onSetEscortBehavior?: (behavior: 'follow' | 'hold_distance') => void;
+  onSetEscortDistance?: (distanceM: number) => void;
+  canQuickSwitch?: boolean;
+  onOpenFactionsTest: () => void;
   onSpawnCombatWave: () => void;
   onToggleAutoPursuit: () => void;
   onToggleCarrierFighters?: () => void;
+  onLaunchHangarCorvettes?: () => void;
+  onSetHangarOrder?: (order: HangarOrder) => void;
+  onSetPowerAllocation?: (alloc: PowerAllocation) => void;
+  onSetChargeLaserHold?: (holding: boolean) => void;
   onRequestFlee?: () => void;
   onConfirmFlee?: () => void;
   onCancelFlee?: () => void;
+  onDismissFleeReport?: () => void;
   onCycleEnemyTarget: () => void;
   onSelectWeapon: (id: PlayerWeaponId) => void;
   onCycleTarget: () => void;
@@ -134,16 +179,37 @@ function FlightHudInner({
   onChangeMusicVolume,
   onChangeSfxVolume,
   onChangeQuality,
+  onToggleWebXr,
+  onRecenterWebXr,
+  onUpdateVrComfort,
   onOpenMap,
   onOpenNetwork,
   onOpenHangar,
   onOpenWorkshop,
+  onOpenFleet,
+  onOpenSystems,
+  onOpenRepairBay,
+  onOpenEconomy,
+  economyNotice = null,
+  repairQueueCount = 0,
+  onQuickSwitchShip,
+  onToggleCruiserCall,
+  onToggleEmergencyRepair,
+  onSetEscortBehavior,
+  onSetEscortDistance,
+  canQuickSwitch = false,
+  onOpenFactionsTest,
   onSpawnCombatWave,
   onToggleAutoPursuit,
   onToggleCarrierFighters,
+  onLaunchHangarCorvettes,
+  onSetHangarOrder,
+  onSetPowerAllocation,
+  onSetChargeLaserHold,
   onRequestFlee,
   onConfirmFlee,
   onCancelFlee,
+  onDismissFleeReport,
   onCycleEnemyTarget,
   onSelectWeapon,
   onCycleTarget,
@@ -158,6 +224,9 @@ function FlightHudInner({
   const [menuTab, setMenuTab] = useState<'options' | 'destinations'>('options');
   const [helpOpen, setHelpOpen] = useState(false);
   const [destFilter, setDestFilter] = useState<'all' | 'system' | 'stars' | 'galaxies'>('all');
+  const [showAllControls, setShowAllControls] = useState(false);
+  const [tutorialHidden, setTutorialHidden] = useState<boolean>(() => readTutorialDismissed());
+  const [tutorialStepIdx, setTutorialStepIdx] = useState(0);
 
   const isLandscapeMobile = touchControlsVisible && viewportMode === 'mobile-landscape';
   const isPortraitMobile = touchControlsVisible && !isLandscapeMobile;
@@ -165,6 +234,22 @@ function FlightHudInner({
   const combat = telemetry.combat;
   const inHyperspace = telemetry.hyperspacePhase !== 'idle';
   const hudHidden = zenMode || inHyperspace;
+  const uiMode = resolveUiHudMode({
+    fighterBayCapacity: combat?.fighterBayCapacity,
+    inCombat: combat?.inCombat,
+  });
+  const uiModeMeta = UI_MODE_META[uiMode];
+  const tutorialStep = SHORT_TUTORIAL_STEPS[Math.min(SHORT_TUTORIAL_STEPS.length - 1, tutorialStepIdx)];
+  const dismissTutorial = () => {
+    setTutorialHidden(true);
+    writeTutorialDismissed(true);
+  };
+  const replayTutorial = () => {
+    setTutorialStepIdx(0);
+    setTutorialHidden(false);
+    writeTutorialDismissed(false);
+    setHelpOpen(false);
+  };
   const isStarTarget = telemetry.targetKind === 'star';
   const isGalaxyTarget = telemetry.targetKind === 'galaxy';
   const isAllyTarget = telemetry.targetKind === 'ally';
@@ -287,7 +372,11 @@ function FlightHudInner({
   const showPriorityBanner = Boolean(
     !hudHidden &&
       combat &&
-      (combat.recentLootText || combat.fleeFinishedNotice || hostileToast || combat.autoPursuitActive),
+      (combat.recentLootText ||
+        combat.fleeFinishedNotice ||
+        combat.lastSubsystemHitNotice ||
+        hostileToast ||
+        combat.autoPursuitActive),
   );
 
   return (
@@ -378,6 +467,11 @@ function FlightHudInner({
               }`}
             >
               {hostileToast.text}
+            </div>
+          )}
+          {combat.lastSubsystemHitNotice && (
+            <div className="hud-holo rounded-[2px] border-rose-400/60 px-2.5 py-0.5 font-telemetry text-[10px] text-rose-100 whitespace-nowrap">
+              {combat.lastSubsystemHitNotice}
             </div>
           )}
           {combat.fleeFinishedNotice && (
@@ -519,6 +613,12 @@ function FlightHudInner({
                     </div>
                     <div className="font-telemetry text-[9.5px] text-amber-100/75 truncate">
                       Perte est. : {combat.fleeEstimatedSummary || 'Aucune ressource'}
+                      {(combat.fleeInterruptedCount ?? 0) > 0
+                        ? ` · ${combat.fleeInterruptedCount} interr.`
+                        : ''}
+                      {(combat.fleeRecalledCount ?? 0) > 0
+                        ? ` · Rappel : ${combat.fleeRecalledCount}`
+                        : ''}
                     </div>
                   </div>
                   {onCancelFlee && (
@@ -539,6 +639,436 @@ function FlightHudInner({
           })()}
         </div>
       )}
+
+      {/* Post-Hyperspace-Flee Summary Report */}
+      {!hudHidden && !combat?.inCombat && combat?.fleeReport && (
+        <div
+          className="pointer-events-auto absolute left-1/2 z-30 w-[min(90vw,380px)] -translate-x-1/2"
+          style={{ top: 'calc(var(--hud-edge-t) + 64px)' }}
+        >
+          <div className="modal-shell rounded-[4px] border-sky-300/55 p-3.5 text-sky-100 space-y-2 shadow-xl">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <div className="font-display text-xs font-semibold tracking-[0.14em] uppercase text-sky-200">
+                  Bilan de fuite en hypersaut
+                </div>
+                <div className="font-telemetry text-[10.5px] text-sky-200/70">
+                  Secteur quitté : {combat.fleeReport.sectorName} · Charge {combat.fleeReport.chargeSec} s
+                </div>
+              </div>
+              {onDismissFleeReport && (
+                <button
+                  type="button"
+                  {...tapProps(onDismissFleeReport)}
+                  aria-label="Fermer le bilan de fuite"
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[2px] border border-sky-300/25 text-sky-200/80 hover:border-sky-300/60 hover:text-white"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-2 gap-1.5 font-telemetry text-[10.5px]">
+              <div className="holo-card rounded-[2px] px-2 py-1.5">
+                <div className="text-sky-200/60">Interruptions</div>
+                <div className="font-semibold text-amber-200">{combat.fleeReport.interruptedCount}</div>
+              </div>
+              <div className="holo-card rounded-[2px] px-2 py-1.5">
+                <div className="text-sky-200/60">Chasseurs récupérés</div>
+                <div className="font-semibold text-emerald-200">
+                  {combat.fleeReport.fightersRecovered} / {combat.fleeReport.fightersRecalled}
+                </div>
+              </div>
+            </div>
+            {combat.fleeReport.unitsLeftBehind.length > 0 && (
+              <div className="rounded-[2px] border border-rose-400/40 bg-rose-500/12 px-2.5 py-1.5 text-[10.5px] text-rose-100">
+                Restés dans le secteur : {combat.fleeReport.unitsLeftBehind.join(', ')}
+              </div>
+            )}
+            <div className="text-[10.5px] text-slate-300">
+              Pertes : {combat.fleeReport.lostCargoSummary} · Coque touchée à {combat.fleeReport.hullDamagePct} %
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Fast ship transfer (< 3 s) & Cruiser hyperspace call (20 s charge, interruptible) */}
+      {!hudHidden && telemetry.fleetOps?.transferActive && (
+        <div
+          className="pointer-events-none absolute left-1/2 z-30 w-[min(320px,calc(100vw-24px))] -translate-x-1/2"
+          style={{ top: 'calc(var(--hud-edge-t) + 56px)' }}
+        >
+          <div className="holo-card rounded-[2px] border-emerald-300/55 px-3 py-2 space-y-1.5">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="font-display font-semibold uppercase tracking-[0.12em] text-emerald-200">
+                Transfert en cours
+              </span>
+              <span className="font-telemetry text-emerald-100 tabular-nums">
+                {telemetry.fleetOps.transferTargetName}
+              </span>
+            </div>
+            <div className="holo-bar-track w-full !h-[3px]">
+              <div
+                className="holo-bar-fill bg-emerald-300"
+                style={{ width: `${Math.round(telemetry.fleetOps.transferProgress * 100)}%` }}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {!hudHidden &&
+        telemetry.fleetOps &&
+        (telemetry.fleetOps.cruiserCallPhase === 'charging' ||
+          telemetry.fleetOps.cruiserCallPhase === 'arriving') && (
+          <div
+            className="pointer-events-auto absolute left-1/2 z-30 w-[min(380px,calc(100vw-24px))] -translate-x-1/2"
+            style={{ top: 'calc(var(--hud-edge-t) + 56px)' }}
+          >
+            <div className="holo-card rounded-[2px] border-sky-300/60 px-3.5 py-2.5 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="font-display text-[10px] font-semibold uppercase tracking-[0.14em] text-sky-300">
+                    {telemetry.fleetOps.cruiserCallPhase === 'charging'
+                      ? 'Balise d’hypersaut · Croiseur'
+                      : 'Sortie d’hypersaut'}
+                  </div>
+                  <div className="truncate text-xs font-medium text-sky-50">
+                    {telemetry.fleetOps.cruiserCallName}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {telemetry.fleetOps.cruiserCallPhase === 'charging' && (
+                    <span className="font-telemetry text-sm font-semibold text-sky-200 tabular-nums">
+                      {telemetry.fleetOps.cruiserCallRemainingSec.toFixed(1)} s
+                    </span>
+                  )}
+                  {telemetry.fleetOps.cruiserCallPhase === 'charging' && onToggleCruiserCall && (
+                    <button
+                      type="button"
+                      {...tapProps(onToggleCruiserCall)}
+                      className="rounded-[2px] border border-rose-400/55 bg-rose-500/16 px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-rose-100 hover:bg-rose-500/28 transition-colors"
+                    >
+                      Annuler
+                    </button>
+                  )}
+                </div>
+              </div>
+              {telemetry.fleetOps.cruiserCallPhase === 'charging' && (
+                <div className="holo-bar-track w-full !h-[4px]">
+                  <div
+                    className="holo-bar-fill bg-sky-300"
+                    style={{
+                      width: `${Math.min(
+                        100,
+                        Math.max(
+                          0,
+                          Math.round(
+                            (1 -
+                              telemetry.fleetOps.cruiserCallRemainingSec /
+                                Math.max(1, telemetry.fleetOps.cruiserCallDurationSec)) *
+                              100,
+                          ),
+                        ),
+                      )}%`,
+                    }}
+                  />
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+      {/* Live notice when cruiser call was interrupted */}
+      {!hudHidden && telemetry.fleetOps?.cruiserCallPhase === 'interrupted' && telemetry.fleetOps.cruiserCallNotice && (
+        <div
+          className="pointer-events-none absolute left-1/2 z-30 -translate-x-1/2"
+          style={{ top: 'calc(var(--hud-edge-t) + 56px)' }}
+        >
+          <div className="holo-card rounded-[2px] border-amber-400/50 px-3 py-1.5 text-[11px] font-medium text-amber-100">
+            {telemetry.fleetOps.cruiserCallNotice}
+          </div>
+        </div>
+      )}
+
+      {/* Disabled cruiser (0%) — immobile & unattackable until 20% propulsion & reactor */}
+      {!hudHidden && combat?.disabledCruiser && (
+        <div
+          className="pointer-events-auto absolute left-1/2 z-30 w-[min(410px,calc(100vw-24px))] -translate-x-1/2"
+          style={{ top: 'calc(var(--hud-edge-t) + 60px)' }}
+        >
+          <div className="holo-card rounded-[2px] border-amber-400/65 bg-[#120b04]/85 px-3.5 py-2.5 space-y-2">
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="font-display text-[10px] font-semibold uppercase tracking-[0.14em] text-amber-300">
+                  Croiseur immobilisé (0 %) · Hors d’atteinte
+                </div>
+                <div className="text-[11px] text-amber-50/90">
+                  Redémarrage possible dès 20 % de propulsion et de réacteur.
+                </div>
+              </div>
+              {onToggleEmergencyRepair && (
+                <button
+                  type="button"
+                  {...tapProps(onToggleEmergencyRepair)}
+                  className={`shrink-0 rounded-[2px] border px-2.5 py-1.5 text-[10.5px] font-semibold uppercase tracking-wider transition-colors ${
+                    combat.emergencyRepairActive
+                      ? 'border-emerald-300/65 bg-emerald-500/20 text-emerald-100 hover:bg-emerald-500/30'
+                      : 'border-amber-300/65 bg-amber-500/20 text-amber-100 hover:bg-amber-500/32'
+                  }`}
+                >
+                  {combat.emergencyRepairActive
+                    ? 'Interrompre'
+                    : 'Réparation d’urgence'}
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-2 gap-3 text-[10.5px] tabular-nums">
+              <div className="space-y-1">
+                <div className="flex justify-between text-amber-100/90">
+                  <span>Propulsion</span>
+                  <span>
+                    {Math.round(combat.emergencyRepairPropulsionPct ?? combat.subsystems?.propulsion ?? 0)} / 20 %
+                  </span>
+                </div>
+                <div className="holo-bar-track w-full !h-[4px]">
+                  <div
+                    className={`holo-bar-fill ${
+                      (combat.emergencyRepairPropulsionPct ?? combat.subsystems?.propulsion ?? 0) >= 20
+                        ? 'bg-emerald-400'
+                        : 'bg-amber-400'
+                    }`}
+                    style={{
+                      width: `${Math.min(
+                        100,
+                        Math.round(
+                          ((combat.emergencyRepairPropulsionPct ?? combat.subsystems?.propulsion ?? 0) / 20) * 100,
+                        ),
+                      )}%`,
+                    }}
+                  />
+                </div>
+              </div>
+              <div className="space-y-1">
+                <div className="flex justify-between text-amber-100/90">
+                  <span>Réacteur</span>
+                  <span>
+                    {Math.round(combat.emergencyRepairReactorPct ?? combat.subsystems?.reactor ?? 0)} / 20 %
+                  </span>
+                </div>
+                <div className="holo-bar-track w-full !h-[4px]">
+                  <div
+                    className={`holo-bar-fill ${
+                      (combat.emergencyRepairReactorPct ?? combat.subsystems?.reactor ?? 0) >= 20
+                        ? 'bg-emerald-400'
+                        : 'bg-amber-400'
+                    }`}
+                    style={{
+                      width: `${Math.min(
+                        100,
+                        Math.round(
+                          ((combat.emergencyRepairReactorPct ?? combat.subsystems?.reactor ?? 0) / 20) * 100,
+                        ),
+                      )}%`,
+                    }}
+                  />
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center justify-between text-[10px] text-amber-200/75">
+              <span>Procédure gratuite et lente</span>
+              {combat.emergencyRepairActive && (
+                <span className="text-emerald-200">En cours…</span>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Wreck towing / bot looting notice */}
+      {!hudHidden && !combat?.disabledCruiser && combat?.wreckEventNotice && (
+        <div
+          className="pointer-events-none absolute left-1/2 z-30 -translate-x-1/2"
+          style={{ top: 'calc(var(--hud-edge-t) + 98px)' }}
+        >
+          <div className="holo-card rounded-[2px] border-sky-300/45 px-3 py-1.5 text-[11px] font-medium text-sky-100">
+            {combat.wreckEventNotice}
+          </div>
+        </div>
+      )}
+
+      {/* Prompt 14 — Telegraphed heavy attack alert + incoming interceptable missiles */}
+      {!hudHidden && combat && (combat.telegraphedAttack || (combat.incomingHeavyMissiles ?? 0) > 0) && (
+        <div
+          className="pointer-events-none absolute left-1/2 z-30 flex -translate-x-1/2 flex-col items-center gap-1"
+          style={{ top: 'calc(var(--hud-edge-t) + 64px)' }}
+        >
+          {combat.telegraphedAttack && (
+            <div className="w-72 rounded-[2px] border border-rose-400/75 bg-[#1b060a]/90 px-3 py-1.5 backdrop-blur-sm">
+              <div className="flex items-center justify-between gap-2 text-[10.5px] font-semibold uppercase tracking-wider text-rose-100">
+                <span className="truncate">{combat.telegraphedAttack.sourceName} · Salve lourde</span>
+                <span className="font-telemetry tabular-nums text-amber-300">
+                  {combat.telegraphedAttack.remainingSec.toFixed(1)} s
+                </span>
+              </div>
+              <div className="mt-1 h-1 w-full overflow-hidden bg-rose-950">
+                <div
+                  className="h-full bg-rose-400 transition-[width] duration-75"
+                  style={{
+                    width: `${Math.max(
+                      0,
+                      Math.min(
+                        100,
+                        (combat.telegraphedAttack.remainingSec / Math.max(0.1, combat.telegraphedAttack.totalSec)) * 100,
+                      ),
+                    )}%`,
+                  }}
+                />
+              </div>
+            </div>
+          )}
+          {(combat.incomingHeavyMissiles ?? 0) > 0 && (
+            <div className="rounded-[2px] border border-amber-400/70 bg-[#1a1004]/90 px-2.5 py-1 text-[10px] font-medium text-amber-100">
+              {combat.incomingHeavyMissiles} missile{(combat.incomingHeavyMissiles ?? 0) > 1 ? 's' : ''} lourd{(combat.incomingHeavyMissiles ?? 0) > 1 ? 's' : ''} en approche (interceptables)
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Brief capital-combat / hangar tactical notice */}
+      {!hudHidden && combat?.capitalNotice && !combat?.telegraphedAttack && (
+        <div
+          className="pointer-events-none absolute left-1/2 z-30 -translate-x-1/2"
+          style={{ top: 'calc(var(--hud-edge-t) + 156px)' }}
+        >
+          <div className="rounded-[2px] border border-cyan-300/45 bg-[#04101a]/88 px-2.5 py-1 text-[10.5px] font-medium text-cyan-100">
+            {combat.capitalNotice}
+          </div>
+        </div>
+      )}
+
+      {/* Prompt 15 & 16 — Active destroyer destructible parts & hostile AI formation */}
+      {!hudHidden && !isPortraitMobile && combat?.activeDestroyerParts && combat.activeDestroyerParts.length > 0 && (
+        <div
+          className="pointer-events-none absolute right-3 z-20 w-52 rounded-[2px] border border-rose-400/35 bg-[#060d18]/84 px-2.5 py-2 backdrop-blur-sm"
+          style={{ top: 'calc(var(--hud-edge-t) + 124px)' }}
+        >
+          <div className="mb-1.5 flex items-center justify-between gap-2 border-b border-rose-300/15 pb-1">
+            <span className="truncate text-[10px] font-semibold uppercase tracking-wider text-rose-200">
+              {combat.activeDestroyerName ?? 'Destroyer'}
+            </span>
+            {combat.aiFormationLabel && (
+              <span className="shrink-0 text-[9px] text-sky-300/80">{combat.aiFormationLabel}</span>
+            )}
+          </div>
+          <div className="space-y-1">
+            {combat.activeDestroyerParts.map((part) => (
+              <div key={part.key} className="space-y-0.5">
+                <div className="flex items-center justify-between text-[9.5px]">
+                  <span className={part.destroyed ? 'text-slate-500 line-through' : 'text-slate-200'}>
+                    {part.label}
+                  </span>
+                  <span
+                    className={`font-telemetry tabular-nums ${
+                      part.destroyed ? 'text-rose-400' : 'text-sky-200'
+                    }`}
+                  >
+                    {part.destroyed ? 'HS' : `${Math.round(part.hpRatio * 100)}%`}
+                  </span>
+                </div>
+                <div className="h-1 w-full overflow-hidden bg-slate-900">
+                  <div
+                    className={`h-full transition-[width] duration-150 ${
+                      part.destroyed
+                        ? 'bg-rose-500/35'
+                        : part.key === 'shields'
+                          ? 'bg-sky-400'
+                          : part.key === 'hangar'
+                            ? 'bg-emerald-400'
+                            : part.key === 'weapons'
+                              ? 'bg-orange-400'
+                              : 'bg-amber-300'
+                    }`}
+                    style={{ width: `${Math.max(0, Math.min(100, part.hpRatio * 100))}%` }}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Combat reserve / economy warning notice (never blocks incoming enemy attacks) */}
+      {!hudHidden && economyNotice && (
+        <div
+          className="pointer-events-auto absolute left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-[2px] border border-amber-400/55 bg-[#120b04]/88 px-3 py-1.5 text-[11px] font-medium text-amber-100 backdrop-blur-sm"
+          style={{ top: 'calc(var(--hud-edge-t) + 128px)' }}
+        >
+          <span>{economyNotice}</span>
+          {onOpenEconomy && (
+            <button
+              type="button"
+              {...tapProps(onOpenEconomy)}
+              className="rounded-[2px] border border-amber-300/60 bg-amber-500/20 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-amber-50 hover:bg-amber-500/32"
+            >
+              Marché
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Compact in-flight escort control (visible when departed ship or cruiser is nearby) */}
+      {!hudHidden &&
+        !isPortraitMobile &&
+        (telemetry.fleetOps?.escortCount ?? 0) > 0 &&
+        onSetEscortBehavior &&
+        onSetEscortDistance && (
+          <div
+            className="pointer-events-auto absolute z-20 flex items-center gap-2 rounded-[2px] border border-sky-300/24 bg-[#040a16]/75 px-2.5 py-1.5 backdrop-blur-sm"
+            style={{
+              bottom: 'calc(var(--hud-edge-b) + 52px)',
+              left: '50%',
+              transform: 'translateX(-50%)',
+            }}
+          >
+            <div className="flex rounded-[2px] border border-sky-300/20 overflow-hidden">
+              <button
+                type="button"
+                onClick={() => onSetEscortBehavior('follow')}
+                className={`h-6 px-2 text-[10.5px] font-medium transition-colors ${
+                  telemetry.fleetOps?.escortBehavior === 'follow'
+                    ? 'bg-emerald-400/22 text-emerald-100'
+                    : 'text-sky-200/70 hover:text-white'
+                }`}
+              >
+                Suivre
+              </button>
+              <button
+                type="button"
+                onClick={() => onSetEscortBehavior('hold_distance')}
+                className={`h-6 px-2 text-[10.5px] font-medium transition-colors border-l border-sky-300/20 ${
+                  telemetry.fleetOps?.escortBehavior === 'hold_distance'
+                    ? 'bg-sky-400/24 text-sky-50'
+                    : 'text-sky-200/70 hover:text-white'
+                }`}
+              >
+                Distance
+              </button>
+            </div>
+            <input
+              type="range"
+              min={80}
+              max={1200}
+              step={20}
+              value={telemetry.fleetOps?.escortDistanceM ?? 320}
+              onChange={(e) => onSetEscortDistance(Number(e.target.value))}
+              aria-label="Distance d'escorte"
+              className="h-1 w-24 accent-sky-300 cursor-pointer"
+            />
+            <span className="font-telemetry text-[10.5px] text-sky-100 tabular-nums w-12 text-right">
+              {telemetry.fleetOps?.escortDistanceM ?? 320} m
+            </span>
+          </div>
+        )}
 
       {/* Ship Destroyed & Safe Nearby Respawn Transition */}
       {combat && combat.destroyedTimer > 0 && (
@@ -1431,14 +1961,146 @@ function FlightHudInner({
                   )}
                 </div>
               </div>
+
+              {/* Prompt 14 — Power Allocation + Charge Laser */}
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-sky-300/12 pt-1">
+                {combat.powerAllocation && onSetPowerAllocation && (
+                  <div className="flex items-center gap-1.5" role="group" aria-label="Répartition de l'énergie">
+                    <span className="text-[9.5px] uppercase tracking-[0.14em] text-sky-300/65">Énergie</span>
+                    <span className="font-telemetry text-[9.5px] tabular-nums text-rose-200/90">
+                      A {combat.powerAllocation.weapons}%
+                    </span>
+                    <span className="font-telemetry text-[9.5px] tabular-nums text-sky-200/90">
+                      B {combat.powerAllocation.shields}%
+                    </span>
+                    <span className="font-telemetry text-[9.5px] tabular-nums text-emerald-200/90">
+                      M {combat.powerAllocation.engines}%
+                    </span>
+                    <div className="ml-0.5 flex items-center gap-1">
+                      {POWER_PRESETS.map((preset) => {
+                        const isMatch =
+                          combat.powerAllocation?.weapons === preset.allocation.weapons &&
+                          combat.powerAllocation?.shields === preset.allocation.shields &&
+                          combat.powerAllocation?.engines === preset.allocation.engines;
+                        return (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            title={preset.label}
+                            onClick={() => onSetPowerAllocation(preset.allocation)}
+                            className={`h-5 rounded-[2px] border px-1.5 text-[9.5px] font-medium transition-colors ${
+                              isMatch
+                                ? 'border-cyan-300/85 bg-cyan-400/20 text-cyan-50'
+                                : 'border-sky-300/22 bg-slate-950/50 text-sky-200/75 hover:border-sky-300/55 hover:text-white'
+                            }`}
+                          >
+                            {preset.shortLabel}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {onSetChargeLaserHold && (
+                  <button
+                    type="button"
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      onSetChargeLaserHold(true);
+                    }}
+                    onPointerUp={(e) => {
+                      e.stopPropagation();
+                      onSetChargeLaserHold(false);
+                    }}
+                    onPointerLeave={() => onSetChargeLaserHold(false)}
+                    onPointerCancel={() => onSetChargeLaserHold(false)}
+                    disabled={combat.overheated || (combat.chargeLaserCooldownSec ?? 0) > 0}
+                    title="Maintenir pour charger le laser lourd (surchauffe élevée)"
+                    className={`flex h-5 items-center gap-1.5 rounded-[2px] border px-2 text-[9.5px] font-medium transition-colors whitespace-nowrap disabled:opacity-45 ${
+                      combat.chargeLaserActive
+                        ? 'border-amber-300 bg-amber-400/30 text-amber-50'
+                        : 'border-amber-300/45 bg-amber-500/12 text-amber-100 hover:border-amber-300/80'
+                    }`}
+                  >
+                    <span>
+                      {combat.chargeLaserActive
+                        ? `Charge ${combat.chargeLaserPct ?? 0}%`
+                        : (combat.chargeLaserCooldownSec ?? 0) > 0
+                          ? `Recharge ${combat.chargeLaserCooldownSec?.toFixed(1)}s`
+                          : 'Laser charge [4]'}
+                    </span>
+                  </button>
+                )}
+
+                {(combat.turretInterceptsCount ?? 0) > 0 && (
+                  <span className="font-telemetry text-[9.5px] tabular-nums text-amber-200/85">
+                    Interceptions : {combat.turretInterceptsCount}
+                  </span>
+                )}
+              </div>
+
+              {/* Prompt 13 — Cruiser Hangar Corvettes & Squadron Orders */}
+              {(combat.fighterBayCapacity ?? 0) > 0 && (onLaunchHangarCorvettes || onSetHangarOrder) && (
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-sky-300/12 pt-1">
+                  <div className="flex items-center gap-1.5 text-[9.5px] text-sky-200/80">
+                    <span className="uppercase tracking-[0.14em] text-sky-300/65">Hangar</span>
+                    <span className="font-telemetry tabular-nums text-cyan-200">
+                      Chass. {combat.hangarFightersOut ?? 0}/{combat.hangarMaxFighters ?? 0}
+                    </span>
+                    <span className="font-telemetry tabular-nums text-amber-200">
+                      Corv. {combat.hangarCorvettesOut ?? 0}/{combat.hangarMaxCorvettes ?? 0}
+                    </span>
+                    {onLaunchHangarCorvettes && (
+                      <button
+                        type="button"
+                        disabled={!combat.hangarCanLaunch || (combat.hangarMaxCorvettes ?? 0) <= 0}
+                        onClick={onLaunchHangarCorvettes}
+                        title={combat.hangarTierLabel ?? 'Lancer des corvettes'}
+                        className="ml-0.5 h-5 rounded-[2px] border border-amber-300/45 bg-amber-500/12 px-1.5 text-[9.5px] font-medium text-amber-100 hover:border-amber-300/80 disabled:opacity-40"
+                      >
+                        Lancer corvettes
+                      </button>
+                    )}
+                  </div>
+                  {onSetHangarOrder && (
+                    <div className="flex items-center gap-1" role="group" aria-label="Ordres de l'escorte du hangar">
+                      {HANGAR_ORDERS.map((ord) => {
+                        const active = combat.hangarOrder === ord.id;
+                        return (
+                          <button
+                            key={ord.id}
+                            type="button"
+                            onClick={() => onSetHangarOrder(ord.id)}
+                            title={ord.label}
+                            className={`h-5 rounded-[2px] border px-1.5 text-[9.5px] font-medium transition-colors ${
+                              active
+                                ? 'border-emerald-300/85 bg-emerald-500/22 text-emerald-50'
+                                : 'border-sky-300/22 bg-slate-950/50 text-sky-200/75 hover:border-sky-300/55 hover:text-white'
+                            }`}
+                          >
+                            {ord.shortLabel}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
-          {/* Minimalist Holographic Command Rail */}
+          {/* Minimalist Holographic Command Rail (simplified per mode: exploration / corvette / cruiser) */}
           <nav
             aria-label="Commandes principales"
             className="hud-holo flex items-center gap-0.5 rounded-[3px] p-1"
           >
+            <span
+              title={uiModeMeta.shortDesc}
+              className={`mr-0.5 flex h-7 items-center rounded-[2px] border px-2 text-[10px] font-semibold uppercase tracking-[0.12em] whitespace-nowrap ${uiModeMeta.accentClass}`}
+            >
+              {uiModeMeta.label}
+            </span>
             <button
               type="button"
               onClick={onOpenMap}
@@ -1448,40 +2110,202 @@ function FlightHudInner({
               <span>Carte</span>
               <span className="font-telemetry text-[9.5px] text-sky-300/50">M</span>
             </button>
+            {(showAllControls || uiModeMeta.showWorkshop) && (
+              <>
+                <div className="h-4 w-px bg-sky-300/14" aria-hidden="true" />
+                <button
+                  type="button"
+                  onClick={onOpenWorkshop}
+                  className="flex h-9 items-center gap-1.5 rounded-[2px] px-3 text-[12px] font-medium text-sky-100/90 hover:bg-sky-400/12 hover:text-sky-200 transition-colors whitespace-nowrap"
+                >
+                  <Hammer className="h-3.5 w-3.5 text-sky-300" aria-hidden="true" />
+                  <span>Atelier</span>
+                  <span className="font-telemetry text-[9.5px] text-sky-300/50">K</span>
+                </button>
+              </>
+            )}
             <div className="h-4 w-px bg-sky-300/14" aria-hidden="true" />
             <button
               type="button"
-              onClick={onOpenWorkshop}
+              onClick={onOpenFleet}
               className="flex h-9 items-center gap-1.5 rounded-[2px] px-3 text-[12px] font-medium text-sky-100/90 hover:bg-sky-400/12 hover:text-sky-200 transition-colors whitespace-nowrap"
             >
-              <Hammer className="h-3.5 w-3.5 text-sky-300" aria-hidden="true" />
-              <span>Atelier</span>
-              <span className="font-telemetry text-[9.5px] text-sky-300/50">K</span>
+              <Users className="h-3.5 w-3.5 text-sky-300" aria-hidden="true" />
+              <span>Flotte</span>
+              <span className="font-telemetry text-[9.5px] text-sky-300/50">L</span>
             </button>
+            {(showAllControls || uiModeMeta.showSystems) && (
+              <>
+                <div className="h-4 w-px bg-sky-300/14" aria-hidden="true" />
+                <button
+                  type="button"
+                  onClick={onOpenSystems}
+                  className={`flex h-9 items-center gap-1.5 rounded-[2px] px-3 text-[12px] font-medium transition-colors whitespace-nowrap ${
+                    combat?.disabledCruiser
+                      ? 'bg-amber-500/18 text-amber-200 hover:bg-amber-500/28'
+                      : combat?.subsystems &&
+                          Object.values(combat.subsystems).some((v) => v <= 75)
+                        ? 'bg-rose-500/14 text-rose-100 hover:bg-rose-500/24'
+                        : 'text-sky-100/90 hover:bg-sky-400/12 hover:text-sky-200'
+                  }`}
+                >
+                  <Cpu
+                    className={`h-3.5 w-3.5 ${
+                      combat?.disabledCruiser
+                        ? 'text-amber-300'
+                        : combat?.subsystems &&
+                            Object.values(combat.subsystems).some((v) => v <= 75)
+                          ? 'text-rose-300'
+                          : 'text-sky-300'
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <span>Systèmes</span>
+                  <span className="font-telemetry text-[9.5px] text-sky-300/50">O</span>
+                </button>
+              </>
+            )}
+            {(showAllControls || uiModeMeta.showRepairBay || repairQueueCount > 0) && (
+              <>
+                <div className="h-4 w-px bg-sky-300/14" aria-hidden="true" />
+                <button
+                  type="button"
+                  onClick={onOpenRepairBay}
+                  className={`flex h-9 items-center gap-1.5 rounded-[2px] px-3 text-[12px] font-medium transition-colors whitespace-nowrap ${
+                    repairQueueCount > 0
+                      ? 'bg-amber-500/14 text-amber-100 hover:bg-amber-500/24'
+                      : 'text-sky-100/90 hover:bg-amber-400/12 hover:text-amber-200'
+                  }`}
+                >
+                  <Hammer
+                    className={`h-3.5 w-3.5 ${repairQueueCount > 0 ? 'text-amber-300' : 'text-sky-300'}`}
+                    aria-hidden="true"
+                  />
+                  <span>Réparations</span>
+                  {repairQueueCount > 0 ? (
+                    <span className="font-telemetry text-[10px] text-amber-200 tabular-nums">
+                      {repairQueueCount}
+                    </span>
+                  ) : (
+                    <span className="font-telemetry text-[9.5px] text-sky-300/50">I</span>
+                  )}
+                </button>
+              </>
+            )}
+            {onOpenEconomy && (showAllControls || uiModeMeta.showMarket) && (
+              <>
+                <div className="h-4 w-px bg-sky-300/14" aria-hidden="true" />
+                <button
+                  type="button"
+                  onClick={onOpenEconomy}
+                  className="flex h-9 items-center gap-1.5 rounded-[2px] px-3 text-[12px] font-medium text-sky-100/90 hover:bg-emerald-400/12 hover:text-emerald-200 transition-colors whitespace-nowrap"
+                >
+                  <Store className="h-3.5 w-3.5 text-emerald-300" aria-hidden="true" />
+                  <span>Marché</span>
+                </button>
+              </>
+            )}
+            {onQuickSwitchShip && (showAllControls || uiModeMeta.showQuickSwitch) && (
+              <>
+                <div className="h-4 w-px bg-sky-300/14" aria-hidden="true" />
+                <button
+                  type="button"
+                  disabled={!canQuickSwitch || Boolean(telemetry.fleetOps?.transferActive)}
+                  onClick={onQuickSwitchShip}
+                  className={`flex h-9 items-center gap-1.5 rounded-[2px] px-3 text-[12px] font-medium transition-colors whitespace-nowrap ${
+                    canQuickSwitch && !telemetry.fleetOps?.transferActive
+                      ? 'text-emerald-100/95 hover:bg-emerald-400/12 hover:text-emerald-200'
+                      : 'text-sky-200/35 cursor-not-allowed'
+                  }`}
+                >
+                  <Rocket className="h-3.5 w-3.5 text-emerald-300" aria-hidden="true" />
+                  <span>Changer</span>
+                  <span className="font-telemetry text-[9.5px] text-sky-300/50">Y</span>
+                </button>
+              </>
+            )}
+            {onToggleCruiserCall &&
+              (showAllControls ||
+                uiModeMeta.showCruiserCall ||
+                telemetry.fleetOps?.cruiserCallPhase === 'charging') && (
+                <>
+                  <div className="h-4 w-px bg-sky-300/14" aria-hidden="true" />
+                  <button
+                    type="button"
+                    onClick={onToggleCruiserCall}
+                    className={`flex h-9 items-center gap-1.5 rounded-[2px] px-3 text-[12px] font-medium transition-colors whitespace-nowrap ${
+                      telemetry.fleetOps?.cruiserCallPhase === 'charging'
+                        ? 'bg-sky-500/20 text-sky-100 hover:bg-rose-500/20 hover:text-rose-100'
+                        : 'text-sky-100/90 hover:bg-sky-400/12 hover:text-sky-200'
+                    }`}
+                  >
+                    <Radio
+                      className={`h-3.5 w-3.5 ${
+                        telemetry.fleetOps?.cruiserCallPhase === 'charging'
+                          ? 'text-amber-300'
+                          : 'text-sky-300'
+                      }`}
+                      aria-hidden="true"
+                    />
+                    <span>
+                      {telemetry.fleetOps?.cruiserCallPhase === 'charging'
+                        ? `Annuler ${Math.ceil(telemetry.fleetOps.cruiserCallRemainingSec)}s`
+                        : 'Croiseur'}
+                    </span>
+                    <span className="font-telemetry text-[9.5px] text-sky-300/50">N</span>
+                  </button>
+                </>
+              )}
+            {(showAllControls || uiModeMeta.showHangar) && (
+              <>
+                <div className="h-4 w-px bg-sky-300/14" aria-hidden="true" />
+                <button
+                  type="button"
+                  onClick={onOpenHangar}
+                  className="flex h-9 items-center gap-1.5 rounded-[2px] px-3 text-[12px] font-medium text-sky-100/90 hover:bg-amber-400/12 hover:text-amber-200 transition-colors whitespace-nowrap"
+                >
+                  <Wrench className="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />
+                  <span>Hangar</span>
+                </button>
+              </>
+            )}
+            {showAllControls && (
+              <>
+                <div className="h-4 w-px bg-sky-300/14" aria-hidden="true" />
+                <button
+                  type="button"
+                  onClick={onOpenFactionsTest}
+                  className="flex h-9 items-center gap-1.5 rounded-[2px] px-3 text-[12px] font-medium text-sky-100/90 hover:bg-sky-400/12 hover:text-sky-200 transition-colors whitespace-nowrap"
+                >
+                  <Swords className="h-3.5 w-3.5 text-sky-300" aria-hidden="true" />
+                  <span>Factions</span>
+                </button>
+                <div className="h-4 w-px bg-sky-300/14" aria-hidden="true" />
+                <button
+                  type="button"
+                  onClick={onOpenNetwork}
+                  className={`flex h-9 items-center gap-1.5 rounded-[2px] px-3 text-[12px] font-medium transition-colors whitespace-nowrap ${
+                    relayConnected
+                      ? 'bg-emerald-400/12 text-emerald-200 hover:bg-emerald-400/20'
+                      : 'text-sky-100/90 hover:bg-sky-400/12 hover:text-white'
+                  }`}
+                >
+                  <Radio
+                    className={`h-3.5 w-3.5 ${relayConnected ? 'text-emerald-300' : 'text-sky-300/60'}`}
+                    aria-hidden="true"
+                  />
+                  <span>Réseau{relayConnected ? ` · ${onlineCount}` : ''}</span>
+                </button>
+              </>
+            )}
             <div className="h-4 w-px bg-sky-300/14" aria-hidden="true" />
             <button
               type="button"
-              onClick={onOpenHangar}
-              className="flex h-9 items-center gap-1.5 rounded-[2px] px-3 text-[12px] font-medium text-sky-100/90 hover:bg-amber-400/12 hover:text-amber-200 transition-colors whitespace-nowrap"
+              onClick={() => setShowAllControls((prev) => !prev)}
+              className="flex h-9 items-center gap-1 rounded-[2px] px-2.5 text-[11px] font-medium text-sky-200/75 hover:bg-sky-400/12 hover:text-sky-50 transition-colors whitespace-nowrap"
+              title="Afficher ou réduire les boutons secondaires"
             >
-              <Wrench className="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />
-              <span>Hangar</span>
-            </button>
-            <div className="h-4 w-px bg-sky-300/14" aria-hidden="true" />
-            <button
-              type="button"
-              onClick={onOpenNetwork}
-              className={`flex h-9 items-center gap-1.5 rounded-[2px] px-3 text-[12px] font-medium transition-colors whitespace-nowrap ${
-                relayConnected
-                  ? 'bg-emerald-400/12 text-emerald-200 hover:bg-emerald-400/20'
-                  : 'text-sky-100/90 hover:bg-sky-400/12 hover:text-white'
-              }`}
-            >
-              <Radio
-                className={`h-3.5 w-3.5 ${relayConnected ? 'text-emerald-300' : 'text-sky-300/60'}`}
-                aria-hidden="true"
-              />
-              <span>Réseau{relayConnected ? ` · ${onlineCount}` : ''}</span>
+              <span>{showAllControls ? 'Essentiel' : 'Tout'}</span>
             </button>
             <div className="h-4 w-px bg-sky-300/20" aria-hidden="true" />
             <button
@@ -1506,6 +2330,78 @@ function FlightHudInner({
             </button>
           </nav>
         </div>
+      )}
+
+      {/* ================= SHORT DISMISSIBLE TUTORIAL CARD (Prompt 21) ================= */}
+      {!hudHidden && !tutorialHidden && !helpOpen && !menuOpen && (
+        <aside
+          className="hud-holo pointer-events-auto absolute z-20 w-[min(320px,calc(100vw-2rem))] rounded-[4px] border border-sky-300/35 bg-[#040B16]/90 p-3 text-sky-100"
+          style={{
+            left: 'var(--hud-edge-l)',
+            bottom: touchControlsVisible ? '7.5rem' : '4.75rem',
+          }}
+          aria-label="Guide rapide"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <div className="font-telemetry text-[10px] uppercase tracking-[0.14em] text-sky-300/80">
+                Guide {tutorialStepIdx + 1}/{SHORT_TUTORIAL_STEPS.length} · Mode {uiModeMeta.label}
+              </div>
+              <div className="mt-0.5 text-[13px] font-semibold text-sky-50">{tutorialStep.title}</div>
+            </div>
+            <button
+              type="button"
+              onClick={dismissTutorial}
+              aria-label="Fermer le guide"
+              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[2px] text-sky-200/70 hover:bg-sky-400/15 hover:text-white"
+            >
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
+          <p className="mt-1.5 text-[11.5px] leading-relaxed text-sky-100/80">{tutorialStep.body}</p>
+          <div className="mt-2 rounded-[2px] border border-sky-300/18 bg-sky-400/8 px-2 py-1 font-telemetry text-[10px] text-sky-200/90">
+            {tutorialStep.inputs}
+          </div>
+          <div className="mt-2.5 flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={dismissTutorial}
+              className="text-[11px] text-sky-200/65 hover:text-sky-50"
+            >
+              Passer
+            </button>
+            <div className="flex items-center gap-1.5">
+              {tutorialStepIdx > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setTutorialStepIdx((idx) => Math.max(0, idx - 1))}
+                  className="rounded-[2px] border border-sky-300/30 px-2 py-1 text-[11px] text-sky-100 hover:bg-sky-400/15"
+                >
+                  Préc.
+                </button>
+              )}
+              {tutorialStepIdx < SHORT_TUTORIAL_STEPS.length - 1 ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setTutorialStepIdx((idx) => Math.min(SHORT_TUTORIAL_STEPS.length - 1, idx + 1))
+                  }
+                  className="rounded-[2px] border border-sky-300/55 bg-sky-400/20 px-2.5 py-1 text-[11px] font-medium text-sky-50 hover:bg-sky-400/30"
+                >
+                  Suivant
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={dismissTutorial}
+                  className="rounded-[2px] border border-emerald-300/60 bg-emerald-500/20 px-2.5 py-1 text-[11px] font-medium text-emerald-50 hover:bg-emerald-500/30"
+                >
+                  Terminer
+                </button>
+              )}
+            </div>
+          </div>
+        </aside>
       )}
 
       {/* ================= QUICK CONTROLS REFERENCE POPOVER ================= */}
@@ -1606,10 +2502,20 @@ function FlightHudInner({
                   </span>
                 </div>
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-sky-100/80">Carte / Atelier</span>
+                  <span className="text-sky-100/80">Carte / Atelier / Flotte / Systèmes / Rép.</span>
                   <span className="flex gap-1">
                     <KeyCap>M</KeyCap>
                     <KeyCap>K</KeyCap>
+                    <KeyCap>L</KeyCap>
+                    <KeyCap>O</KeyCap>
+                    <KeyCap>I</KeyCap>
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sky-100/80">Changer de vaisseau / Croiseur</span>
+                  <span className="flex gap-1">
+                    <KeyCap>Y</KeyCap>
+                    <KeyCap>N</KeyCap>
                   </span>
                 </div>
                 <div className="flex items-center justify-between gap-2">
@@ -1617,6 +2523,19 @@ function FlightHudInner({
                   <KeyCap>H</KeyCap>
                 </div>
               </div>
+            </div>
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-sky-300/18 pt-3 text-[11px] text-sky-200/80">
+              <div className="flex items-center gap-1.5">
+                <Smartphone className="h-3.5 w-3.5 text-sky-300" aria-hidden="true" />
+                <span>Mobile / Tactile : joystick de vol à gauche, tir et missiles à droite, actions en haut.</span>
+              </div>
+              <button
+                type="button"
+                onClick={replayTutorial}
+                className="rounded-[2px] border border-sky-300/40 bg-sky-400/12 px-2.5 py-1 text-[11px] font-medium text-sky-100 hover:bg-sky-400/22"
+              >
+                Revoir le guide
+              </button>
             </div>
           </div>
         </div>
@@ -1970,6 +2889,146 @@ function FlightHudInner({
                       </div>
                     )}
                   </div>
+
+                  {/* WebXR seated cockpit & anti-motion-sickness comfort options */}
+                  {onToggleWebXr && (
+                    <div className="mt-3.5 rounded-[2px] border border-sky-300/20 bg-sky-950/28 p-2.5">
+                      {(() => {
+                        const xr = telemetry.webXr;
+                        const comfort = xr?.comfort ?? DEFAULT_VR_COMFORT_SETTINGS;
+                        const xrSupported = Boolean(xr?.supported);
+                        const xrActive = Boolean(xr?.active);
+                        return (
+                          <>
+                            <div className="mb-2 flex items-baseline justify-between gap-2">
+                              <span className="font-display text-[11px] font-semibold tracking-[0.12em] uppercase text-sky-300/85">
+                                Réalité virtuelle (WebXR)
+                              </span>
+                              <span
+                                className={`text-[11px] ${
+                                  xrActive
+                                    ? 'text-emerald-300'
+                                    : xrSupported
+                                      ? 'text-sky-200/75'
+                                      : 'text-sky-200/50'
+                                }`}
+                              >
+                                {xr?.statusLabel ?? 'Vérification…'}
+                              </span>
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-1.5">
+                              <button
+                                type="button"
+                                disabled={!xrSupported && !xrActive}
+                                onClick={onToggleWebXr}
+                                className={`flex min-h-[38px] items-center justify-center gap-1.5 rounded-[2px] border px-2 text-xs font-medium transition-colors whitespace-nowrap disabled:opacity-40 ${
+                                  xrActive
+                                    ? 'border-emerald-300/70 bg-emerald-400/20 text-emerald-50'
+                                    : 'border-sky-300/45 bg-sky-400/12 text-sky-100 hover:bg-sky-400/22'
+                                }`}
+                              >
+                                <Eye className="h-3.5 w-3.5 shrink-0 text-sky-300" aria-hidden="true" />
+                                <span>{xrActive ? 'Quitter la VR' : 'Cockpit VR'}</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                disabled={!xrActive}
+                                onClick={() => onRecenterWebXr?.()}
+                                className="holo-card flex min-h-[38px] items-center justify-center gap-1.5 rounded-[2px] px-2 text-xs font-medium text-sky-100/85 hover:text-white disabled:opacity-40 whitespace-nowrap"
+                              >
+                                <RotateCcw className="h-3.5 w-3.5 shrink-0 text-sky-300" aria-hidden="true" />
+                                <span>Recentrer siège</span>
+                              </button>
+                            </div>
+
+                            {onUpdateVrComfort && (
+                              <div className="mt-2.5 space-y-2 border-t border-sky-300/14 pt-2">
+                                <div className="flex items-center justify-between gap-2 text-[11px] text-sky-100/85">
+                                  <span>Vignette anti-cinétose</span>
+                                  <div className="grid grid-cols-3 gap-1" role="group" aria-label="Vignette VR">
+                                    {(
+                                      [
+                                        { id: 'off', label: 'Aucune' },
+                                        { id: 'light', label: 'Légère' },
+                                        { id: 'strong', label: 'Forte' },
+                                      ] as const
+                                    ).map((v) => {
+                                      const sel = comfort.vignetteLevel === v.id;
+                                      return (
+                                        <button
+                                          key={v.id}
+                                          type="button"
+                                          aria-pressed={sel}
+                                          onClick={() => onUpdateVrComfort({ vignetteLevel: v.id })}
+                                          className={`rounded-[2px] border px-2 py-1 text-[10.5px] font-medium transition-colors ${
+                                            sel
+                                              ? 'border-sky-300/70 bg-sky-400/22 text-sky-50'
+                                              : 'border-sky-300/18 bg-sky-950/35 text-sky-200/70 hover:text-white'
+                                          }`}
+                                        >
+                                          {v.label}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+
+                                <div className="grid grid-cols-2 gap-1.5">
+                                  {(
+                                    [
+                                      {
+                                        key: 'horizonLock',
+                                        label: 'Horizon stabilisé',
+                                        val: comfort.horizonLock,
+                                      },
+                                      {
+                                        key: 'snapTurn',
+                                        label: 'Rotation 30°',
+                                        val: comfort.snapTurn,
+                                      },
+                                      {
+                                        key: 'cockpitFrame',
+                                        label: 'Cadre cockpit',
+                                        val: comfort.cockpitFrame,
+                                      },
+                                      {
+                                        key: 'reduceMotionFx',
+                                        label: 'Sans secousses',
+                                        val: comfort.reduceMotionFx,
+                                      },
+                                    ] as const
+                                  ).map((item) => (
+                                    <button
+                                      key={item.key}
+                                      type="button"
+                                      aria-pressed={item.val}
+                                      onClick={() => onUpdateVrComfort({ [item.key]: !item.val })}
+                                      className={`flex min-h-[34px] items-center justify-between gap-1.5 rounded-[2px] border px-2 text-[11px] font-medium transition-colors ${
+                                        item.val
+                                          ? 'border-sky-300/60 bg-sky-400/16 text-sky-50'
+                                          : 'border-sky-300/18 bg-sky-950/30 text-sky-200/65 hover:text-white'
+                                      }`}
+                                    >
+                                      <span className="truncate">{item.label}</span>
+                                      <span className="font-telemetry text-[10px] text-sky-200/80">
+                                        {item.val ? 'ON' : 'OFF'}
+                                      </span>
+                                    </button>
+                                  ))}
+                                </div>
+
+                                <p className="text-[10px] leading-snug text-sky-200/55">
+                                  Manettes : stick gauche poussée/dérive, stick droit visée, gâchettes boost &amp; tir, poignées frein &amp; missile.
+                                </p>
+                              </div>
+                            )}
+                          </>
+                        );
+                      })()}
+                    </div>
+                  )}
                 </div>
 
                 <div className="holo-hairline my-4" />
@@ -2026,6 +3085,100 @@ function FlightHudInner({
                     >
                       <Shield className="h-3.5 w-3.5 shrink-0 text-sky-300" aria-hidden="true" />
                       <span>Atelier</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onOpenFleet();
+                        setMenuOpen(false);
+                      }}
+                      className="flex min-h-[42px] items-center justify-center gap-2 rounded-[2px] border border-sky-300/45 bg-sky-400/12 px-3 text-xs font-medium text-sky-50 hover:bg-sky-400/22 transition-colors whitespace-nowrap"
+                    >
+                      <Users className="h-3.5 w-3.5 shrink-0 text-sky-300" aria-hidden="true" />
+                      <span>Flotte</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onOpenSystems();
+                        setMenuOpen(false);
+                      }}
+                      className="flex min-h-[42px] items-center justify-center gap-2 rounded-[2px] border border-sky-300/45 bg-sky-400/12 px-3 text-xs font-medium text-sky-50 hover:bg-sky-400/22 transition-colors whitespace-nowrap"
+                    >
+                      <Cpu className="h-3.5 w-3.5 shrink-0 text-sky-300" aria-hidden="true" />
+                      <span>Systèmes</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onOpenRepairBay();
+                        setMenuOpen(false);
+                      }}
+                      className={`flex min-h-[42px] items-center justify-center gap-2 rounded-[2px] border px-3 text-xs font-medium transition-colors whitespace-nowrap ${
+                        repairQueueCount > 0
+                          ? 'border-amber-300/55 bg-amber-500/16 text-amber-100 hover:bg-amber-500/26'
+                          : 'border-sky-300/45 bg-sky-400/12 text-sky-50 hover:bg-sky-400/22'
+                      }`}
+                    >
+                      <Hammer
+                        className={`h-3.5 w-3.5 shrink-0 ${repairQueueCount > 0 ? 'text-amber-300' : 'text-sky-300'}`}
+                        aria-hidden="true"
+                      />
+                      <span>
+                        {repairQueueCount > 0 ? `Réparations (${repairQueueCount})` : 'Réparations'}
+                      </span>
+                    </button>
+
+                    {onQuickSwitchShip && (
+                      <button
+                        type="button"
+                        disabled={!canQuickSwitch}
+                        onClick={() => {
+                          onQuickSwitchShip();
+                          setMenuOpen(false);
+                        }}
+                        className="flex min-h-[42px] items-center justify-center gap-2 rounded-[2px] border border-emerald-300/45 bg-emerald-400/12 px-3 text-xs font-medium text-emerald-50 disabled:opacity-40 whitespace-nowrap"
+                      >
+                        <Rocket className="h-3.5 w-3.5 shrink-0 text-emerald-300" aria-hidden="true" />
+                        <span>Changer</span>
+                      </button>
+                    )}
+
+                    {onToggleCruiserCall && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onToggleCruiserCall();
+                          setMenuOpen(false);
+                        }}
+                        className={`flex min-h-[42px] items-center justify-center gap-2 rounded-[2px] border px-3 text-xs font-medium whitespace-nowrap ${
+                          telemetry.fleetOps?.cruiserCallPhase === 'charging'
+                            ? 'border-amber-300/55 bg-amber-500/16 text-amber-100'
+                            : 'border-sky-300/45 bg-sky-400/12 text-sky-50'
+                        }`}
+                      >
+                        <Radio className="h-3.5 w-3.5 shrink-0 text-sky-300" aria-hidden="true" />
+                        <span>
+                          {telemetry.fleetOps?.cruiserCallPhase === 'charging'
+                            ? `Annuler (${Math.ceil(telemetry.fleetOps.cruiserCallRemainingSec)}s)`
+                            : 'Croiseur'}
+                        </span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onOpenFactionsTest();
+                        setMenuOpen(false);
+                      }}
+                      className="flex min-h-[42px] items-center justify-center gap-2 rounded-[2px] border border-sky-300/40 bg-sky-400/10 px-3 text-xs font-medium text-sky-100 hover:bg-sky-400/20 transition-colors whitespace-nowrap"
+                    >
+                      <Swords className="h-3.5 w-3.5 shrink-0 text-sky-300" aria-hidden="true" />
+                      <span>Factions</span>
                     </button>
 
                     <button

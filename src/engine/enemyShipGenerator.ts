@@ -1,12 +1,23 @@
 /**
- * Deterministic Procedural Enemy Spacecraft Blueprint Generator.
+ * Deterministic Procedural Faction & Enemy Spacecraft Blueprint Generator.
  *
- * Generates genuine player-grade CustomShipBlueprints with richer multi-variant 3-axis
- * silhouettes per class (corsair, corvette, cruiser, aerial_fighter, aerial_drone) and
- * 6 distinct faction liveries, built with the same sculpted aerospace engine
- * (`buildCustomSpacecraft`) used for the player's Hangar ships.
+ * Defines 3 distinct factions — Rebelles, Empire central, Pirates — each with:
+ * - Visual livery palette (primary, armor, accent, thruster tint, shield & weapon colors)
+ * - Recognizable hull form language (modular swept, monolithic wedge, jagged raider)
+ * - Distinct combat doctrine & stat profile
  *
- * Zero Math.random() anywhere.
+ * Supports 8 full ship classes:
+ * - fighter     (Chasseur)
+ * - bomber      (Bombardier)
+ * - corvette    (Corvette)
+ * - frigate     (Frégate)
+ * - cruiser     (Croiseur)
+ * - carrier     (Porte-vaisseaux)
+ * - destroyer   (Destroyer)
+ * - dreadnought (Cuirassé)
+ *
+ * Also preserves backward-compatible EnemyArch aliases ('corsair', 'aerial_fighter', 'aerial_drone')
+ * used by CombatWorld. Zero Math.random() anywhere.
  */
 
 import {
@@ -18,18 +29,45 @@ import {
 } from './shipBlueprint';
 import { hashInt } from './hash';
 
-export type EnemyArch = 'corsair' | 'corvette' | 'cruiser' | 'aerial_fighter' | 'aerial_drone';
-export type EnemyFactionId =
-  | 'crimson_corsairs'
-  | 'amber_syndicate'
-  | 'sky_guard'
-  | 'phantom_wing'
-  | 'emerald_legion'
-  | 'obsidian_fleet';
+export type FactionId = 'rebels' | 'central_empire' | 'pirates';
+export type EnemyFactionId = FactionId;
+
+export type ShipClassId =
+  | 'fighter'
+  | 'bomber'
+  | 'corvette'
+  | 'frigate'
+  | 'cruiser'
+  | 'carrier'
+  | 'destroyer'
+  | 'dreadnought';
+
+export type EnemyArch = ShipClassId | 'corsair' | 'aerial_fighter' | 'aerial_drone';
+
+export type FactionHullStyle = 'sleek_modular' | 'monolithic_wedge' | 'jagged_raider';
+export type CombatDoctrineId = 'hit_and_run' | 'disciplined_line' | 'swarm_ambush';
+
+export interface FactionCombatStyle {
+  id: CombatDoctrineId;
+  label: string;
+  formation: string;
+  summary: string;
+  preferredRangeM: number;
+  speedMult: number;
+  turnMult: number;
+  fireRateMult: number;
+  damageMult: number;
+  shieldMult: number;
+  hullMult: number;
+  aggression: number; // 0..1
+}
 
 export interface EnemyFactionTheme {
-  id: EnemyFactionId;
+  id: FactionId;
   label: string;
+  tagline: string;
+  hullStyle: FactionHullStyle;
+  hullStyleLabel: string;
   primaryColor: string;
   armorColor: string;
   accentColor: string;
@@ -37,76 +75,309 @@ export interface EnemyFactionTheme {
   shieldColorHex: number;
   boltColorHex: number;
   hudColorHex: string;
+  liveryPatterns: readonly number[];
+  preferredFinishes: readonly number[];
+  wearRange: readonly [number, number];
+  combatStyle: FactionCombatStyle;
 }
 
-export const ENEMY_FACTIONS: Record<EnemyFactionId, EnemyFactionTheme> = {
-  crimson_corsairs: {
-    id: 'crimson_corsairs',
-    label: 'Corsaires Pourpre',
-    primaryColor: '#606D82',
-    armorColor: '#B4C0D4',
-    accentColor: '#FF4757',
+export interface ShipClassSpec {
+  id: ShipClassId;
+  label: string;
+  role: string;
+  gridSize: number;
+  scaleRange: readonly [number, number];
+  approxLengthRangeM: readonly [number, number];
+  isCapital: boolean;
+  isCarrier: boolean;
+  baseHull: number;
+  baseShield: number;
+  baseSpeed: number;
+  baseFirepower: number;
+}
+
+export interface GeneratedShipCombatProfile {
+  hull: number;
+  shield: number;
+  maxSpeed: number;
+  firepower: number;
+  preferredRangeM: number;
+  doctrineLabel: string;
+  formation: string;
+}
+
+export interface GeneratedEnemyShipSpec {
+  blueprint: CustomShipBlueprint;
+  faction: EnemyFactionTheme;
+  shipClass: ShipClassId;
+  classSpec: ShipClassSpec;
+  displayName: string;
+  combatProfile: GeneratedShipCombatProfile;
+}
+
+export const FACTION_ORDER: readonly FactionId[] = ['rebels', 'central_empire', 'pirates'];
+
+export const SHIP_CLASS_ORDER: readonly ShipClassId[] = [
+  'fighter',
+  'bomber',
+  'corvette',
+  'frigate',
+  'cruiser',
+  'carrier',
+  'destroyer',
+  'dreadnought',
+];
+
+export const SHIP_CLASSES: Record<ShipClassId, ShipClassSpec> = {
+  fighter: {
+    id: 'fighter',
+    label: 'Chasseur',
+    role: 'Interception & chasse aux bombardiers',
+    gridSize: SHIP_GRID,
+    scaleRange: [1.18, 1.44],
+    approxLengthRangeM: [16, 22],
+    isCapital: false,
+    isCarrier: false,
+    baseHull: 85,
+    baseShield: 65,
+    baseSpeed: 122,
+    baseFirepower: 28,
+  },
+  bomber: {
+    id: 'bomber',
+    label: 'Bombardier',
+    role: 'Frappe lourde anti-cuirassé',
+    gridSize: SHIP_GRID,
+    scaleRange: [1.55, 1.88],
+    approxLengthRangeM: [24, 32],
+    isCapital: false,
+    isCarrier: false,
+    baseHull: 145,
+    baseShield: 95,
+    baseSpeed: 90,
+    baseFirepower: 72,
+  },
+  corvette: {
+    id: 'corvette',
+    label: 'Corvette',
+    role: 'Escorte rapide & attaque de flanc',
+    gridSize: SHIP_GRID,
+    scaleRange: [1.95, 2.48],
+    approxLengthRangeM: [34, 46],
+    isCapital: false,
+    isCarrier: false,
+    baseHull: 240,
+    baseShield: 190,
+    baseSpeed: 84,
+    baseFirepower: 56,
+  },
+  frigate: {
+    id: 'frigate',
+    label: 'Frégate',
+    role: 'Escorte rapprochée & défense anti-bombardiers',
+    gridSize: 26,
+    scaleRange: [3.4, 4.3],
+    approxLengthRangeM: [68, 92],
+    isCapital: false,
+    isCarrier: false,
+    baseHull: 560,
+    baseShield: 460,
+    baseSpeed: 60,
+    baseFirepower: 108,
+  },
+  cruiser: {
+    id: 'cruiser',
+    label: 'Croiseur',
+    role: 'Vaisseau-mère, hangars & commandement',
+    gridSize: 30,
+    scaleRange: [7.6, 9.6],
+    approxLengthRangeM: [155, 210],
+    isCapital: true,
+    isCarrier: true,
+    baseHull: 1850,
+    baseShield: 1550,
+    baseSpeed: 36,
+    baseFirepower: 220,
+  },
+  carrier: {
+    id: 'carrier',
+    label: 'Porte-vaisseaux',
+    role: 'Projection massive de chasseurs & bombardiers',
+    gridSize: 32,
+    scaleRange: [9.8, 11.8],
+    approxLengthRangeM: [215, 285],
+    isCapital: true,
+    isCarrier: true,
+    baseHull: 2450,
+    baseShield: 1850,
+    baseSpeed: 26,
+    baseFirepower: 180,
+  },
+  destroyer: {
+    id: 'destroyer',
+    label: 'Destroyer',
+    role: 'Ligne de bataille & artillerie lourde',
+    gridSize: 32,
+    scaleRange: [10.4, 12.6],
+    approxLengthRangeM: [230, 300],
+    isCapital: true,
+    isCarrier: false,
+    baseHull: 2650,
+    baseShield: 1950,
+    baseSpeed: 28,
+    baseFirepower: 330,
+  },
+  dreadnought: {
+    id: 'dreadnought',
+    label: 'Cuirassé',
+    role: 'Forteresse de ligne & blindage extrême',
+    gridSize: 32,
+    scaleRange: [12.4, 14.8],
+    approxLengthRangeM: [290, 380],
+    isCapital: true,
+    isCarrier: false,
+    baseHull: 3900,
+    baseShield: 2900,
+    baseSpeed: 20,
+    baseFirepower: 440,
+  },
+};
+
+/**
+ * Deterministic rock-paper-scissors combat counter multiplier (Prompt 17):
+ * - Bombardier fort contre cuirassé (1.85×) & capitaux lourds (1.45×)
+ * - Chasseur fort contre bombardier (1.75×), faible contre cuirassé (0.75×)
+ * - Frégate d'escorte efficace contre chasseurs/bombardiers (1.35×)
+ */
+export function resolveClassCounterMultiplier(
+  attacker: EnemyArch,
+  defender: EnemyArch,
+): number {
+  const atk = resolveShipClass(attacker);
+  const def = resolveShipClass(defender);
+  if (atk === 'bomber') {
+    if (def === 'dreadnought') return 1.85;
+    if (def === 'destroyer' || def === 'cruiser' || def === 'carrier') return 1.45;
+    if (def === 'fighter') return 0.72;
+  }
+  if (atk === 'fighter') {
+    if (def === 'bomber') return 1.75;
+    if (def === 'dreadnought') return 0.75;
+  }
+  if (atk === 'frigate') {
+    if (def === 'bomber' || def === 'fighter') return 1.35;
+  }
+  if (atk === 'dreadnought') {
+    if (def === 'cruiser' || def === 'destroyer' || def === 'carrier') return 1.25;
+  }
+  return 1.0;
+}
+
+export const COUNTER_TRIANGLE_SUMMARY: readonly string[] = [
+  'Bombardier → fort contre Cuirassé (×1,85)',
+  'Chasseur → fort contre Bombardier (×1,75)',
+  'Frégate → escorte anti-chasseurs/bombardiers (×1,35)',
+];
+
+export const ENEMY_FACTIONS: Record<FactionId, EnemyFactionTheme> = {
+  rebels: {
+    id: 'rebels',
+    label: 'Rebelles',
+    tagline: 'Flotte libre et modulaire, bâtie pour la vitesse et les raids précis.',
+    hullStyle: 'sleek_modular',
+    hullStyleLabel: 'Coque effilée modulaire · ailes en flèche',
+    primaryColor: '#566A82',
+    armorColor: '#C9D5E3',
+    accentColor: '#38BDF8',
+    thrusterTintIndex: 1, // Ion cyan
+    shieldColorHex: 0x38bdf8,
+    boltColorHex: 0x38bdf8,
+    hudColorHex: '#38BDF8',
+    liveryPatterns: [1, 2, 5],
+    preferredFinishes: [1, 3],
+    wearRange: [4, 8],
+    combatStyle: {
+      id: 'hit_and_run',
+      label: 'Harcèlement rapide',
+      formation: 'Escadrilles mobiles',
+      summary: 'Passes rapides à moyenne portée, esquives actives et retrait dès que le bouclier faiblit.',
+      preferredRangeM: 640,
+      speedMult: 1.14,
+      turnMult: 1.16,
+      fireRateMult: 1.04,
+      damageMult: 0.98,
+      shieldMult: 1.06,
+      hullMult: 0.94,
+      aggression: 0.68,
+    },
+  },
+  central_empire: {
+    id: 'central_empire',
+    label: 'Empire central',
+    tagline: 'Marine régulière aux coques géométriques massives et au feu discipliné.',
+    hullStyle: 'monolithic_wedge',
+    hullStyleLabel: 'Coin blindé symétrique · ponts en gradins',
+    primaryColor: '#343D4D',
+    armorColor: '#D6DFEB',
+    accentColor: '#F59E0B',
+    thrusterTintIndex: 0, // Ambre fusion
+    shieldColorHex: 0xf59e0b,
+    boltColorHex: 0xfbbf24,
+    hudColorHex: '#F59E0B',
+    liveryPatterns: [0, 3, 6],
+    preferredFinishes: [1, 2],
+    wearRange: [1, 4],
+    combatStyle: {
+      id: 'disciplined_line',
+      label: 'Ligne de tir disciplinée',
+      formation: 'Phalange ordonnée',
+      summary: 'Maintient sa distance, verrouille le secteur par salves régulières et encaisse derrière ses boucliers.',
+      preferredRangeM: 860,
+      speedMult: 0.92,
+      turnMult: 0.92,
+      fireRateMult: 1.08,
+      damageMult: 1.06,
+      shieldMult: 1.2,
+      hullMult: 1.14,
+      aggression: 0.74,
+    },
+  },
+  pirates: {
+    id: 'pirates',
+    label: 'Pirates',
+    tagline: 'Coques rapiécées et surarmées conçues pour l’abordage et le pillage.',
+    hullStyle: 'jagged_raider',
+    hullStyleLabel: 'Proue en pinces · ailes inversées et nacelles armées',
+    primaryColor: '#544347',
+    armorColor: '#A39087',
+    accentColor: '#EF4444',
     thrusterTintIndex: 4, // Pourpre solaire
     shieldColorHex: 0xf43f5e,
     boltColorHex: 0xef4444,
     hudColorHex: '#EF4444',
-  },
-  amber_syndicate: {
-    id: 'amber_syndicate',
-    label: 'Syndicat Ambre',
-    primaryColor: '#6B5A49',
-    armorColor: '#B59B7E',
-    accentColor: '#FBBF24',
-    thrusterTintIndex: 0, // Ambre fusion
-    shieldColorHex: 0xf59e0b,
-    boltColorHex: 0xf97316,
-    hudColorHex: '#F59E0B',
-  },
-  sky_guard: {
-    id: 'sky_guard',
-    label: 'Garde Atmosphérique',
-    primaryColor: '#4D6785',
-    armorColor: '#95B2D4',
-    accentColor: '#38BDF8',
-    thrusterTintIndex: 1, // Ion cyan
-    shieldColorHex: 0x38bdf8,
-    boltColorHex: 0xf97316,
-    hudColorHex: '#F97316',
-  },
-  phantom_wing: {
-    id: 'phantom_wing',
-    label: 'Escadre Fantôme',
-    primaryColor: '#4A3E73',
-    armorColor: '#8B79C2',
-    accentColor: '#C4B5FD',
-    thrusterTintIndex: 3, // Violet nébuleux
-    shieldColorHex: 0xa78bfa,
-    boltColorHex: 0xc084fc,
-    hudColorHex: '#A855F7',
-  },
-  emerald_legion: {
-    id: 'emerald_legion',
-    label: 'Légion Émeraude',
-    primaryColor: '#2E5450',
-    armorColor: '#67A89E',
-    accentColor: '#2DD4BF',
-    thrusterTintIndex: 2, // Plasma émeraude
-    shieldColorHex: 0x2dd4bf,
-    boltColorHex: 0x34d399,
-    hudColorHex: '#14B8A6',
-  },
-  obsidian_fleet: {
-    id: 'obsidian_fleet',
-    label: 'Flotte Obsidienne',
-    primaryColor: '#3E4759',
-    armorColor: '#8895AA',
-    accentColor: '#FB7185',
-    thrusterTintIndex: 4, // Pourpre solaire
-    shieldColorHex: 0xfb7185,
-    boltColorHex: 0xf43f5e,
-    hudColorHex: '#F43F5E',
+    liveryPatterns: [2, 4, 7],
+    preferredFinishes: [0, 3],
+    wearRange: [7, 12],
+    combatStyle: {
+      id: 'swarm_ambush',
+      label: 'Assaut rapproché',
+      formation: 'Meute opportuniste',
+      summary: 'Fonce au contact pour saturer la cible à bout portant, quitte à sacrifier ses boucliers légers.',
+      preferredRangeM: 430,
+      speedMult: 1.08,
+      turnMult: 1.06,
+      fireRateMult: 1.12,
+      damageMult: 1.15,
+      shieldMult: 0.84,
+      hullMult: 1.08,
+      aggression: 0.93,
+    },
   },
 };
+
+export const FACTION_LIST: readonly EnemyFactionTheme[] = FACTION_ORDER.map(
+  (id) => ENEMY_FACTIONS[id],
+);
 
 class LocalRng {
   private s: number;
@@ -171,307 +442,539 @@ function fillSideCol(
   }
 }
 
-export function pickEnemyFaction(arch: EnemyArch, seed: number): EnemyFactionTheme {
-  const rng = new LocalRng(hashInt(seed ^ 0x51f2a9));
-  if (arch === 'aerial_fighter' || arch === 'aerial_drone') {
-    const roll = rng.next();
-    if (roll < 0.52) return ENEMY_FACTIONS.sky_guard;
-    if (roll < 0.80) return ENEMY_FACTIONS.amber_syndicate;
-    return ENEMY_FACTIONS.emerald_legion;
+export function resolveShipClass(arch: EnemyArch): ShipClassId {
+  if (arch === 'corsair' || arch === 'aerial_fighter' || arch === 'aerial_drone') {
+    return 'fighter';
   }
-  if (arch === 'cruiser') {
-    return rng.pick([
-      ENEMY_FACTIONS.obsidian_fleet,
-      ENEMY_FACTIONS.crimson_corsairs,
-      ENEMY_FACTIONS.amber_syndicate,
-      ENEMY_FACTIONS.phantom_wing,
-      ENEMY_FACTIONS.emerald_legion,
-    ]);
-  }
-  const roll = rng.next();
-  if (roll < 0.28) return ENEMY_FACTIONS.crimson_corsairs;
-  if (roll < 0.50) return ENEMY_FACTIONS.amber_syndicate;
-  if (roll < 0.70) return ENEMY_FACTIONS.phantom_wing;
-  if (roll < 0.86) return ENEMY_FACTIONS.emerald_legion;
-  return ENEMY_FACTIONS.obsidian_fleet;
+  return arch;
 }
 
 /**
- * Procedurally sculpts a unique, cohesive 3-axis CustomShipBlueprint for an AI enemy.
- * Cruisers use a 30×30 grid and gigantic scale (7.5–10.2×) with rotating 360° turrets.
+ * Picks a hostile faction for combat encounters (the player belongs to the Rebelles).
+ * Empire central dominates heavy/atmospheric patrols; Pirates dominate raids and skirmishes.
+ */
+export function pickEnemyFaction(arch: EnemyArch, seed: number): EnemyFactionTheme {
+  const rng = new LocalRng(hashInt(seed ^ 0x51f2a9));
+  if (arch === 'aerial_fighter' || arch === 'aerial_drone') {
+    return rng.next() < 0.68 ? ENEMY_FACTIONS.central_empire : ENEMY_FACTIONS.pirates;
+  }
+  if (
+    arch === 'cruiser' ||
+    arch === 'carrier' ||
+    arch === 'destroyer' ||
+    arch === 'dreadnought' ||
+    arch === 'frigate'
+  ) {
+    return rng.next() < 0.62 ? ENEMY_FACTIONS.central_empire : ENEMY_FACTIONS.pirates;
+  }
+  return rng.next() < 0.56 ? ENEMY_FACTIONS.pirates : ENEMY_FACTIONS.central_empire;
+}
+
+// --- Per-class, faction-shaped 3-axis silhouette sculptors ---
+
+function sculptFighterHull(
+  top: boolean[],
+  side: boolean[],
+  front: boolean[],
+  gSize: number,
+  faction: EnemyFactionTheme,
+  arch: EnemyArch,
+  rng: LocalRng,
+): { cockpitStyle: number; hullSmooth: number } {
+  const gHalf = Math.floor(gSize / 2);
+  const variant = rng.int(0, 1);
+
+  if (arch === 'aerial_drone') {
+    const wingSpan = rng.range(8.2, 10.4);
+    for (let z = 3; z <= 19; z++) {
+      const t = (z - 3) / 16;
+      if (faction.hullStyle === 'monolithic_wedge') {
+        const env = t < 0.62 ? t / 0.62 : (1 - t) / 0.38;
+        fillSymSpan(top, z, 0, 1.3 + env * (wingSpan - 1.3), gSize);
+      } else if (faction.hullStyle === 'jagged_raider') {
+        if (z < 10) fillSymSpan(top, z, 2.0, 4.4, gSize);
+        else fillSymSpan(top, z, 0, Math.min(wingSpan, 2.8 + (1 - Math.abs(t - 0.62) * 2) * 7.2), gSize);
+      } else {
+        const outer = Math.min(wingSpan, 1.4 + t * (wingSpan + 1.1));
+        const inner = z > 12 ? (z - 12) * 1.1 : 0;
+        if (outer >= inner) fillSymSpan(top, z, inner, outer, gSize);
+      }
+      const thick = Math.sin(t * Math.PI);
+      fillSideCol(side, z, 11 - thick * 2.1, 13 + thick * 1.8, gSize);
+    }
+    for (let y = 9; y <= 14; y++) {
+      fillSymSpan(front, y, 0, y >= 11 && y <= 12 ? wingSpan : 3.2, gSize);
+    }
+    return { cockpitStyle: 3, hullSmooth: 2 };
+  }
+
+  const noseZ = 1;
+  const tailZ = gSize - 2;
+  const wingSpan = rng.range(9.2, 11.4);
+
+  for (let z = noseZ; z <= tailZ; z++) {
+    const t = (z - noseZ) / Math.max(1, tailZ - noseZ);
+
+    if (faction.hullStyle === 'sleek_modular') {
+      // Rebelles: needle nose, swept wings + canards or twin sleek engine booms
+      const bodyW = t < 0.24 ? 0.6 + t * 5.8 : t > 0.85 ? 2.1 : 2.0 + Math.sin(t * Math.PI) * 0.8;
+      fillSymSpan(top, z, 0, bodyW, gSize);
+      if (variant === 0) {
+        if (z >= 5 && z <= 7) fillSymSpan(top, z, 0, 4.4, gSize); // front canards
+        if (z >= 10 && z <= 19) {
+          const wt = (z - 10) / 9;
+          fillSymSpan(top, z, 0, bodyW + (wingSpan - bodyW) * Math.pow(wt, 0.72), gSize);
+        }
+      } else {
+        // Twin slim wing-pod interceptor
+        if (z >= 9 && z <= 18) {
+          const wt = (z - 9) / 9;
+          fillSymSpan(top, z, 0, bodyW + (wingSpan - bodyW) * Math.sin(wt * Math.PI * 0.9), gSize);
+        }
+        if (z >= 15 && z <= 21) fillSymSpan(top, z, 3.6, 5.2, gSize);
+      }
+      const topY = t < 0.18 ? 11 : t > 0.28 && t < 0.56 ? 8.2 : t > 0.82 ? 7.6 : 9.8;
+      fillSideCol(side, z, topY, 13.8, gSize);
+    } else if (faction.hullStyle === 'monolithic_wedge') {
+      // Empire central: crisp angular delta/dagger or hexagonal twin-fin patrol fighter
+      if (variant === 0) {
+        const env = t < 0.78 ? Math.pow(t / 0.78, 0.92) : (1 - t) / 0.22;
+        fillSymSpan(top, z, 0, 1.0 + env * (wingSpan - 1.0), gSize);
+      } else {
+        const core = 1.4 + t * 2.4;
+        fillSymSpan(top, z, 0, core, gSize);
+        if (z >= 7 && z <= 19) {
+          fillSymSpan(top, z, Math.max(core, 7.0), Math.min(gHalf - 1, wingSpan), gSize);
+          if (z >= 11 && z <= 15) fillSymSpan(top, z, 0, Math.min(gHalf - 1, wingSpan), gSize);
+        }
+      }
+      const topY = t < 0.18 ? 10.6 : t > 0.35 && t < 0.7 ? 8.0 : 9.4;
+      fillSideCol(side, z, topY, 14.4, gSize);
+    } else {
+      // Pirates: split forward fangs + forward-swept scythe blades or heavy outboard gun pods
+      const bodyW = t < 0.22 ? 1.1 + t * 7.2 : 2.6 + Math.sin(t * Math.PI) * 1.1;
+      if (z < noseZ + 5) {
+        fillSymSpan(top, z, 1.6, 3.6, gSize); // twin forward prongs
+      } else {
+        fillSymSpan(top, z, 0, bodyW, gSize);
+      }
+      if (variant === 0) {
+        if (z >= 6 && z <= 17) {
+          const wt = 1 - (z - 6) / 11; // forward-swept scythe
+          fillSymSpan(top, z, 0, bodyW + (wingSpan - bodyW) * (0.32 + 0.68 * Math.pow(wt, 0.75)), gSize);
+        }
+      } else {
+        if (z >= 8 && z <= 20) fillSymSpan(top, z, 5.8, wingSpan * 0.94, gSize);
+        if (z >= 11 && z <= 14) fillSymSpan(top, z, 0, wingSpan * 0.94, gSize);
+      }
+      const topY = t < 0.2 ? 10.2 : t > 0.32 && t < 0.6 ? 7.8 : 9.2;
+      fillSideCol(side, z, topY, 14.8, gSize);
+    }
+  }
+
+  for (let y = 8; y <= 15; y++) {
+    const isWingBand = y >= 10 && y <= 13;
+    const span = isWingBand ? wingSpan : y <= 9 ? 2.5 : 3.4;
+    fillSymSpan(front, y, 0, span, gSize);
+  }
+
+  return {
+    cockpitStyle:
+      faction.hullStyle === 'monolithic_wedge'
+        ? rng.pick([3, 6])
+        : faction.hullStyle === 'jagged_raider'
+          ? rng.pick([5, 6, 7])
+          : rng.pick([1, 3, 7]),
+    hullSmooth: faction.hullStyle === 'monolithic_wedge' ? 1 : faction.hullStyle === 'sleek_modular' ? 3 : 2,
+  };
+}
+
+function sculptCorvetteHull(
+  top: boolean[],
+  side: boolean[],
+  front: boolean[],
+  gSize: number,
+  faction: EnemyFactionTheme,
+  rng: LocalRng,
+): { cockpitStyle: number; hullSmooth: number } {
+  const gHalf = Math.floor(gSize / 2);
+  const noseZ = 1;
+  const tailZ = gSize - 2;
+  const wingSpan = rng.range(9.4, 11.4);
+
+  for (let z = noseZ; z <= tailZ; z++) {
+    const t = (z - noseZ) / Math.max(1, tailZ - noseZ);
+
+    if (faction.hullStyle === 'sleek_modular') {
+      // Rebelles: elongated twin-boom catamaran corvette with sleek mid-hull wings
+      const hullW = 3.2 + Math.sin(t * Math.PI) * 1.4;
+      if (z < 7) {
+        fillSymSpan(top, z, 1.8, 4.6, gSize);
+      } else {
+        fillSymSpan(top, z, 0, hullW, gSize);
+      }
+      if (z >= 10 && z <= 18) {
+        const wt = (z - 10) / 8;
+        fillSymSpan(top, z, 0, hullW + (wingSpan - hullW) * Math.sin(wt * Math.PI * 0.88 + 0.12), gSize);
+      }
+      const topY = t < 0.16 ? 10.2 : t > 0.36 && t < 0.68 ? 7.4 : 9.0;
+      fillSideCol(side, z, topY, 15.2, gSize);
+    } else if (faction.hullStyle === 'monolithic_wedge') {
+      // Empire central: heavy armored wedge gunship with terraced dorsal bridge
+      const wedgeW = t < 0.82 ? 1.8 + Math.pow(t / 0.82, 0.86) * (wingSpan - 1.8) : wingSpan * 0.78;
+      fillSymSpan(top, z, 0, wedgeW, gSize);
+      const topY = t < 0.18 ? 10.5 : t > 0.5 && t < 0.8 ? 6.2 : 8.8;
+      fillSideCol(side, z, topY, 16.0, gSize);
+    } else {
+      // Pirates: broad hammerhead ramming prow + outboard armored gun sponsons
+      const coreW = t < 0.24 ? 3.2 + (t / 0.24) * 5.8 : t < 0.62 ? 3.6 : 5.2;
+      fillSymSpan(top, z, 0, coreW, gSize);
+      if (z >= 9 && z <= 18) {
+        fillSymSpan(top, z, 6.0, Math.min(gHalf - 1, wingSpan), gSize);
+        if (z >= 12 && z <= 15) fillSymSpan(top, z, 0, Math.min(gHalf - 1, wingSpan), gSize);
+      }
+      const topY = t < 0.14 ? 9.5 : t > 0.34 && t < 0.64 ? 6.8 : 8.8;
+      fillSideCol(side, z, topY, 16.4, gSize);
+    }
+  }
+
+  for (let y = 6; y <= 16; y++) {
+    const distMid = Math.abs(y - 11.5);
+    const span = y <= 8 ? 3.8 : distMid < 2.3 ? wingSpan : 5.2;
+    fillSymSpan(front, y, 0, span, gSize);
+  }
+
+  return {
+    cockpitStyle: faction.hullStyle === 'monolithic_wedge' ? 4 : rng.pick([2, 4, 6]),
+    hullSmooth: faction.hullStyle === 'sleek_modular' ? 2 : 1,
+  };
+}
+
+function sculptFrigateHull(
+  top: boolean[],
+  side: boolean[],
+  front: boolean[],
+  gSize: number,
+  faction: EnemyFactionTheme,
+  rng: LocalRng,
+): { cockpitStyle: number; hullSmooth: number } {
+  const gHalf = Math.floor(gSize / 2);
+  const noseZ = 1;
+  const tailZ = gSize - 2;
+  const maxSpan = gHalf - 1;
+
+  for (let z = noseZ; z <= tailZ; z++) {
+    const t = (z - noseZ) / Math.max(1, tailZ - noseZ);
+
+    if (faction.hullStyle === 'sleek_modular') {
+      // Rebelles: long sleek escort frigate with twin lateral stabilizer fins & recessed stern bays
+      const spineW = t < 0.18 ? 1.4 + (t / 0.18) * 3.4 : t < 0.72 ? 4.8 + Math.sin(t * Math.PI) * 1.4 : 4.4;
+      fillSymSpan(top, z, 0, spineW, gSize);
+      if (t >= 0.32 && t <= 0.68) {
+        const wt = (t - 0.32) / 0.36;
+        fillSymSpan(top, z, 0, spineW + (maxSpan - spineW) * Math.sin(wt * Math.PI) * 0.92, gSize);
+      }
+      if (t >= 0.74 && t <= 0.94) {
+        fillSymSpan(top, z, 2.2, 6.8, gSize);
+      }
+      const topY = t < 0.16 ? 11.5 : t > 0.42 && t < 0.72 ? 7.5 : 9.6;
+      const botY = t < 0.14 ? 15.5 : 17.5;
+      fillSideCol(side, z, topY, botY, gSize);
+    } else if (faction.hullStyle === 'monolithic_wedge') {
+      // Empire central: stepped spearhead frigate with crenellated broadside weapon decks
+      const baseW = t < 0.78 ? 1.6 + Math.pow(t / 0.78, 0.82) * (maxSpan - 2.2) : maxSpan * 0.76;
+      const notch = (z === 9 || z === 15) ? -1.4 : 0;
+      fillSymSpan(top, z, 0, Math.max(2.2, baseW + notch), gSize);
+      const topY = t < 0.15 ? 11.5 : t > 0.56 && t < 0.84 ? 6.5 : 9.2;
+      const botY = t < 0.15 ? 15.8 : 18.2;
+      fillSideCol(side, z, topY, botY, gSize);
+    } else {
+      // Pirates: split-jaw assault frigate with oversized side cannon pods & bristling prow
+      if (t < 0.26) {
+        fillSymSpan(top, z, 2.2, 5.2 + t * 10, gSize);
+      } else {
+        fillSymSpan(top, z, 0, 5.4 + Math.sin(t * Math.PI) * 1.8, gSize);
+      }
+      if (t >= 0.35 && t <= 0.82) {
+        fillSymSpan(top, z, 6.2, maxSpan, gSize);
+        if (t >= 0.46 && t <= 0.62) fillSymSpan(top, z, 0, maxSpan, gSize);
+      }
+      const topY = t < 0.18 ? 10.5 : t > 0.36 && t < 0.7 ? 7.0 : 9.4;
+      const botY = t < 0.16 ? 16.0 : 18.5;
+      fillSideCol(side, z, topY, botY, gSize);
+    }
+  }
+
+  for (let y = 6; y <= 18; y++) {
+    const span = y <= 8 ? 4.2 : y >= 11 && y <= 15 ? maxSpan : 6.4;
+    fillSymSpan(front, y, 0, span, gSize);
+  }
+
+  return {
+    cockpitStyle: faction.hullStyle === 'monolithic_wedge' ? 4 : rng.pick([2, 4, 6]),
+    hullSmooth: faction.hullStyle === 'sleek_modular' ? 2 : 1,
+  };
+}
+
+function sculptCruiserHull(
+  top: boolean[],
+  side: boolean[],
+  front: boolean[],
+  gSize: number,
+  faction: EnemyFactionTheme,
+  rng: LocalRng,
+): { cockpitStyle: number; hullSmooth: number } {
+  const gHalf = Math.floor(gSize / 2);
+  const noseZ = 1;
+  const tailZ = gSize - 2;
+  const maxSpan = gHalf - 1;
+
+  for (let z = noseZ; z <= tailZ; z++) {
+    const t = (z - noseZ) / Math.max(1, tailZ - noseZ);
+
+    if (faction.hullStyle === 'sleek_modular') {
+      // Rebelles: elongated twin-hull carrier cruiser with central launch trench & wide rear propulsion pods
+      if (z < 12) {
+        fillSymSpan(top, z, 2.0, 5.8 + t * 8.2, gSize);
+      } else {
+        fillSymSpan(top, z, 0, z < 23 ? 10.8 : 8.6, gSize);
+      }
+      if (z >= 14 && z <= 25) {
+        fillSymSpan(top, z, 5.4, maxSpan, gSize);
+      }
+      const topY = t < 0.2 ? 11.2 : t > 0.54 && t < 0.84 ? 7.2 : 10.0;
+      const botY = t < 0.18 ? 17.5 : 20.2;
+      fillSideCol(side, z, topY, botY, gSize);
+    } else if (faction.hullStyle === 'monolithic_wedge') {
+      // Empire central: monumental terraced dreadnought carrier with stern command citadel
+      const prowW =
+        t < 0.22
+          ? 2.4 + (t / 0.22) * 5.6
+          : t < 0.65
+            ? 8.0 + ((t - 0.22) / 0.43) * 4.4
+            : t < 0.88
+              ? 12.6
+              : 9.8;
+      fillSymSpan(top, z, 0, Math.min(maxSpan, prowW), gSize);
+      const topY = t < 0.14 ? 12.2 : t > 0.64 && t < 0.86 ? 6.0 : t > 0.3 && t < 0.64 ? 8.8 : 10.6;
+      const botY = t < 0.12 ? 17.2 : 21.2;
+      fillSideCol(side, z, topY, botY, gSize);
+    } else {
+      // Pirates: jagged boarding cruiser with horned bow mandibles & protruding side hangar sponsons
+      if (z < 10) {
+        fillSymSpan(top, z, 2.8, 7.2 + t * 8.5, gSize);
+      } else {
+        const core = 7.4 + Math.sin(t * Math.PI) * 2.4;
+        fillSymSpan(top, z, 0, core, gSize);
+      }
+      if ((z >= 11 && z <= 16) || (z >= 19 && z <= 25)) {
+        fillSymSpan(top, z, 5.2, maxSpan, gSize);
+      }
+      const topY = t < 0.18 ? 10.5 : t > 0.44 && t < 0.78 ? 6.8 : 9.6;
+      const botY = t < 0.16 ? 17.8 : 21.0;
+      fillSideCol(side, z, topY, botY, gSize);
+    }
+  }
+
+  for (let y = 6; y <= 21; y++) {
+    const span = y <= 8 ? 4.4 : y >= 11 && y <= 16 ? maxSpan : 8.8;
+    fillSymSpan(front, y, 0, span, gSize);
+  }
+
+  return {
+    cockpitStyle: faction.hullStyle === 'monolithic_wedge' ? 4 : rng.pick([2, 4, 6]),
+    hullSmooth: faction.hullStyle === 'sleek_modular' ? 2 : 1,
+  };
+}
+
+function sculptDestroyerHull(
+  top: boolean[],
+  side: boolean[],
+  front: boolean[],
+  gSize: number,
+  faction: EnemyFactionTheme,
+  rng: LocalRng,
+): { cockpitStyle: number; hullSmooth: number } {
+  const gHalf = Math.floor(gSize / 2);
+  const noseZ = 1;
+  const tailZ = gSize - 2;
+  const maxSpan = gHalf - 1;
+
+  for (let z = noseZ; z <= tailZ; z++) {
+    const t = (z - noseZ) / Math.max(1, tailZ - noseZ);
+
+    if (faction.hullStyle === 'sleek_modular') {
+      // Rebelles: razor spearhead artillery destroyer with long railgun prow & sweeping blade wings
+      const hullW = t < 0.68 ? 1.8 + Math.pow(t / 0.68, 0.88) * (maxSpan - 2.0) : maxSpan - (t - 0.68) * 16;
+      fillSymSpan(top, z, 0, Math.max(4.4, hullW), gSize);
+      if (t >= 0.72 && t <= 0.92) {
+        fillSymSpan(top, z, 3.2, 10.8, gSize);
+      }
+      const topY = t < 0.18 ? 13.0 : t > 0.48 && t < 0.76 ? 6.8 : 10.2;
+      const botY = t < 0.16 ? 18.0 : 21.8;
+      fillSideCol(side, z, topY, botY, gSize);
+    } else if (faction.hullStyle === 'monolithic_wedge') {
+      // Empire central: iconic colossal triangular imperial star destroyer with tiered dorsal citadel
+      const triW = t < 0.84 ? 1.4 + Math.pow(t / 0.84, 0.95) * (maxSpan - 1.4) : maxSpan * 0.72;
+      fillSymSpan(top, z, 0, triW, gSize);
+      if (z >= 25 && z <= 29) {
+        fillSymSpan(top, z, 2.2, 9.6, gSize); // stern engine block
+      }
+      const topY = t < 0.15 ? 13.4 : t > 0.66 && t < 0.86 ? 5.6 : t > 0.34 && t < 0.66 ? 9.2 : 11.4;
+      const botY = t < 0.14 ? 18.2 : 22.4;
+      fillSideCol(side, z, topY, botY, gSize);
+    } else {
+      // Pirates: brutal siege ram destroyer with armored broadside batteries & twin dread-prows
+      if (t < 0.24) {
+        fillSymSpan(top, z, 2.4, 7.6 + t * 14, gSize);
+      } else {
+        const broadW = t < 0.76 ? 9.6 + Math.sin(t * Math.PI) * 3.8 : 10.2;
+        fillSymSpan(top, z, 0, Math.min(maxSpan, broadW), gSize);
+      }
+      if (z >= 10 && z <= 14) fillSymSpan(top, z, 0, maxSpan, gSize);
+      if (z >= 19 && z <= 24) fillSymSpan(top, z, 4.0, maxSpan, gSize);
+      const topY = t < 0.16 ? 11.2 : t > 0.46 && t < 0.8 ? 6.4 : 9.8;
+      const botY = t < 0.16 ? 18.6 : 22.6;
+      fillSideCol(side, z, topY, botY, gSize);
+    }
+  }
+
+  for (let y = 6; y <= 23; y++) {
+    const span = y <= 8 ? 4.8 : y >= 11 && y <= 17 ? maxSpan : 9.6;
+    fillSymSpan(front, y, 0, span, gSize);
+  }
+
+  return {
+    cockpitStyle: faction.hullStyle === 'monolithic_wedge' ? 4 : rng.pick([2, 4, 6]),
+    hullSmooth: faction.hullStyle === 'sleek_modular' ? 2 : 1,
+  };
+}
+
+const NAMES_BY_FACTION_AND_CLASS: Record<FactionId, Record<ShipClassId, readonly string[]>> = {
+  rebels: {
+    fighter: ['Épervier Libre', 'Faucon Solaire', 'Flèche Boréale', 'Intercepteur Aube'],
+    bomber: ['Bombardier Foudre', 'Torpilleur Nova', 'Marteau Libre', 'Sapeur Stellaire'],
+    corvette: ['Corvette Mistral', 'Escorteur Zéphyr', 'Éclaireur Polaris', 'Brise-Blocus Orion'],
+    frigate: ['Frégate Bastion', 'Frégate Horizon', 'Sentinelle Libre', 'Frégate Véga'],
+    cruiser: ['Croiseur Espoir', 'Croiseur Insurgé', 'Porte-Escadre Nébula', 'Croiseur Aurore'],
+    carrier: ['Porte-vaisseaux Boréal', 'Arche Aube', 'Quai Orbital Libre', 'Porte-Flotte Sirius'],
+    destroyer: ['Destroyer Foudre', 'Destroyer Libérateur', 'Briseur de Ligne Atlas', 'Destroyer Équinoxe'],
+    dreadnought: ['Cuirassé Titan', 'Cuirassé Aegis', 'Colosse Libre', 'Cuirassé Étoile'],
+  },
+  central_empire: {
+    fighter: ['Intercepteur Impérial', 'Lancier du Trône', 'Aigle Central', 'Garde Stellaire'],
+    bomber: ['Bombardier Impérial', 'Frappeur Écarlate', 'Torpilleur Solis', 'Brise-Coque Rex'],
+    corvette: ['Corvette Égide', 'Patrouilleur Impérial', 'Corvette Sceptre', 'Escorteur Solis'],
+    frigate: ['Frégate Souveraine', 'Frégate Citadelle', 'Frégate Praetor', 'Frégate Édict'],
+    cruiser: ['Croiseur Souverain', 'Croiseur Impérial', 'Croiseur Couronne', 'Porte-Légion Apex'],
+    carrier: ['Porte-vaisseaux Trône', 'Porte-Légion Sol', 'Citadelle Mobile', 'Arche Impériale'],
+    destroyer: ['Destroyer Dominateur', 'Destroyer Impérator', 'Destroyer Éclipse', 'Destroyer Léviathan'],
+    dreadnought: ['Cuirassé Souverain', 'Cuirassé Dominium', 'Forteresse Kronos', 'Cuirassé Apex'],
+  },
+  pirates: {
+    fighter: ['Corsaire Krait', 'Pillard Vex', 'Raider Scorp', 'Vipère Rouge'],
+    bomber: ['Bombardier Pilleur', 'Torpilleur Fang', 'Perce-Coque Griffe', 'Saboteur Noir'],
+    corvette: ['Corvette Kraken', 'Ravageur Écarlate', 'Chacal Armé', 'Flibustier Borée'],
+    frigate: ['Frégate Écorcheur', 'Canonnière Hydre', 'Frégate Charybde', 'Frégate Sabord'],
+    cruiser: ['Croiseur Requin', 'Croiseur Abordeur', 'Croiseur Malstrom', 'Porte-Pilleurs Némésis'],
+    carrier: ['Porte-Corsaires Abysse', 'Repaire Mobile', 'Barge des Ombres', 'Porte-Pilleurs Vrak'],
+    destroyer: ['Destroyer Broyeur', 'Destroyer Moloch', 'Bélier des Brumes', 'Destroyer Carnage'],
+    dreadnought: ['Cuirassé Béhémoth', 'Mastodonte Noir', 'Léviathan des Brumes', 'Cuirassé Scythe'],
+  },
+};
+
+export function computeFactionShipCombatProfile(
+  faction: EnemyFactionTheme,
+  classSpec: ShipClassSpec,
+): GeneratedShipCombatProfile {
+  const cs = faction.combatStyle;
+  const classRangeScale =
+    classSpec.id === 'dreadnought'
+      ? 1.58
+      : classSpec.id === 'destroyer' || classSpec.id === 'carrier'
+        ? 1.45
+        : classSpec.id === 'cruiser'
+          ? 1.3
+          : classSpec.id === 'frigate'
+            ? 1.15
+            : classSpec.id === 'bomber'
+              ? 1.12
+              : classSpec.id === 'corvette'
+                ? 1.05
+                : 0.9;
+  return {
+    hull: Math.round(classSpec.baseHull * cs.hullMult),
+    shield: Math.round(classSpec.baseShield * cs.shieldMult),
+    maxSpeed: Math.round(classSpec.baseSpeed * cs.speedMult),
+    firepower: Math.round(classSpec.baseFirepower * cs.damageMult * cs.fireRateMult),
+    preferredRangeM: Math.round(cs.preferredRangeM * classRangeScale),
+    doctrineLabel: cs.label,
+    formation: cs.formation,
+  };
+}
+
+/**
+ * Procedurally sculpts a unique, cohesive 3-axis CustomShipBlueprint for a given faction & ship class.
+ * 100% deterministic for a given `(arch, seed, forcedFaction)`.
  */
 export function generateEnemyShipSpec(
   arch: EnemyArch,
   seed: number,
   forcedFaction?: EnemyFactionId,
-): { blueprint: CustomShipBlueprint; faction: EnemyFactionTheme; displayName: string } {
-  const rng = new LocalRng(hashInt(seed ^ 0x9e3779b9));
+): GeneratedEnemyShipSpec {
+  const shipClass = resolveShipClass(arch);
+  const classSpec = SHIP_CLASSES[shipClass];
   const faction = forcedFaction ? ENEMY_FACTIONS[forcedFaction] : pickEnemyFaction(arch, seed);
+  const rng = new LocalRng(hashInt(seed ^ 0x9e3779b9 ^ (shipClass.length << 13) ^ (faction.id.length << 5)));
 
-  const isCruiser = arch === 'cruiser';
-  const gSize = isCruiser ? 30 : SHIP_GRID;
+  const gSize = classSpec.gridSize;
   const gHalf = Math.floor(gSize / 2);
 
   const top = emptyGrid(gSize);
   const side = emptyGrid(gSize);
   const front = emptyGrid(gSize);
 
-  let scale = 1.08;
-  let cockpitStyle = 1;
-  let hullSmooth = 2;
-  let engineStyle = rng.int(0, 3);
-  let weaponStyle = rng.int(0, 3);
-  let detailStyle = rng.int(0, 3);
+  const isDrone = arch === 'aerial_drone';
+  const scale = isDrone
+    ? rng.range(0.92, 1.12)
+    : rng.range(classSpec.scaleRange[0], classSpec.scaleRange[1]);
 
-  if (arch === 'cruiser') {
-    // Gigantic capital battlecruiser / dreadnought (120–175 m long, real turrets & weak points!)
-    scale = rng.range(7.6, 10.2);
-    cockpitStyle = rng.pick([2, 4, 6]); // Passerelle / Double Pont / Blindé
-    hullSmooth = 1;
+  let engineStyle =
+    faction.hullStyle === 'monolithic_wedge'
+      ? rng.pick([1, 2])
+      : faction.hullStyle === 'jagged_raider'
+        ? rng.pick([0, 3])
+        : rng.pick([0, 1, 2]);
+  let weaponStyle =
+    faction.hullStyle === 'monolithic_wedge'
+      ? rng.pick([1, 2])
+      : faction.hullStyle === 'jagged_raider'
+        ? rng.pick([2, 3])
+        : rng.pick([0, 1]);
+  let detailStyle =
+    faction.hullStyle === 'monolithic_wedge'
+      ? rng.pick([0, 2])
+      : faction.hullStyle === 'jagged_raider'
+        ? rng.pick([1, 3])
+        : rng.pick([0, 1, 2]);
+
+  let sculptMeta: { cockpitStyle: number; hullSmooth: number };
+  if (shipClass === 'destroyer' || shipClass === 'dreadnought') {
+    sculptMeta = sculptDestroyerHull(top, side, front, gSize, faction, rng);
     engineStyle = rng.pick([1, 2, 3]);
     weaponStyle = rng.pick([1, 2, 3]);
     detailStyle = rng.pick([0, 2, 3]);
-    const style = rng.int(0, 2); // 0: Dreadnought Monolith, 1: Siege Carrier Catamaran, 2: Spearhead Battlecruiser
-    const noseZ = 1;
-    const tailZ = gSize - 2;
-
-    for (let z = noseZ; z <= tailZ; z++) {
-      const t = (z - noseZ) / Math.max(1, tailZ - noseZ);
-
-      if (style === 0) {
-        // Armored terraced dreadnought with flared broadside gun-belts and stern reactor block
-        const prowW = t < 0.22 ? 2.6 + (t / 0.22) * 5.2 : t < 0.58 ? 8.2 + Math.sin(t * Math.PI) * 1.4 : t < 0.85 ? 11.4 : 9.2;
-        fillSymSpan(top, z, 0, prowW, gSize);
-        if (z >= 10 && z <= 13) fillSymSpan(top, z, 0, 12.6, gSize);
-        const topY = t < 0.14 ? 12 : t > 0.62 && t < 0.84 ? 6.5 : t > 0.3 && t < 0.62 ? 9 : 10.5;
-        const botY = t < 0.12 ? 17 : t > 0.86 ? 19 : 21;
-        fillSideCol(side, z, topY, botY, gSize);
-      } else if (style === 1) {
-        // Twin-hull siege carrier with recessed central trench & broad armored engine nacelles
-        if (z < 12) {
-          fillSymSpan(top, z, 2.2, 6.4 + t * 8.5, gSize);
-        } else {
-          fillSymSpan(top, z, 0, z < 23 ? 11.8 : 9.5, gSize);
-        }
-        if (z >= 14 && z <= 25) {
-          fillSymSpan(top, z, 5.5, 13.4, gSize);
-        }
-        const topY = t < 0.2 ? 11 : t > 0.58 && t < 0.86 ? 7 : 10;
-        const botY = t < 0.18 ? 18 : 20.5;
-        fillSideCol(side, z, topY, botY, gSize);
-      } else {
-        // Dramatic swept battlecruiser spearhead with wide blade-wings & towering dorsal spine
-        const hullW = t < 0.68 ? 1.8 + Math.pow(t / 0.68, 0.88) * 11.8 : 13.6 - (t - 0.68) * 14.5;
-        fillSymSpan(top, z, 0, Math.max(4.5, hullW), gSize);
-        if (z >= 22 && z <= 27) fillSymSpan(top, z, 3.0, 9.8, gSize);
-        const topY = t < 0.18 ? 12.5 : t > 0.5 && t < 0.78 ? 6.2 : 9.5;
-        const botY = t < 0.16 ? 16.5 : 20;
-        fillSideCol(side, z, topY, botY, gSize);
-      }
-    }
-
-    for (let y = 6; y <= 21; y++) {
-      const span =
-        y <= 8
-          ? 4.2
-          : y >= 11 && y <= 16
-            ? 13.4
-            : 8.6;
-      fillSymSpan(front, y, 0, span, gSize);
-    }
-  } else if (arch === 'corvette') {
-    // Heavy multi-hull gunship / frigate (broad shoulders, twin booms or armored prow, deep deck)
-    scale = rng.range(1.95, 2.45);
-    cockpitStyle = rng.pick([2, 4, 6]);
-    hullSmooth = rng.pick([1, 2]);
-    const style = rng.int(0, 3); // 0: Hammerhead, 1: Twin-Hull Catamaran, 2: Heavy Wedge, 3: Ring-Wing Frigate
-    const noseZ = rng.int(1, 2);
-    const tailZ = rng.int(21, 22);
-    const coreHalfW = rng.range(3.4, 4.8);
-    const wingSpan = rng.range(9.2, 11.4);
-    const wingStartZ = rng.int(7, 10);
-    const wingEndZ = rng.int(16, 19);
-
-    for (let z = noseZ; z <= tailZ; z++) {
-      const t = (z - noseZ) / Math.max(1, tailZ - noseZ);
-      let halfW = coreHalfW;
-      if (style === 0) {
-        halfW = t < 0.24 ? coreHalfW * (0.95 + t * 2.4) : t < 0.6 ? coreHalfW * 0.85 : coreHalfW * 1.18;
-      } else if (style === 1) {
-        halfW = coreHalfW * (0.72 + 0.45 * Math.sin(t * Math.PI));
-      } else if (style === 2) {
-        halfW = 1.6 + t * (coreHalfW + 2.0);
-      } else {
-        halfW = coreHalfW * (0.85 + 0.28 * Math.cos((t - 0.5) * Math.PI));
-      }
-      if (style === 1 && z < noseZ + 5) {
-        fillSymSpan(top, z, 2, Math.min(gHalf - 1, halfW + 2.2), gSize);
-      } else {
-        fillSymSpan(top, z, 0, halfW, gSize);
-      }
-
-      if (style === 3 && z >= 9 && z <= 17) {
-        fillSymSpan(top, z, 6.2, wingSpan, gSize);
-        if (z >= 11 && z <= 14) fillSymSpan(top, z, 0, wingSpan, gSize);
-      } else if (z >= wingStartZ && z <= wingEndZ) {
-        const wt = (z - wingStartZ) / Math.max(1, wingEndZ - wingStartZ);
-        const wReach = halfW + (wingSpan - halfW) * Math.sin(wt * Math.PI * 0.85 + 0.15);
-        fillSymSpan(top, z, 0, wReach, gSize);
-      }
-
-      const topY = t < 0.16 ? 10 : t > 0.34 && t < 0.66 ? 6.5 : 8.5;
-      const botY = t < 0.14 ? 14 : t > 0.82 ? 15 : 16.5;
-      fillSideCol(side, z, topY, botY, gSize);
-    }
-
-    for (let y = 6; y <= 16; y++) {
-      const distMid = Math.abs(y - 11.5);
-      const span = y <= 8 ? 3.5 : distMid < 2.2 ? wingSpan : coreHalfW + 1.4;
-      fillSymSpan(front, y, 0, span, gSize);
-    }
-  } else if (arch === 'aerial_fighter') {
-    scale = rng.range(1.12, 1.36);
-    cockpitStyle = rng.pick([1, 3, 7]);
-    hullSmooth = rng.pick([2, 3]);
-    const wingKind = rng.int(0, 2);
-    const noseZ = rng.int(0, 2);
-    const tailZ = rng.int(21, 23);
-    const wingSpan = rng.range(9.4, 11.5);
-    const wingRootZ = rng.int(8, 11);
-    const sweep = wingKind === 1 ? -4 : rng.int(4, 6);
-
-    for (let z = noseZ; z <= tailZ; z++) {
-      const t = (z - noseZ) / Math.max(1, tailZ - noseZ);
-      const bodyW = t < 0.25 ? 0.5 + t * 5.2 : t > 0.86 ? 2.4 : 1.9 + Math.sin(t * Math.PI) * 1.1;
-      fillSymSpan(top, z, 0, bodyW, gSize);
-
-      if (wingKind === 2 && z >= 5 && z <= 7) {
-        fillSymSpan(top, z, 0, 4.6, gSize);
-      }
-
-      const relZ = z - wingRootZ;
-      if (wingKind === 2) {
-        if (z >= 8 && z <= 19) {
-          const dt = (z - 8) / 11;
-          fillSymSpan(top, z, 0, bodyW + (wingSpan - bodyW) * Math.min(1, dt * 1.15), gSize);
-        }
-      } else if (relZ >= -3 && relZ <= 9) {
-        const chordZ = wingKind === 1 ? Math.max(0, 1 - Math.abs(relZ - 1) / 4.5) : Math.max(0, 1 - Math.abs(relZ - 3.5) / 5.2);
-        const reach = bodyW + (wingSpan - bodyW) * chordZ;
-        fillSymSpan(top, z, 0, reach, gSize);
-        if (sweep !== 0 && relZ >= 2 && relZ <= 6) {
-          fillSymSpan(top, z + Math.sign(sweep), Math.max(2, reach - 2.5), Math.min(gHalf - 1, reach + 0.5), gSize);
-        }
-      }
-
-      if (z >= 18 && z <= 21) {
-        fillSymSpan(top, z, 0, 5.0, gSize);
-      }
-
-      const topY = z < 4 ? 11 : z >= 6 && z <= 10 ? 8.2 : z >= 18 ? 7.2 : 9.8;
-      const botY = z < 4 ? 13 : z > 19 ? 13.5 : 14;
-      fillSideCol(side, z, topY, botY, gSize);
-    }
-
-    for (let y = 7; y <= 14; y++) {
-      if (y <= 9) fillSymSpan(front, y, 0, 2.3, gSize);
-      else if (y >= 11 && y <= 12) fillSymSpan(front, y, 0, wingSpan, gSize);
-      else fillSymSpan(front, y, 0, 3.0, gSize);
-    }
-  } else if (arch === 'aerial_drone') {
-    scale = rng.range(0.92, 1.12);
-    cockpitStyle = rng.pick([0, 3]);
-    hullSmooth = rng.pick([1, 2, 3]);
-    const droneShape = rng.int(0, 2); // 0: Chevron, 1: Stealth Diamond, 2: Twin-Prong Hunter
-    const wingSpan = rng.range(8.2, 10.8);
-
-    for (let z = 3; z <= 19; z++) {
-      const t = (z - 3) / 16;
-      if (droneShape === 0) {
-        const outer = Math.min(wingSpan, 1.4 + t * (wingSpan + 1.2));
-        const inner = z > 12 ? (z - 12) * 1.15 : 0;
-        if (outer >= inner) fillSymSpan(top, z, inner, outer, gSize);
-      } else if (droneShape === 1) {
-        const env = t < 0.58 ? t / 0.58 : (1 - t) / 0.42;
-        fillSymSpan(top, z, 0, 1.2 + env * (wingSpan - 1.2), gSize);
-      } else {
-        if (z < 10) fillSymSpan(top, z, 2.0, 4.4, gSize);
-        else fillSymSpan(top, z, 0, Math.min(wingSpan, 3.0 + (1 - Math.abs(t - 0.65) * 2) * 7.2), gSize);
-      }
-      const thick = Math.sin(t * Math.PI);
-      fillSideCol(side, z, 11 - thick * 2.2, 13 + thick * 1.8, gSize);
-    }
-
-    for (let y = 9; y <= 14; y++) {
-      const span = y >= 11 && y <= 12 ? wingSpan : 3.2;
-      fillSymSpan(front, y, 0, span, gSize);
-    }
+  } else if (shipClass === 'cruiser' || shipClass === 'carrier') {
+    sculptMeta = sculptCruiserHull(top, side, front, gSize, faction, rng);
+    engineStyle = rng.pick([1, 2, 3]);
+    weaponStyle = rng.pick([1, 2, 3]);
+    detailStyle = rng.pick([0, 2, 3]);
+  } else if (shipClass === 'frigate') {
+    sculptMeta = sculptFrigateHull(top, side, front, gSize, faction, rng);
+  } else if (shipClass === 'corvette' || shipClass === 'bomber') {
+    sculptMeta = sculptCorvetteHull(top, side, front, gSize, faction, rng);
   } else {
-    // Space Corsair Fighter — 6 rich distinct aggressive silhouettes!
-    scale = rng.range(1.18, 1.48);
-    cockpitStyle = rng.pick([1, 3, 5, 6, 7]);
-    hullSmooth = rng.pick([1, 2, 3]);
-    const variant = rng.int(0, 5);
-    const noseZ = rng.int(1, 2);
-    const tailZ = rng.int(20, 22);
-    const wingSpan = rng.range(8.6, 11.4);
-    const bodyBase = rng.range(2.1, 3.2);
-
-    for (let z = noseZ; z <= tailZ; z++) {
-      const t = (z - noseZ) / Math.max(1, tailZ - noseZ);
-      const hullW = t < 0.22 ? 0.8 + t * 8.5 : t > 0.85 ? bodyBase * 0.92 : bodyBase + Math.sin(t * Math.PI) * 0.9;
-
-      if (variant === 0) {
-        // Twin forward fangs + rear swept wings
-        if (z < noseZ + 5) fillSymSpan(top, z, 1.5, 3.3, gSize);
-        else fillSymSpan(top, z, 0, hullW, gSize);
-        if (z >= 10 && z <= 19) {
-          const wt = (z - 10) / 9;
-          fillSymSpan(top, z, 0, hullW + (wingSpan - hullW) * Math.sin(wt * Math.PI * 0.9), gSize);
-        }
-      } else if (variant === 1) {
-        // Forward-swept scythe blades
-        fillSymSpan(top, z, 0, hullW, gSize);
-        if (z >= 6 && z <= 17) {
-          const wt = 1 - (z - 6) / 11;
-          fillSymSpan(top, z, 0, hullW + (wingSpan - hullW) * (0.35 + 0.65 * Math.pow(wt, 0.75)), gSize);
-        }
-      } else if (variant === 2) {
-        // Razor arrowhead striker
-        const env = t < 0.78 ? Math.pow(t / 0.78, 0.85) : (1 - t) / 0.22;
-        fillSymSpan(top, z, 0, 0.9 + env * (wingSpan - 0.9), gSize);
-      } else if (variant === 3) {
-        // Split twin-boom interceptor with mid-wing pods
-        fillSymSpan(top, z, 0, hullW, gSize);
-        if (z >= 8 && z <= 18) {
-          fillSymSpan(top, z, 0, hullW + (wingSpan - hullW) * (z >= 10 && z <= 15 ? 0.92 : 0.48), gSize);
-        }
-        if (z >= 17 && z <= 21) fillSymSpan(top, z, 3.2, 5.4, gSize);
-      } else if (variant === 4) {
-        // Tri-wing mantis gunfighter (canards + wide rear swept pods)
-        fillSymSpan(top, z, 0, hullW, gSize);
-        if (z >= 4 && z <= 7) fillSymSpan(top, z, 0, 5.8, gSize);
-        if (z >= 12 && z <= 20) {
-          const wt = (z - 12) / 8;
-          fillSymSpan(top, z, 0, hullW + (wingSpan - hullW) * (0.45 + 0.55 * Math.sin(wt * Math.PI)), gSize);
-        }
-      } else {
-        // Armored gun-pod striker (heavy twin side nacelles linked by struts)
-        fillSymSpan(top, z, 0, hullW, gSize);
-        if (z >= 7 && z <= 19) fillSymSpan(top, z, 6.2, wingSpan * 0.9, gSize);
-        if (z >= 11 && z <= 14) fillSymSpan(top, z, 0, wingSpan * 0.9, gSize);
-      }
-
-      const topY = t < 0.18 ? 10.5 : t > 0.3 && t < 0.56 ? 8.0 : t > 0.82 ? 8.2 : 9.6;
-      const botY = t < 0.15 ? 13.5 : 14.5;
-      fillSideCol(side, z, topY, botY, gSize);
-    }
-
-    for (let y = 8; y <= 15; y++) {
-      const isWingBand = y >= 10 && y <= 13;
-      const span = isWingBand ? wingSpan : y <= 9 ? 2.6 : bodyBase + 0.8;
-      fillSymSpan(front, y, 0, span, gSize);
-    }
+    sculptMeta = sculptFighterHull(top, side, front, gSize, faction, arch, rng);
   }
 
   // Guarantee non-empty central spine across all 3 views for robust SDF hull carving
@@ -489,31 +992,28 @@ export function generateEnemyShipSpec(
     setCell(front, y, gHalf, gSize);
   }
 
-  const symTop = enforceSymmetry(top);
-  const symFront = enforceSymmetry(front);
+  const symTop = enforceSymmetry(top, gSize);
+  const symFront = enforceSymmetry(front, gSize);
 
-  const isCorvette = arch === 'corvette';
-  const isDrone = arch === 'aerial_drone';
-
-  const namesByArch: Record<EnemyArch, string[]> = {
-    corsair: ['Corsaire Krait', 'Pillard Vex', 'Raider Scorp', 'Chasseur Cobra', 'Faucheur Nyx', 'Vipère Solis'],
-    corvette: ['Corvette Kraken', 'Frégate Ravageur', 'Escorteur Bastion', 'Destroyer Borée'],
-    cruiser: ['Croiseur Souverain', 'Dreadnought Léviathan', 'Cuirassé Éclipse', 'Porte-Feu Némésis'],
-    aerial_fighter: ['Intercepteur Atmo', 'Faucon Stratosphère', 'Vautour Mach-4', 'Aigle Zénith'],
-    aerial_drone: ['Drone Aérien', 'Sentinelle Ciel', 'Essaim Guêpe', 'Sonde Chasseuse'],
-  };
-  const displayName = rng.pick(namesByArch[arch]);
+  const namePool =
+    arch === 'aerial_drone'
+      ? ['Drone Sentinelle', 'Essaim Guêpe', 'Sonde Chasseuse']
+      : NAMES_BY_FACTION_AND_CLASS[faction.id][shipClass];
+  const displayName = rng.pick(namePool);
 
   let packedDetailSeed = rng.int(1, 65535);
   packedDetailSeed = withBlueprintStyle(packedDetailSeed, 'engineStyle', engineStyle);
   packedDetailSeed = withBlueprintStyle(packedDetailSeed, 'weaponStyle', weaponStyle);
   packedDetailSeed = withBlueprintStyle(packedDetailSeed, 'detailStyle', detailStyle);
 
+  const isHeavy = shipClass === 'cruiser' || shipClass === 'destroyer';
+  const isMid = shipClass === 'corvette' || shipClass === 'frigate';
+
   const blueprint: CustomShipBlueprint = {
     mode: 'custom',
     presetName: displayName,
     gridSize: gSize,
-    isCarrier: isCruiser,
+    isCarrier: classSpec.isCarrier,
     top: symTop,
     side,
     front: symFront,
@@ -521,21 +1021,37 @@ export function generateEnemyShipSpec(
     primaryColor: faction.primaryColor,
     armorColor: faction.armorColor,
     accentColor: faction.accentColor,
-    liveryPattern: rng.int(0, 7),
+    liveryPattern: rng.pick(faction.liveryPatterns),
     thrusterTintIndex: faction.thrusterTintIndex,
     scale,
-    thrusterDensity: isCruiser ? rng.int(12, 16) : isCorvette ? rng.int(10, 14) : isDrone ? rng.int(4, 7) : rng.int(8, 12),
-    finStyle: isCruiser ? rng.int(6, 10) : isCorvette ? rng.int(7, 11) : rng.int(8, 14),
-    antennaStyle: isCruiser ? rng.int(11, 15) : isCorvette ? rng.int(9, 13) : isDrone ? rng.int(3, 6) : rng.int(5, 10),
-    ventStyle: isCruiser ? rng.int(10, 14) : isCorvette ? rng.int(8, 12) : rng.int(4, 9),
-    armorGreebles: isCruiser ? rng.int(12, 16) : isCorvette ? rng.int(9, 14) : isDrone ? rng.int(3, 6) : rng.int(6, 10),
-    hullLights: isCruiser ? rng.int(12, 16) : isCorvette ? rng.int(10, 14) : rng.int(9, 13),
-    cockpitStyle,
-    finish: rng.pick([1, 2, 3]),
-    textureWear: rng.int(3, 9),
+    thrusterDensity: isHeavy ? rng.int(12, 15) : isMid ? rng.int(10, 14) : isDrone ? rng.int(4, 7) : rng.int(8, 12),
+    finStyle: isHeavy ? rng.int(6, 10) : isMid ? rng.int(7, 11) : rng.int(8, 14),
+    antennaStyle: isHeavy ? rng.int(11, 15) : isMid ? rng.int(9, 13) : isDrone ? rng.int(3, 6) : rng.int(5, 10),
+    ventStyle: isHeavy ? rng.int(10, 14) : isMid ? rng.int(8, 12) : rng.int(4, 9),
+    armorGreebles: isHeavy ? rng.int(12, 15) : isMid ? rng.int(9, 14) : isDrone ? rng.int(3, 6) : rng.int(6, 10),
+    hullLights: isHeavy ? rng.int(12, 15) : isMid ? rng.int(10, 14) : rng.int(9, 13),
+    cockpitStyle: sculptMeta.cockpitStyle,
+    finish: rng.pick(faction.preferredFinishes),
+    textureWear: rng.int(faction.wearRange[0], faction.wearRange[1]),
     panelDetail: rng.int(5, 7),
-    hullSmooth,
+    hullSmooth: sculptMeta.hullSmooth,
   };
 
-  return { blueprint, faction, displayName };
+  return {
+    blueprint,
+    faction,
+    shipClass,
+    classSpec,
+    displayName,
+    combatProfile: computeFactionShipCombatProfile(faction, classSpec),
+  };
+}
+
+/** Explicit helper for inspecting or spawning a specific faction & ship class pair. */
+export function generateFactionShipSpec(
+  factionId: FactionId,
+  shipClass: ShipClassId,
+  seed: number,
+): GeneratedEnemyShipSpec {
+  return generateEnemyShipSpec(shipClass, seed, factionId);
 }

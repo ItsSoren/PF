@@ -99,13 +99,15 @@ void main() {
   float flow = 0.88 + 0.12 * sin(vT * 16.0 - uTime * 38.0 + sin(vAngle * 2.0) * 0.5);
   float flicker = 0.95 + 0.05 * sin(uTime * 46.0 + vT * 5.0);
 
-  vec3 baseHot = mix(uColor, vec3(0.95, 0.99, 1.0), coreMask * 0.62 + shockNodes * 0.38);
-  float energy = clamp(0.12 + uPower * 0.85 + uCruise * 0.65, 0.0, 1.92);
-  float intensity = energy * (0.92 + shockNodes * 0.48) * flow * flicker;
+  vec3 baseHot = mix(uColor, vec3(0.92, 0.98, 1.0), coreMask * 0.62 + shockNodes * 0.38);
+  float energy = clamp(0.14 + uPower * 0.95 + uCruise * 0.72, 0.0, 2.22);
+  float intensity = energy * (0.95 + shockNodes * 0.56) * flow * flicker;
   float alpha = entryFade * tailFade * softEdge * (uIsCore > 0.5 ? 0.94 : 0.68) * clamp(0.18 + uPower * 0.58 + uCruise * 0.30, 0.0, 1.0);
 
-  vec3 outCol = clamp(baseHot * intensity, vec3(0.0), vec3(1.92));
+  vec3 outCol = clamp(baseHot * intensity, vec3(0.0), vec3(2.35));
   gl_FragColor = vec4(outCol, clamp(alpha, 0.0, 0.95));
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }
 `;
 
@@ -597,12 +599,51 @@ function buildSculptedAerospaceHull(
   }
 
   const buckets = {
-    primary: { pos: [] as number[], norm: [] as number[], uv: [] as number[] },
-    midArmor: { pos: [] as number[], norm: [] as number[], uv: [] as number[] },
-    ceramic: { pos: [] as number[], norm: [] as number[], uv: [] as number[] },
-    accent: { pos: [] as number[], norm: [] as number[], uv: [] as number[] },
+    primary: { pos: [] as number[], norm: [] as number[], uv: [] as number[], col: [] as number[] },
+    midArmor: { pos: [] as number[], norm: [] as number[], uv: [] as number[], col: [] as number[] },
+    ceramic: { pos: [] as number[], norm: [] as number[], uv: [] as number[], col: [] as number[] },
+    accent: { pos: [] as number[], norm: [] as number[], uv: [] as number[], col: [] as number[] },
   };
   const invTile = 1 / tileMeters;
+
+  const isOccVoxel = (ix: number, iy: number, iz: number): number => {
+    if (ix < 0 || ix >= SHIP_GRID || iy < 0 || iy >= SHIP_GRID || iz < 0 || iz >= SHIP_GRID) return 0;
+    return occ[vIndex(ix, iy, iz)] === 1 ? 1 : 0;
+  };
+
+  // True 3D geometric ambient occlusion sampled in the outward hemisphere of each hull vertex
+  const sampleVertexAo = (px: number, py: number, pz: number, nx: number, ny: number, nz: number): number => {
+    const gx = px / DX + (SHIP_GRID - 1) * 0.5;
+    const gy = (SHIP_GRID - 1) * 0.5 - py / DY;
+    const gz = pz / DZ + (SHIP_GRID - 1) * 0.5;
+    // Offset slightly along outward normal so we sample air around concave hull pockets & wing roots
+    const bx = gx + nx * 0.68;
+    const by = gy - ny * 0.68;
+    const bz = gz + nz * 0.68;
+
+    let hit = 0;
+    let weightSum = 0;
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          if (dx === 0 && dy === 0 && dz === 0) continue;
+          // Note: grid Y is inverted relative to world Y
+          const dotN = dx * nx - dy * ny + dz * nz;
+          if (dotN < -0.15) continue;
+          const dist = Math.hypot(dx, dy, dz);
+          const w = (0.35 + Math.max(0, dotN) * 0.65) / dist;
+          weightSum += w;
+          const s1 = isOccVoxel(Math.round(bx + dx), Math.round(by + dy), Math.round(bz + dz));
+          const s2 = isOccVoxel(Math.round(bx + dx * 1.85), Math.round(by + dy * 1.85), Math.round(bz + dz * 1.85));
+          hit += (s1 * 0.72 + s2 * 0.28) * w;
+        }
+      }
+    }
+    const cavityOcc = weightSum > 0 ? hit / weightSum : 0;
+    // Gentle underside ambient darkening complements 3D voxel cavity occlusion
+    const bellyOcc = Math.max(0, -ny) * 0.11;
+    return Math.max(0.50, Math.min(1.0, 1.0 - cavityOcc * 0.72 - bellyOcc));
+  };
 
   const getCreaseNormal = (vIdx: number, qIdx: number): [number, number, number] => {
     const fnx = qnx[qIdx], fny = qny[qIdx], fnz = qnz[qIdx];
@@ -626,15 +667,17 @@ function buildSculptedAerospaceHull(
   const bandPos = 0.48 + stripeShift;
 
   const pushVertex = (
-    b: { pos: number[]; norm: number[]; uv: number[] },
+    b: { pos: number[]; norm: number[]; uv: number[]; col: number[] },
     vIdx: number,
     qIdx: number,
     uvMode: 'xz' | 'yz' | 'xy',
   ) => {
     const px = vx[vIdx], py = vy[vIdx], pz = vz[vIdx];
     const [nx, ny, nz] = getCreaseNormal(vIdx, qIdx);
+    const ao = sampleVertexAo(px, py, pz, nx, ny, nz);
     b.pos.push(px, py, pz);
     b.norm.push(nx, ny, nz);
+    b.col.push(ao, ao, ao);
     if (uvMode === 'xz') b.uv.push(px * invTile, pz * invTile);
     else if (uvMode === 'yz') b.uv.push(pz * invTile, py * invTile);
     else b.uv.push(px * invTile, py * invTile);
@@ -722,17 +765,19 @@ function buildSculptedAerospaceHull(
     pushVertex(bucket, d, q, uvMode);
   }
 
-  const finalize = (b: { pos: number[]; norm: number[]; uv: number[] }): THREE.BufferGeometry => {
+  const finalize = (b: { pos: number[]; norm: number[]; uv: number[]; col: number[] }): THREE.BufferGeometry => {
     const g = new THREE.BufferGeometry();
     if (b.pos.length === 0) {
       g.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 0, 0, 0, 0, 0, 0], 3));
       g.setAttribute('normal', new THREE.Float32BufferAttribute([0, 1, 0, 0, 1, 0, 0, 1, 0], 3));
       g.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 0, 0, 0, 0], 2));
+      g.setAttribute('color', new THREE.Float32BufferAttribute([1, 1, 1, 1, 1, 1, 1, 1, 1], 3));
       return g;
     }
     g.setAttribute('position', new THREE.Float32BufferAttribute(b.pos, 3));
     g.setAttribute('normal', new THREE.Float32BufferAttribute(b.norm, 3));
     g.setAttribute('uv', new THREE.Float32BufferAttribute(b.uv, 2));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(b.col, 3));
     return g;
   };
 
@@ -854,6 +899,8 @@ export function buildCustomSpacecraft(
       metalnessMap: pbr ? pbr.compositeHull.metalness : null,
       normalMap: pbr ? pbr.compositeHull.normal : null,
       normalScale: new THREE.Vector2(normalStrength, normalStrength),
+      aoMap: pbr ? pbr.compositeHull.ao : null,
+      aoMapIntensity: 0.90,
       emissive: new THREE.Color(0xffffff),
       emissiveMap: pbr && lightLvl >= 5 ? (pbr.compositeHull.emissive ?? null) : null,
       emissiveIntensity: lightLvl >= 12 ? 0.75 : lightLvl >= 8 ? 0.58 : lightLvl >= 5 ? 0.38 : 0.0,
@@ -870,6 +917,8 @@ export function buildCustomSpacecraft(
       roughnessMap: pbr ? pbr.compositeHull.roughness : null,
       normalMap: pbr ? pbr.compositeHull.normal : null,
       normalScale: new THREE.Vector2(normalStrength * 0.85, normalStrength * 0.85),
+      aoMap: pbr ? pbr.compositeHull.ao : null,
+      aoMapIntensity: 0.84,
       metalness: Math.min(0.92, finishMetal * 0.85 + 0.18),
       roughness: Math.max(0.28, finishRough + 0.12),
       envMapIntensity: 0.52,
@@ -884,6 +933,8 @@ export function buildCustomSpacecraft(
       metalnessMap: pbr ? pbr.thermalArmor.metalness : null,
       normalMap: pbr ? pbr.thermalArmor.normal : null,
       normalScale: new THREE.Vector2(normalStrength * 1.05, normalStrength * 1.05),
+      aoMap: pbr ? pbr.thermalArmor.ao : null,
+      aoMapIntensity: 0.94,
       metalness: pbr ? 1.0 : 0.42,
       roughness: pbr ? 1.0 : 0.62,
       envMapIntensity: 0.36,
@@ -898,6 +949,8 @@ export function buildCustomSpacecraft(
       metalnessMap: pbr ? pbr.machinedMetal.metalness : null,
       normalMap: pbr ? pbr.machinedMetal.normal : null,
       normalScale: new THREE.Vector2(0.88, 0.88),
+      aoMap: pbr ? pbr.machinedMetal.ao : null,
+      aoMapIntensity: 0.90,
       metalness: pbr ? 1.0 : 0.88,
       roughness: pbr ? 1.0 : 0.30,
       envMapIntensity: 0.78,
@@ -910,6 +963,8 @@ export function buildCustomSpacecraft(
       color: accentBase,
       normalMap: pbr ? pbr.compositeHull.normal : null,
       normalScale: new THREE.Vector2(normalStrength * 0.45, normalStrength * 0.45),
+      aoMap: pbr ? pbr.compositeHull.ao : null,
+      aoMapIntensity: 0.72,
       metalness: Math.min(0.85, finishMetal * 0.60 + 0.14),
       roughness: Math.max(0.24, finishRough * 0.75),
       envMapIntensity: 0.55,
@@ -919,6 +974,8 @@ export function buildCustomSpacecraft(
   const heatShieldMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: 0x1b212b,
+      aoMap: pbr ? pbr.thermalArmor.ao : null,
+      aoMapIntensity: 0.78,
       metalness: 0.52,
       roughness: 0.54,
       envMapIntensity: 0.38,
@@ -994,11 +1051,13 @@ export function buildCustomSpacecraft(
   );
 
   // =========================================================================
-  // 2. SCULPTED AERODYNAMIC MULTI-MATERIAL HULL
+  // 2. SCULPTED AERODYNAMIC MULTI-MATERIAL HULL (panel-seam aoMap + 3D voxel cavity vertex AO)
   // =========================================================================
   const hull = buildSculptedAerospaceHull(bp, occ, uSeed);
-  const addHullMesh = (geo: THREE.BufferGeometry, mat: THREE.Material) => {
-    const m = new THREE.Mesh(geo, mat);
+  const addHullMesh = (geo: THREE.BufferGeometry, baseMat: THREE.MeshStandardMaterial) => {
+    const aoMat = trackMat(baseMat.clone());
+    aoMat.vertexColors = true;
+    const m = new THREE.Mesh(geo, aoMat);
     m.castShadow = true;
     m.receiveShadow = true;
     bodyRoot.add(m);

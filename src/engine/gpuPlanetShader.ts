@@ -501,6 +501,8 @@ void main() {
   vec3 emissiveLava = vec3(0.0);
   float fineGrain = 0.0;
   float desertHeight = 0.0;
+  float iceSssMask = 0.0;
+  float iceThinness = 0.0;
   vec3 warpedDir = dir;
 
   if (uBiome > 3.5) {
@@ -675,6 +677,9 @@ void main() {
         float snowLine = smoothstep(0.50, 0.68, hNorm + macroTex * 0.10 + lat * 0.18);
         albedo = mix(albedo, snow, snowLine);
         albedo = mix(albedo, snow, polar);
+        // Subtle subsurface translucency on polar ice caps & alpine glaciers
+        iceSssMask = clamp(polar * 0.72 + snowLine * 0.42, 0.0, 0.78);
+        iceThinness = clamp(0.32 + snowLine * 0.36 + max(0.0, fineGrain) * 0.35, 0.0, 1.0);
 
         if (rPresence > 0.03 && hNorm > 0.18) {
           float rf = 110.0 * radiusNorm * (1.0 + superClose * 4.0);
@@ -813,6 +818,10 @@ void main() {
       albedo *= 0.93 + macroTex * 0.14 + midTex * 0.09 + fineGrain * 0.44;
       reliefAO = mix(0.75, 1.05, 1.0 - deepCrev * 0.50 - subCrev * 0.20);
       bumpStrength = 1.12;
+      // Glacial subsurface scattering mask: strongest in pure ice, fractured crevasse rims & pressure ridges
+      float crevRim = smoothstep(0.02, 0.26, crevMain) * smoothstep(0.52, 0.18, crevMain);
+      iceSssMask = clamp((1.0 - darkExposure * 0.68) * (0.64 + ridgesIce * 0.26 + crevRim * 0.34), 0.18, 1.0);
+      iceThinness = clamp(0.28 + ridgesIce * 0.48 + crevRim * 0.52 + subCrev * 0.25, 0.0, 1.0);
     } else {
       // --- DESERT WORLD: rich red-brown ochre, terraced plateaus & irregular mountain massifs ---
       desertHeight = evalDesertHeight(dir, warpedDir, seedOff);
@@ -949,6 +958,10 @@ void main() {
   }
   albedo *= reliefAO;
 
+  // Convert sRGB-authored procedural biome albedos to physically calibrated linear space
+  vec3 linAlbedo = pow(max(albedo, vec3(0.0)), vec3(2.15));
+  vec3 linLava = pow(max(emissiveLava, vec3(0.0)), vec3(1.65)) * 1.45;
+
   // --- SINGLE HOST STAR LIGHTING: very dark night side, smooth day-night terminator ---
   float ndl = dot(shadeN, L);
   float geomNdl = dot(N, L);
@@ -959,17 +972,17 @@ void main() {
 
   float hasAtmo = clamp(uHasAtmo, 0.0, 1.0);
   float twilight = exp(-pow((geomNdl + 0.01) * 4.6, 2.0)) * hasAtmo;
-  vec3 sunsetTint = mix(vec3(1.0, 0.42, 0.18), vec3(1.0, 0.62, 0.28), smoothstep(-0.12, 0.12, geomNdl)) * twilight * 0.24;
+  vec3 sunsetTint = mix(vec3(0.95, 0.16, 0.025), vec3(1.0, 0.36, 0.07), smoothstep(-0.12, 0.12, geomNdl)) * twilight * 0.44;
 
   vec3 H = normalize(L + V);
   float ndh = max(0.0, dot(shadeN, H));
   float specPow = isOcean > 0.5 ? 96.0 : (uBiome > 1.5 && uBiome < 2.5 ? 42.0 : 16.0);
-  float specStrength = isOcean > 0.5 ? 0.66 : (uBiome > 1.5 && uBiome < 2.5 ? 0.18 : 0.03);
+  float specStrength = isOcean > 0.5 ? 0.92 : (uBiome > 1.5 && uBiome < 2.5 ? 0.24 : 0.025);
   float spec = pow(ndh, specPow) * specStrength * dayShadow * castShadow * smoothstep(-0.06, 0.24, ndl);
 
   if (isOcean > 0.5 && ndh > 0.92 && dayShadow > 0.1) {
     float sparkN = vnoise(dir * 260.0 + vec3(uTime * 0.40, -uTime * 0.30, uTime * 0.24));
-    spec += pow(smoothstep(0.68, 0.96, sparkN), 2.4) * smoothstep(0.92, 0.995, ndh) * 0.62 * dayShadow;
+    spec += pow(smoothstep(0.68, 0.96, sparkN), 2.4) * smoothstep(0.92, 0.995, ndh) * 0.95 * dayShadow;
   }
 
   // Distinct cloud shadows on continents/oceans (skipped at low quality or far range)
@@ -985,42 +998,55 @@ void main() {
     float cMacro = fbm2(cp);
     float cBand = 0.78 + 0.22 * cos(shadowDir.y * 7.4);
     float cMask = smoothstep(0.56, 0.80, cMacro * 0.68 * cBand + 0.50) * clamp(uCloudOpacity, 0.0, 1.0);
-    cloudShadow = 1.0 - cMask * 0.34;
+    cloudShadow = 1.0 - cMask * 0.38;
   }
 
-  // Very dark night side (only faintest starlight & delicate atmospheric scattering)
-  float dayBounce = (1.0 - clamp(ndl, 0.0, 1.0)) * dayShadow * 0.06;
-  vec3 nightFill = mix(vec3(0.007, 0.009, 0.016), uAtmoColor * 0.018 + vec3(0.007, 0.010, 0.018), hasAtmo);
-  vec3 ambient = albedo * (nightFill + uSunColor * dayBounce);
-  vec3 direct = (albedo * uSunColor * (diff * 1.34) + uSunColor * spec + sunsetTint * albedo) * cloudShadow;
+  // Very dark night side (calibrated linear starlight & delicate atmospheric fill)
+  float dayBounce = (1.0 - clamp(ndl, 0.0, 1.0)) * dayShadow * 0.045;
+  vec3 nightFill = mix(vec3(0.0010, 0.0014, 0.0028), uAtmoColor * 0.010 + vec3(0.0010, 0.0015, 0.0030), hasAtmo);
+  vec3 ambient = linAlbedo * (nightFill + uSunColor * dayBounce);
+  vec3 direct = (linAlbedo * uSunColor * (diff * 1.92) + uSunColor * spec + sunsetTint * linAlbedo) * cloudShadow;
 
+  // Spherical Fresnel sky reflection on oceans (no planar reflection on curved planetary water!)
   float fresnel = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 4.6);
   float softFresnel = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 2.4);
-  vec3 skyReflect = isOcean > 0.5 ? uAtmoColor * fresnel * (0.14 + 0.34 * dayShadow * cloudShadow) : vec3(0.0);
-  // Subtle glacial rim sheen (restrained so icy worlds NEVER wash out!)
-  vec3 iceSheen = (uBiome > 1.5 && uBiome < 2.5)
-    ? vec3(0.32, 0.62, 0.90) * pow(1.0 - clamp(dot(shadeN, V), 0.0, 1.0), 4.0) * (0.04 + 0.14 * diff)
-    : vec3(0.0);
+  vec3 skyReflect = isOcean > 0.5 ? uAtmoColor * fresnel * (0.06 + 0.26 * dayShadow * cloudShadow) : vec3(0.0);
 
-  // Crisp close-up ground + smooth aerial perspective / atmospheric haze at distance (never blurry!)
+  // Physically-inspired glacial Subsurface Scattering (SSS) on icy worlds & polar ice caps
+  vec3 iceSss = vec3(0.0);
+  if (iceSssMask > 0.01) {
+    vec3 sssHalf = normalize(L + shadeN * 0.46);
+    float sssBack = pow(clamp(dot(V, -sssHalf), 0.0, 1.0), 3.0);
+    float sssWrap = clamp((ndl + 0.40) / 1.40, 0.0, 1.0) * smoothstep(-0.32, 0.36, geomNdl);
+    float sssRim = pow(1.0 - clamp(dot(shadeN, V), 0.0, 1.0), 2.4) * smoothstep(-0.22, 0.44, geomNdl);
+    vec3 deepGlacial = vec3(0.012, 0.145, 0.34);
+    vec3 thinCyan = vec3(0.065, 0.44, 0.68);
+    vec3 scatterCol = mix(deepGlacial, thinCyan, iceThinness);
+    float sssEnergy = (sssWrap * 0.34 + sssBack * (0.58 + 0.52 * iceThinness) + sssRim * 0.26) * iceSssMask * cloudShadow;
+    iceSss = scatterCol * uSunColor * sssEnergy * (0.55 + 0.45 * castShadow);
+  }
+
+  // Crisp close-up ground + smooth aerial perspective / atmospheric haze at distance
   float farHazeMask = smoothstep(0.65, 5.2, distRatio);
   float grazingHaze = smoothstep(0.0, 0.85, 1.0 - clamp(dot(N, V), 0.0, 1.0));
   float dayLitEnv = smoothstep(-0.18, 0.42, geomNdl);
-  vec3 hazeTint = mix(uAtmoColor * 0.72 + vec3(0.08, 0.10, 0.14), uAtmoColor * 1.15 + sunsetTint * 0.45, dayLitEnv);
-  float aerialAmount = hasAtmo * clamp(grazingHaze * (0.24 + 0.28 * farHazeMask) + farHazeMask * 0.14, 0.0, 0.54) * dayLitEnv;
+  vec3 hazeTint = mix(uAtmoColor * 0.48 + vec3(0.014, 0.020, 0.032), uAtmoColor * 0.92 + sunsetTint * 0.38, dayLitEnv);
+  float aerialAmount = hasAtmo * clamp(grazingHaze * (0.20 + 0.24 * farHazeMask) + farHazeMask * 0.12, 0.0, 0.48) * dayLitEnv;
 
   // Atmospheric horizon veil strictly on planets that have an atmosphere
-  vec3 limbHaze = uAtmoColor * (fresnel * 0.42 + softFresnel * 0.14 * farHazeMask) * smoothstep(-0.20, 0.42, geomNdl) * hasAtmo;
+  vec3 limbHaze = uAtmoColor * (fresnel * 0.34 + softFresnel * 0.10 * farHazeMask) * smoothstep(-0.20, 0.42, geomNdl) * hasAtmo;
 
-  vec3 col = ambient + direct + skyReflect + iceSheen + emissiveLava;
-  col = mix(col, hazeTint * (0.22 + 0.88 * dayLitEnv), aerialAmount) + limbHaze;
-  // Subtle anti-banding dither (eliminates 8-bit steps in smooth terminator & atmosphere gradients)
-  float dither = (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) * (0.6 / 255.0);
-  col = max(vec3(0.0), col / (1.0 + col * 0.18) + vec3(dither));
+  vec3 col = ambient + direct + skyReflect + iceSss + linLava;
+  col = mix(col, hazeTint * (0.14 + 0.86 * dayLitEnv), aerialAmount) + limbHaze;
+  // Subtle anti-banding dither in linear space
+  float dither = (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) * (0.4 / 255.0);
+  col = max(vec3(0.0), col + vec3(dither));
 
   float outAlpha = uBiome > 3.5 ? clamp(uGasDiveFade, 0.0, 1.0) : 1.0;
   if (outAlpha < 0.01) discard;
   gl_FragColor = vec4(col, outAlpha);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }
 `;
 
@@ -1146,18 +1172,37 @@ void main() {
   }
 
   float sunDot = dot(N, L);
-  float lit = smoothstep(-0.14, 0.32, sunDot);
-  float twilight = exp(-pow((sunDot + 0.01) * 4.8, 2.0));
+  float lit = smoothstep(-0.16, 0.34, sunDot);
+  float twilight = exp(-pow((sunDot + 0.01) * 4.6, 2.0));
 
-  float edgeMask = 1.0 - smoothstep(0.56, 0.76, density);
-  float silverLining = edgeMask * pow(max(0.0, dot(-V, L)), 6.0) * (0.35 + 0.65 * lit);
+  // Physically-inspired Cloud Subsurface Scattering (Beer-Lambert transmittance + powder + dual-lobe HG)
+  float opticalDepth = smoothstep(0.52, 0.84, density);
+  float thinEdge = 1.0 - opticalDepth;
+  float transmittance = exp(-opticalDepth * 1.55);
+  float powder = 1.0 - exp(-opticalDepth * 2.8);
+  float cosTheta = clamp(dot(-V, L), -1.0, 1.0);
+  float g1 = 0.66;
+  float hgFwd = (1.0 - g1 * g1) / pow(max(0.08, 1.0 + g1 * g1 - 2.0 * g1 * cosTheta), 1.5);
+  float g2 = 0.20;
+  float hgSoft = (1.0 - g2 * g2) / pow(max(0.25, 1.0 + g2 * g2 - 2.0 * g2 * cosTheta), 1.5);
+  float phase = clamp(hgFwd * 0.18 + hgSoft * 0.22, 0.0, 2.2);
 
-  vec3 nightCloud = vec3(0.008, 0.012, 0.022);
-  vec3 dayCloud = uSunColor * 0.92 * mix(0.76, 1.0, smoothstep(0.54, 0.78, density)) * cloudBump + uSunColor * silverLining * 0.72;
-  vec3 cloudBase = mix(nightCloud, dayCloud, lit);
-  cloudBase += vec3(1.0, 0.44, 0.18) * twilight * (0.24 + edgeMask * 0.18);
+  // Warm translucent SSS bleed across cloud thickness & backlit silver-lining rims
+  float sssForward = (0.32 + 0.68 * transmittance) * phase * (0.28 + 0.72 * lit);
+  float wrapLit = clamp((sunDot + 0.36) / 1.36, 0.0, 1.0);
+  vec3 shadowTint = mix(vec3(0.045, 0.085, 0.16), vec3(0.16, 0.22, 0.30), wrapLit);
+  vec3 directCloud = uSunColor * mix(0.62, 1.32, opticalDepth) * (0.58 + 0.42 * powder) * cloudBump;
+  vec3 sssTint = mix(vec3(1.0, 0.88, 0.74), vec3(1.0, 0.96, 0.90), thinEdge);
+  vec3 dayCloud = mix(shadowTint, directCloud, 0.42 + 0.58 * lit) + uSunColor * sssTint * sssForward * 0.62;
 
-  gl_FragColor = vec4(cloudBase, alpha);
+  vec3 nightCloud = vec3(0.0012, 0.0020, 0.0042);
+  vec3 cloudBase = mix(nightCloud, dayCloud, smoothstep(-0.22, 0.28, sunDot));
+  // Rich warm coral-amber twilight subsurface transmission through thin cloud edges
+  cloudBase += vec3(0.95, 0.19, 0.035) * twilight * (0.22 + thinEdge * 0.42) * (0.55 + 0.45 * transmittance);
+
+  gl_FragColor = vec4(max(vec3(0.0), cloudBase), alpha);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }
 `;
 
@@ -1312,26 +1357,40 @@ void main() {
   }
 
   float depthT = uLayerIndex * 0.42;
-  vec3 baseCol = mix(cTop, cDeep, clamp(depthT + (1.0 - density) * 0.28, 0.0, 0.92));
+  vec3 baseCol = pow(max(mix(cTop, cDeep, clamp(depthT + (1.0 - density) * 0.28, 0.0, 0.92)), vec3(0.0)), vec3(2.15));
 
   float sunDot = dot(N, L);
   float lit = smoothstep(-0.24, 0.34, sunDot);
-  float depthAtten = uLayerIndex < 0.5 ? 1.0 : uLayerIndex < 1.5 ? 0.76 : 0.48;
-  float forwardScatter = pow(max(0.0, dot(-V, L)), 4.5) * (1.0 - density * 0.55) * 0.45 * lit;
-  vec3 col = baseCol * uSunColor * (0.04 + 0.96 * lit * depthAtten) + uSunColor * forwardScatter * baseCol;
+  float twilight = exp(-pow((sunDot + 0.03) * 4.2, 2.0));
+  float depthAtten = uLayerIndex < 0.5 ? 1.0 : uLayerIndex < 1.5 ? 0.76 : 0.46;
+
+  // Multi-strata Cloud Subsurface Scattering (Beer-Lambert + Henyey-Greenstein backlit glow)
+  float transmittance = exp(-density * (1.25 + uLayerIndex * 0.45));
+  float powder = 1.0 - exp(-density * 2.4);
+  float cosTheta = clamp(dot(-V, L), -1.0, 1.0);
+  float g = 0.62;
+  float hg = (1.0 - g * g) / pow(max(0.10, 1.0 + g * g - 2.0 * g * cosTheta), 1.5);
+  float sssForward = clamp(hg * 0.22, 0.0, 1.8) * (0.35 + 0.65 * transmittance) * lit * depthAtten;
+  float sssWrap = clamp((sunDot + 0.42) / 1.42, 0.0, 1.0) * (1.0 - lit * 0.45) * depthAtten;
+
+  vec3 warmCore = mix(baseCol * 1.45, vec3(0.95, 0.72, 0.46), 0.35);
+  vec3 col = baseCol * uSunColor * (0.015 + 1.55 * lit * depthAtten * (0.62 + 0.38 * powder));
+  col += warmCore * uSunColor * (sssForward * 0.62 + sssWrap * 0.18 + twilight * transmittance * 0.26);
 
   // Subtle deep sheet-lightning flashes inside the deepest storm deck
   if (uLayerIndex > 1.5) {
     float cell = vnoise(dir * 18.0 + vec3(floor(uTime * 1.6) * 3.7, 0.0, -floor(uTime * 1.6) * 2.1));
     float pulse = pow(smoothstep(0.82, 0.98, cell), 2.5) * (0.5 + 0.5 * sin(uTime * 19.0 + dir.x * 22.0));
-    col += mix(vec3(0.85, 0.72, 1.0), vec3(1.0, 0.65, 0.35), step(4.5, uPaletteVariant)) * pulse * 0.85;
+    col += mix(vec3(0.68, 0.52, 1.25), vec3(1.25, 0.42, 0.12), step(4.5, uPaletteVariant)) * pulse * 1.15;
   }
 
   // Soft rim softening at grazing sphere angles
   float grazing = smoothstep(0.02, 0.26, abs(dot(N, V)));
   float alpha = density * uOpacity * nearPunchFade * mix(0.62, 1.0, grazing);
   if (alpha < 0.008) discard;
-  gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.94));
+  gl_FragColor = vec4(max(vec3(0.0), col), clamp(alpha, 0.0, 0.94));
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }
 `;
 

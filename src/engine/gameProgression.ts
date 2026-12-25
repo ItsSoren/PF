@@ -9,6 +9,8 @@
  * - Zero Math.random() anywhere.
  */
 
+import type { ShipClassId } from './enemyShipGenerator';
+import { createFullSubsystems, type ShipSubsystems } from './shipSubsystems';
 import {
   cloneBlueprint,
   type CustomShipBlueprint,
@@ -19,8 +21,25 @@ import {
   SHIP_PRESETS,
 } from './shipBlueprint';
 
-export type ResourceKey = 'titane' | 'silicium' | 'plasma' | 'quantique' | 'credits';
+export type ResourceKey =
+  | 'titane'
+  | 'silicium'
+  | 'plasma'
+  | 'quantique'
+  | 'metaux'
+  | 'cristaux'
+  | 'gaz'
+  | 'alliages'
+  | 'composants'
+  | 'carburant'
+  | 'credits';
 export type UpgradeKey = 'lasers' | 'missiles' | 'shields' | 'hull' | 'engines' | 'mining';
+
+export type FleetShipStatus = 'operational' | 'damaged' | 'wreck' | 'disabled_cruiser';
+export type FleetShipRole = 'flagship' | 'escort' | 'screen' | 'support' | 'reserve';
+export type FleetShipAssignment = 'flagship' | 'deployed' | 'docked';
+export type FleetFormation = 'wedge' | 'echelon' | 'line' | 'dispersed';
+export type FleetSpacing = 'close' | 'medium' | 'far';
 
 export interface ResourceCargo {
   titane: number;
@@ -28,6 +47,14 @@ export interface ResourceCargo {
   plasma: number;
   quantique: number;
   credits: number;
+  /** Raw extracted resources (Prompt 11). */
+  metaux?: number;
+  cristaux?: number;
+  gaz?: number;
+  /** Refined resources from the refinery (Prompt 11). */
+  alliages?: number;
+  composants?: number;
+  carburant?: number;
 }
 
 export interface ShipUpgrades {
@@ -44,12 +71,22 @@ export interface FleetShipEntry {
   name: string;
   blueprint: CustomShipBlueprint;
   code: string;
+  shipClass: ShipClassId;
+  status: FleetShipStatus;
+  hullPct: number; // 0..100
+  subsystems: ShipSubsystems;
+  captainId: string | null;
+  role: FleetShipRole;
+  assignment: FleetShipAssignment;
 }
 
 export interface FleetState {
   activeId: string;
-  unlockedSlots: number; // 2..6 (first 2 free: Éole-X + 1 custom ship)
+  unlockedSlots: number; // 2..MAX_FLEET_SLOTS (first 2 free)
   ships: FleetShipEntry[];
+  formation: FleetFormation;
+  spacing: FleetSpacing;
+  purchaseCounter: number;
 }
 
 export interface PlayerProgressionState {
@@ -128,16 +165,64 @@ export const RESOURCE_META: Record<
     source: 'Points faibles de croiseurs, corvettes lourdes et épaves rares',
     usage: 'Requis pour les boucliers, missiles avancés et nouveaux emplacements de flotte.',
   },
+  metaux: {
+    label: 'Métaux bruts',
+    short: 'Me',
+    color: '#94A3B8',
+    source: 'Extraction en secteur et dégâts infligés aux coques ennemies',
+    usage: 'Transformés en alliages à la raffinerie.',
+  },
+  cristaux: {
+    label: 'Cristaux bruts',
+    short: 'Crx',
+    color: '#67E8F9',
+    source: 'Extraction en secteur et dégâts infligés aux boucliers ennemis',
+    usage: 'Transformés en composants à la raffinerie.',
+  },
+  gaz: {
+    label: 'Gaz bruts',
+    short: 'Gaz',
+    color: '#86EFAC',
+    source: 'Extraction en secteur et épaves dérivantes',
+    usage: 'Raffinés en carburant.',
+  },
+  alliages: {
+    label: 'Alliages',
+    short: 'All',
+    color: '#E2E8F0',
+    source: 'Raffinerie (métaux bruts) ou marché du secteur',
+    usage: 'Réparations structurelles réelles et réserve avant combat.',
+  },
+  composants: {
+    label: 'Composants',
+    short: 'Cmp',
+    color: '#60A5FA',
+    source: 'Raffinerie (cristaux bruts) ou marché du secteur',
+    usage: 'Réparations des systèmes, réacteurs et réserve avant combat.',
+  },
+  carburant: {
+    label: 'Carburant',
+    short: 'Crb',
+    color: '#FBBF24',
+    source: 'Raffinerie (gaz bruts) ou marché du secteur',
+    usage: 'Extraction, réparations et réserve obligatoire avant d’engager un combat.',
+  },
   credits: {
     label: 'Crédits',
     short: 'Cr',
     color: '#34D399',
-    source: 'Primes sur ennemis, croiseurs, points faibles et épaves',
-    usage: 'Monnaie principale : paie chaque amélioration, les réparations et les baies de flotte.',
+    source: 'Primes sur dégâts infligés, épaves et ventes au marché',
+    usage: 'Monnaie principale : achats au marché, raffinerie, réparations et flotte.',
   },
 };
 
 export const RESOURCE_ORDER: ResourceKey[] = [
+  'metaux',
+  'cristaux',
+  'gaz',
+  'alliages',
+  'composants',
+  'carburant',
   'titane',
   'silicium',
   'plasma',
@@ -145,8 +230,18 @@ export const RESOURCE_ORDER: ResourceKey[] = [
   'credits',
 ];
 
-export const MAX_FLEET_SLOTS = 6;
+export const MAX_FLEET_SLOTS = 8;
 export const MAX_UPGRADE_LEVEL = 5;
+
+export function inferShipClassFromBlueprint(bp: CustomShipBlueprint): ShipClassId {
+  if (bp.isCarrier) return 'cruiser';
+  const scale = Number.isFinite(bp.scale) ? bp.scale : 1.0;
+  if (scale >= 9.6) return 'destroyer';
+  if (scale >= 6.4) return 'cruiser';
+  if (scale >= 3.0) return 'frigate';
+  if (scale >= 1.75) return 'corvette';
+  return 'fighter';
+}
 
 export const UPGRADE_DEFS: UpgradeDefinition[] = [
   {
@@ -225,7 +320,7 @@ export const UPGRADE_DEFS: UpgradeDefinition[] = [
   },
 ];
 
-const LOCAL_PROGRESSION_KEY = 'astraea_progression_v1';
+export const LOCAL_PROGRESSION_KEY = 'astraea_progression_v1';
 
 export function createStarterCargo(): ResourceCargo {
   return {
@@ -234,6 +329,12 @@ export function createStarterCargo(): ResourceCargo {
     plasma: 15,
     quantique: 1,
     credits: 180,
+    metaux: 36,
+    cristaux: 24,
+    gaz: 28,
+    alliages: 22,
+    composants: 16,
+    carburant: 65,
   };
 }
 
@@ -252,25 +353,40 @@ export const DEFAULT_UPGRADES: ShipUpgrades = createStarterUpgrades();
 
 export function createDefaultFleet(initialBp?: CustomShipBlueprint): FleetState {
   const eoleBp = createDefaultBlueprint();
+  const hasCustomInitial = Boolean(initialBp && initialBp.mode === 'custom');
+  const activeId = hasCustomInitial ? 'slot-custom-1' : 'slot-eolex';
+
   const ships: FleetShipEntry[] = [
     {
       id: 'slot-eolex',
       name: 'Éole-X (Standard)',
       blueprint: eoleBp,
       code: '0',
+      shipClass: 'fighter',
+      status: 'operational',
+      hullPct: 100,
+      subsystems: createFullSubsystems(),
+      captainId: activeId === 'slot-eolex' ? null : 'cap-vey',
+      role: activeId === 'slot-eolex' ? 'flagship' : 'escort',
+      assignment: activeId === 'slot-eolex' ? 'flagship' : 'deployed',
     },
   ];
-  let activeId = 'slot-eolex';
 
-  if (initialBp && initialBp.mode === 'custom') {
+  if (hasCustomInitial && initialBp) {
     const customCopy = cloneBlueprint(initialBp);
     ships.push({
       id: 'slot-custom-1',
       name: customCopy.presetName || 'Prototype Alpha',
       blueprint: customCopy,
       code: encodeShipCode(customCopy),
+      shipClass: inferShipClassFromBlueprint(customCopy),
+      status: 'operational',
+      hullPct: 100,
+      subsystems: createFullSubsystems(),
+      captainId: null,
+      role: 'flagship',
+      assignment: 'flagship',
     });
-    activeId = 'slot-custom-1';
   } else {
     const starterCustom = cloneBlueprint(SHIP_PRESETS.catamaran);
     ships.push({
@@ -278,6 +394,13 @@ export function createDefaultFleet(initialBp?: CustomShipBlueprint): FleetState 
       name: 'Intercepteur Perso',
       blueprint: starterCustom,
       code: encodeShipCode(starterCustom),
+      shipClass: inferShipClassFromBlueprint(starterCustom),
+      status: 'operational',
+      hullPct: 100,
+      subsystems: createFullSubsystems(),
+      captainId: 'cap-vey',
+      role: 'escort',
+      assignment: 'deployed',
     });
   }
 
@@ -285,6 +408,9 @@ export function createDefaultFleet(initialBp?: CustomShipBlueprint): FleetState 
     activeId,
     unlockedSlots: 2,
     ships,
+    formation: 'wedge',
+    spacing: 'medium',
+    purchaseCounter: 0,
   };
 }
 
@@ -352,7 +478,7 @@ export function computeShipStats(
 export function canAfford(cargo: ResourceCargo, cost: Partial<ResourceCargo>): boolean {
   for (const key of RESOURCE_ORDER) {
     const need = cost[key] ?? 0;
-    if (need > 0 && cargo[key] < need) return false;
+    if (need > 0 && (cargo[key] ?? 0) < need) return false;
   }
   return true;
 }
@@ -364,17 +490,31 @@ export function spendResources(cargo: ResourceCargo, cost: Partial<ResourceCargo
     plasma: Math.max(0, cargo.plasma - (cost.plasma ?? 0)),
     quantique: Math.max(0, cargo.quantique - (cost.quantique ?? 0)),
     credits: Math.max(0, cargo.credits - (cost.credits ?? 0)),
+    metaux: Math.max(0, (cargo.metaux ?? 0) - (cost.metaux ?? 0)),
+    cristaux: Math.max(0, (cargo.cristaux ?? 0) - (cost.cristaux ?? 0)),
+    gaz: Math.max(0, (cargo.gaz ?? 0) - (cost.gaz ?? 0)),
+    alliages: Math.max(0, (cargo.alliages ?? 0) - (cost.alliages ?? 0)),
+    composants: Math.max(0, (cargo.composants ?? 0) - (cost.composants ?? 0)),
+    carburant: Math.max(0, (cargo.carburant ?? 0) - (cost.carburant ?? 0)),
   };
 }
 
 export function addResources(cargo: ResourceCargo, gain: Partial<ResourceCargo>): ResourceCargo {
   const cap = 9_999_999;
+  const add = (a: number | undefined, b: number | undefined) =>
+    Math.min(cap, Math.max(0, Math.round(a ?? 0)) + Math.max(0, Math.round(b ?? 0)));
   return {
-    titane: Math.min(cap, cargo.titane + Math.max(0, Math.round(gain.titane ?? 0))),
-    silicium: Math.min(cap, cargo.silicium + Math.max(0, Math.round(gain.silicium ?? 0))),
-    plasma: Math.min(cap, cargo.plasma + Math.max(0, Math.round(gain.plasma ?? 0))),
-    quantique: Math.min(cap, cargo.quantique + Math.max(0, Math.round(gain.quantique ?? 0))),
-    credits: Math.min(cap, cargo.credits + Math.max(0, Math.round(gain.credits ?? 0))),
+    titane: add(cargo.titane, gain.titane),
+    silicium: add(cargo.silicium, gain.silicium),
+    plasma: add(cargo.plasma, gain.plasma),
+    quantique: add(cargo.quantique, gain.quantique),
+    credits: add(cargo.credits, gain.credits),
+    metaux: add(cargo.metaux, gain.metaux),
+    cristaux: add(cargo.cristaux, gain.cristaux),
+    gaz: add(cargo.gaz, gain.gaz),
+    alliages: add(cargo.alliages, gain.alliages),
+    composants: add(cargo.composants, gain.composants),
+    carburant: add(cargo.carburant, gain.carburant),
   };
 }
 
@@ -409,6 +549,12 @@ export function applyDeathCargoPenalty(
     plasma: Math.floor(cargo.plasma * rate),
     quantique: Math.floor(cargo.quantique * rate),
     credits: Math.floor(cargo.credits * rate * 0.5),
+    metaux: Math.floor((cargo.metaux ?? 0) * rate),
+    cristaux: Math.floor((cargo.cristaux ?? 0) * rate),
+    gaz: Math.floor((cargo.gaz ?? 0) * rate),
+    alliages: Math.floor((cargo.alliages ?? 0) * rate),
+    composants: Math.floor((cargo.composants ?? 0) * rate),
+    carburant: Math.floor((cargo.carburant ?? 0) * rate),
   };
   const remaining: ResourceCargo = {
     titane: cargo.titane - lost.titane,
@@ -416,6 +562,12 @@ export function applyDeathCargoPenalty(
     plasma: cargo.plasma - lost.plasma,
     quantique: cargo.quantique - lost.quantique,
     credits: cargo.credits - lost.credits,
+    metaux: (cargo.metaux ?? 0) - (lost.metaux ?? 0),
+    cristaux: (cargo.cristaux ?? 0) - (lost.cristaux ?? 0),
+    gaz: (cargo.gaz ?? 0) - (lost.gaz ?? 0),
+    alliages: (cargo.alliages ?? 0) - (lost.alliages ?? 0),
+    composants: (cargo.composants ?? 0) - (lost.composants ?? 0),
+    carburant: (cargo.carburant ?? 0) - (lost.carburant ?? 0),
   };
   return { remaining, lost };
 }
@@ -527,6 +679,13 @@ export function loadLocalProgression(initialBp?: CustomShipBlueprint): PlayerPro
           name,
           blueprint: bp,
           code: s.code,
+          shipClass: inferShipClassFromBlueprint(bp),
+          status: 'operational',
+          hullPct: 100,
+          subsystems: createFullSubsystems(),
+          captainId: null,
+          role: 'reserve',
+          assignment: 'docked',
         });
       }
       if (ships.length === 0) {
@@ -540,13 +699,23 @@ export function loadLocalProgression(initialBp?: CustomShipBlueprint): PlayerPro
         };
       }
       const activeId = ships.some((s) => s.id === parsed.activeId) ? String(parsed.activeId) : ships[0].id;
+      const normalizedShips = ships.map((s) =>
+        s.id === activeId ? { ...s, role: 'flagship' as const, assignment: 'flagship' as const, captainId: null } : s,
+      );
       return {
         cargo,
         upgrades,
         kills: Math.max(0, Math.trunc(Number(parsed.kills ?? 0))),
         wrecksLooted: Math.max(0, Math.trunc(Number(parsed.wrecksLooted ?? 0))),
         asteroidsMined: Math.max(0, Math.trunc(Number(parsed.asteroidsMined ?? 0))),
-        fleet: { activeId, unlockedSlots, ships },
+        fleet: {
+          activeId,
+          unlockedSlots,
+          ships: normalizedShips,
+          formation: 'wedge',
+          spacing: 'medium',
+          purchaseCounter: 0,
+        },
       };
     }
   } catch {
@@ -580,3 +749,407 @@ export function saveLocalProgression(state: PlayerProgressionState): void {
 export function getActiveFleetShip(fleet: FleetState): FleetShipEntry {
   return fleet.ships.find((s) => s.id === fleet.activeId) ?? fleet.ships[0];
 }
+
+// ============================================================================
+// Prompt 20 — Plans, niveaux de flotte, XP des capitaines, alerte & parcours 30 min
+// ============================================================================
+
+export interface ShipBlueprintPlan {
+  id: string;
+  shipClass: ShipClassId;
+  title: string;
+  description: string;
+  requiredFleetLevel: number;
+  requiredKills: number;
+  requiredWrecks: number;
+  requiredDiscovered: number;
+  cost: Partial<ResourceCargo>;
+}
+
+export const SHIP_BLUEPRINT_PLANS: readonly ShipBlueprintPlan[] = [
+  {
+    id: 'plan_corvette',
+    shipClass: 'corvette',
+    title: 'Plan Corvette d’escorte',
+    description: 'Coque rapide et blindée capable d’encaisser les patrouilles disputées.',
+    requiredFleetLevel: 1,
+    requiredKills: 1,
+    requiredWrecks: 0,
+    requiredDiscovered: 1,
+    cost: { metaux: 25, composants: 10, credits: 140 },
+  },
+  {
+    id: 'plan_bomber',
+    shipClass: 'bomber',
+    title: 'Plan Bombardier lourd',
+    description: 'Châssis torpilleur redoutable contre les cuirassés et bastions.',
+    requiredFleetLevel: 2,
+    requiredKills: 4,
+    requiredWrecks: 1,
+    requiredDiscovered: 1,
+    cost: { alliages: 40, composants: 24, credits: 320 },
+  },
+  {
+    id: 'plan_frigate',
+    shipClass: 'frigate',
+    title: 'Plan Frégate d’escorte',
+    description: 'Protection anti-chasseurs et couverture de ligne autour des vaisseaux lourds.',
+    requiredFleetLevel: 3,
+    requiredKills: 8,
+    requiredWrecks: 2,
+    requiredDiscovered: 2,
+    cost: { alliages: 90, composants: 55, credits: 680 },
+  },
+  {
+    id: 'plan_cruiser',
+    shipClass: 'cruiser',
+    title: 'Plan Croiseur rebelle',
+    description: 'Vaisseau amiral à hangars avec atelier de réparation embarqué.',
+    requiredFleetLevel: 4,
+    requiredKills: 12,
+    requiredWrecks: 3,
+    requiredDiscovered: 3,
+    cost: { alliages: 180, composants: 110, quantique: 4, credits: 1500 },
+  },
+  {
+    id: 'plan_carrier',
+    shipClass: 'carrier',
+    title: 'Plan Porte-vaisseaux',
+    description: 'Plateforme d’appui déployant bombardiers et escadrilles complètes.',
+    requiredFleetLevel: 6,
+    requiredKills: 22,
+    requiredWrecks: 5,
+    requiredDiscovered: 5,
+    cost: { alliages: 280, composants: 170, quantique: 8, credits: 2800 },
+  },
+  {
+    id: 'plan_dreadnought',
+    shipClass: 'dreadnought',
+    title: 'Plan Cuirassé de rupture',
+    description: 'Pièce maîtresse blindée capable de briser une flotte ennemie.',
+    requiredFleetLevel: 8,
+    requiredKills: 35,
+    requiredWrecks: 8,
+    requiredDiscovered: 6,
+    cost: { alliages: 420, composants: 250, quantique: 14, credits: 4200 },
+  },
+];
+
+export interface FleetLevelSummary {
+  level: number;
+  xp: number;
+  currentLevelFloorXp: number;
+  nextLevelXp: number;
+  progressPct: number;
+  title: string;
+}
+
+const FLEET_LEVEL_TITLES = [
+  'Cellule rebelle',
+  'Patrouille libre',
+  'Escadrille agile',
+  'Flottille de rupture',
+  'Division d’assaut',
+  'Escadre tactique',
+  'Force expéditionnaire',
+  'Armada rebelle',
+] as const;
+
+export function computeFleetLevel(input: {
+  kills: number;
+  wrecksLooted: number;
+  asteroidsMined: number;
+  discoveredSystems: number;
+  totalCaptainXp?: number;
+}): FleetLevelSummary {
+  const xp = Math.max(
+    0,
+    Math.round(
+      input.kills * 120 +
+        input.wrecksLooted * 85 +
+        input.asteroidsMined * 28 +
+        input.discoveredSystems * 110 +
+        (input.totalCaptainXp ?? 0) * 0.25,
+    ),
+  );
+  // Smooth curve so ~30 min of play comfortably reaches level 4–5 (first cruiser!)
+  let level = 1;
+  let floorXp = 0;
+  let stepCost = 220;
+  while (level < 20 && xp >= floorXp + stepCost) {
+    floorXp += stepCost;
+    level += 1;
+    stepCost = Math.round(stepCost * 1.38);
+  }
+  const nextLevelXp = floorXp + stepCost;
+  const progressPct =
+    level >= 20
+      ? 100
+      : Math.max(0, Math.min(100, Math.round(((xp - floorXp) / Math.max(1, stepCost)) * 100)));
+  const titleIdx = Math.min(FLEET_LEVEL_TITLES.length - 1, Math.floor((level - 1) / 2));
+  return {
+    level,
+    xp,
+    currentLevelFloorXp: floorXp,
+    nextLevelXp,
+    progressPct,
+    title: FLEET_LEVEL_TITLES[titleIdx],
+  };
+}
+
+export interface CaptainRankSummary {
+  captainId: string;
+  xp: number;
+  level: number;
+  rankLabel: string;
+  nextLevelXp: number;
+  progressPct: number;
+  bonusMult: number; // 1.00 .. 1.36
+}
+
+export function getCaptainRank(captainId: string, rawXp: number): CaptainRankSummary {
+  const xp = Math.max(0, Math.round(rawXp));
+  let level = 1;
+  let floor = 0;
+  let step = 100;
+  while (level < 10 && xp >= floor + step) {
+    floor += step;
+    level += 1;
+    step = Math.round(step * 1.32);
+  }
+  const rankLabel =
+    level >= 8
+      ? 'As rebelle'
+      : level >= 6
+        ? 'Commandant'
+        : level >= 4
+          ? 'Vétéran'
+          : level >= 2
+            ? 'Confirmé'
+            : 'Recrue';
+  return {
+    captainId,
+    xp,
+    level,
+    rankLabel,
+    nextLevelXp: floor + step,
+    progressPct:
+      level >= 10
+        ? 100
+        : Math.max(0, Math.min(100, Math.round(((xp - floor) / Math.max(1, step)) * 100))),
+    bonusMult: Number((1 + (level - 1) * 0.04).toFixed(2)),
+  };
+}
+
+export function awardCaptainXp(
+  captainXp: Record<string, number> | undefined,
+  captainIds: string[],
+  amount: number,
+): Record<string, number> {
+  const next: Record<string, number> = { ...(captainXp ?? {}) };
+  const gain = Math.max(0, Math.round(amount));
+  if (gain <= 0) return next;
+  for (const id of captainIds) {
+    if (!id) continue;
+    next[id] = Math.min(999_999, Math.max(0, (next[id] ?? 0) + gain));
+  }
+  return next;
+}
+
+export type EnemyAlertTier = 'low' | 'watch' | 'hunted' | 'manhunt';
+
+export interface EnemyAlertSummary {
+  value: number; // 0..100
+  tier: EnemyAlertTier;
+  label: string;
+  encounterPressureMult: number;
+  ambushChanceBonus: number;
+}
+
+export function getEnemyAlertSummary(rawAlert: number): EnemyAlertSummary {
+  const value = Math.max(0, Math.min(100, Math.round(rawAlert)));
+  if (value >= 75) {
+    return {
+      value,
+      tier: 'manhunt',
+      label: 'Traque active',
+      encounterPressureMult: 1.45,
+      ambushChanceBonus: 0.25,
+    };
+  }
+  if (value >= 50) {
+    return {
+      value,
+      tier: 'hunted',
+      label: 'Chasse engagée',
+      encounterPressureMult: 1.25,
+      ambushChanceBonus: 0.15,
+    };
+  }
+  if (value >= 25) {
+    return {
+      value,
+      tier: 'watch',
+      label: 'Vigilance accrue',
+      encounterPressureMult: 1.1,
+      ambushChanceBonus: 0.08,
+    };
+  }
+  return {
+    value,
+    tier: 'low',
+    label: 'Faible',
+    encounterPressureMult: 1.0,
+    ambushChanceBonus: 0,
+  };
+}
+
+export function shiftEnemyAlert(current: number, delta: number): number {
+  return Math.max(0, Math.min(100, Math.round((current || 0) + delta)));
+}
+
+export function canUnlockPlan(
+  plan: ShipBlueprintPlan,
+  ctx: {
+    cargo: ResourceCargo;
+    fleetLevel: number;
+    kills: number;
+    wrecksLooted: number;
+    discoveredSystems: number;
+    unlockedPlans: string[];
+  },
+): { ok: boolean; reason?: string } {
+  if (ctx.unlockedPlans.includes(plan.id)) {
+    return { ok: false, reason: 'Plan déjà débloqué' };
+  }
+  if (ctx.fleetLevel < plan.requiredFleetLevel) {
+    return { ok: false, reason: `Niveau de flotte ${plan.requiredFleetLevel} requis` };
+  }
+  if (ctx.kills < plan.requiredKills) {
+    return { ok: false, reason: `${plan.requiredKills} victoires requises` };
+  }
+  if (ctx.wrecksLooted < plan.requiredWrecks) {
+    return { ok: false, reason: `${plan.requiredWrecks} épaves pillées requises` };
+  }
+  if (ctx.discoveredSystems < plan.requiredDiscovered) {
+    return { ok: false, reason: `${plan.requiredDiscovered} systèmes découverts requis` };
+  }
+  if (!canAfford(ctx.cargo, plan.cost)) {
+    return { ok: false, reason: 'Ressources insuffisantes' };
+  }
+  return { ok: true };
+}
+
+export interface CampaignStepProgress {
+  id: string;
+  timeWindow: string; // e.g. "0–5 min"
+  title: string;
+  goal: string;
+  current: number;
+  target: number;
+  done: boolean;
+  progressPct: number;
+}
+
+export interface CampaignRoadmapSummary {
+  steps: CampaignStepProgress[];
+  currentStepIndex: number;
+  completedCount: number;
+  overallPct: number;
+  cruiserUnlocked: boolean;
+}
+
+/**
+ * 30-minute guided progression from starter fighter/corvette to the first rebel cruiser.
+ */
+export function evaluateCampaignRoadmap(input: {
+  fleetLevel: number;
+  kills: number;
+  wrecksLooted: number;
+  asteroidsMined: number;
+  discoveredSystems: number;
+  ownedClasses: ShipClassId[];
+  unlockedPlans: string[];
+  resources: ResourceCargo;
+}): CampaignRoadmapSummary {
+  const hasCorvette = input.ownedClasses.includes('corvette') || input.unlockedPlans.includes('plan_corvette');
+  const hasCruiser = input.ownedClasses.includes('cruiser');
+  const refinedTotal =
+    (input.resources.alliages ?? 0) +
+    (input.resources.composants ?? 0) +
+    (input.resources.carburant ?? 0);
+
+  const rawSteps: Array<{ id: string; timeWindow: string; title: string; goal: string; current: number; target: number }> = [
+    {
+      id: 'step-1-sector',
+      timeWindow: '0–5 min',
+      title: 'Première sortie en secteur sûr',
+      goal: 'Extraire des ressources et remporter une première victoire',
+      current: Math.min(2, (input.asteroidsMined >= 1 ? 1 : 0) + (input.kills >= 1 ? 1 : 0)),
+      target: 2,
+    },
+    {
+      id: 'step-2-corvette',
+      timeWindow: '5–10 min',
+      title: 'Débloquer la corvette',
+      goal: 'Acquérir le plan ou une corvette d’escorte',
+      current: hasCorvette ? 1 : 0,
+      target: 1,
+    },
+    {
+      id: 'step-3-contested',
+      timeWindow: '10–15 min',
+      title: 'Opérations en secteur disputé',
+      goal: 'Découvrir 2 systèmes et piller 2 épaves',
+      current: Math.min(2, input.discoveredSystems >= 2 ? 1 : 0) + Math.min(1, input.wrecksLooted >= 2 ? 1 : 0),
+      target: 2,
+    },
+    {
+      id: 'step-4-refinery',
+      timeWindow: '15–20 min',
+      title: 'Chaîne logistique & flotte niv. 3',
+      goal: 'Stocker 120 ressources transformées et atteindre le niv. 3',
+      current: Math.min(1, refinedTotal >= 120 ? 1 : 0) + Math.min(1, input.fleetLevel >= 3 ? 1 : 0),
+      target: 2,
+    },
+    {
+      id: 'step-5-quantum',
+      timeWindow: '20–25 min',
+      title: 'Chasse aux noyaux quantiques',
+      goal: 'Atteindre 4 noyaux quantiques et 10 victoires',
+      current: Math.min(1, input.resources.quantique >= 4 ? 1 : 0) + Math.min(1, input.kills >= 10 ? 1 : 0),
+      target: 2,
+    },
+    {
+      id: 'step-6-cruiser',
+      timeWindow: '25–30 min',
+      title: 'Premier croiseur rebelle',
+      goal: 'Assembler ou déployer votre premier croiseur',
+      current: hasCruiser ? 1 : input.unlockedPlans.includes('plan_cruiser') ? 0.6 : 0,
+      target: 1,
+    },
+  ];
+
+  const steps: CampaignStepProgress[] = rawSteps.map((s) => {
+    const done = s.current >= s.target;
+    return {
+      ...s,
+      done,
+      progressPct: Math.max(0, Math.min(100, Math.round((s.current / Math.max(1, s.target)) * 100))),
+    };
+  });
+
+  const completedCount = steps.filter((s) => s.done).length;
+  const firstIncomplete = steps.findIndex((s) => !s.done);
+  const currentStepIndex = firstIncomplete === -1 ? steps.length - 1 : firstIncomplete;
+  const overallPct = Math.round(steps.reduce((acc, s) => acc + s.progressPct, 0) / steps.length);
+
+  return {
+    steps,
+    currentStepIndex,
+    completedCount,
+    overallPct,
+    cruiserUnlocked: hasCruiser || input.unlockedPlans.includes('plan_cruiser'),
+  };
+}
+

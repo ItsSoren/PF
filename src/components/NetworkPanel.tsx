@@ -41,10 +41,12 @@ interface NetworkPanelProps {
   callsign: string;
   colorIndex: number;
   pvpEnabled: boolean;
+  coopPositionOnly?: boolean;
   remotePilots: RemotePilot[];
   myLocalPosMeters: { x: number; y: number; z: number };
   onToggleRelay: () => void;
   onTogglePvp: () => void;
+  onToggleCoopPositionOnly?: () => void;
   onChangeRoom: (room: number) => void;
   onChangeCallsign: (callsign: string) => void;
   onChangeColor: (colorIndex: number) => void;
@@ -102,10 +104,12 @@ export function NetworkPanel({
   callsign,
   colorIndex,
   pvpEnabled,
+  coopPositionOnly = false,
   remotePilots,
   myLocalPosMeters,
   onToggleRelay,
   onTogglePvp,
+  onToggleCoopPositionOnly,
   onChangeRoom,
   onChangeCallsign,
   onChangeColor,
@@ -260,7 +264,9 @@ export function NetworkPanel({
                         )}
                       </div>
                       <div className="text-[10.5px] text-sky-200/55">
-                        Synchronisation légère en direct
+                        {coopPositionOnly
+                          ? 'Positions et orientations du secteur uniquement'
+                          : 'Synchronisation légère en direct'}
                       </div>
                     </div>
                   </div>
@@ -282,33 +288,86 @@ export function NetworkPanel({
                 <div className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5">
                   <div className="flex items-center gap-2.5 text-xs">
                     <Swords
-                      className={`h-4 w-4 shrink-0 ${pvpEnabled ? 'text-rose-300' : 'text-sky-200/50'}`}
+                      className={`h-4 w-4 shrink-0 ${
+                        coopPositionOnly
+                          ? 'text-sky-200/35'
+                          : pvpEnabled
+                            ? 'text-rose-300'
+                            : 'text-sky-200/50'
+                      }`}
                       aria-hidden="true"
                     />
                     <div>
                       <div className="font-medium text-sky-50">
                         Duel PvP alliés ·{' '}
-                        <span className={pvpEnabled ? 'text-rose-300' : 'text-sky-200/60'}>
-                          {pvpEnabled ? 'Actif' : 'Coop'}
+                        <span
+                          className={
+                            coopPositionOnly
+                              ? 'text-sky-200/45'
+                              : pvpEnabled
+                                ? 'text-rose-300'
+                                : 'text-sky-200/60'
+                          }
+                        >
+                          {coopPositionOnly ? 'Indisponible' : pvpEnabled ? 'Actif' : 'Coop'}
                         </span>
                       </div>
                       <div className="text-[10.5px] text-sky-200/55">
-                        Dégâts entre joueurs uniquement si les deux pilotes activent le PvP
+                        {coopPositionOnly
+                          ? 'Désactivez « Positions seules » pour réactiver le PvP et les données de combat'
+                          : 'Dégâts entre joueurs uniquement si les deux pilotes activent le PvP'}
                       </div>
                     </div>
                   </div>
                   <button
                     type="button"
                     onClick={onTogglePvp}
+                    disabled={coopPositionOnly}
                     className={`min-h-[34px] rounded-[2px] border px-3 text-[11px] font-medium transition-colors ${
-                      pvpEnabled
-                        ? 'border-rose-400/65 bg-rose-500/20 text-rose-100 hover:bg-rose-500/30'
-                        : 'border-sky-300/18 bg-sky-950/40 text-sky-200/75 hover:border-sky-300/40 hover:text-white'
+                      coopPositionOnly
+                        ? 'cursor-not-allowed border-sky-300/12 bg-sky-950/30 text-sky-200/35'
+                        : pvpEnabled
+                          ? 'border-rose-400/65 bg-rose-500/20 text-rose-100 hover:bg-rose-500/30'
+                          : 'border-sky-300/18 bg-sky-950/40 text-sky-200/75 hover:border-sky-300/40 hover:text-white'
                     }`}
                   >
-                    {pvpEnabled ? 'PvP ON' : 'PvP OFF'}
+                    {pvpEnabled && !coopPositionOnly ? 'PvP ON' : 'PvP OFF'}
                   </button>
                 </div>
+
+                {/* Optional Position-Only Sector Sync Mode (off by default) */}
+                {onToggleCoopPositionOnly && (
+                  <div className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5">
+                    <div className="flex items-center gap-2.5 text-xs">
+                      <ShieldCheck
+                        className={`h-4 w-4 shrink-0 ${coopPositionOnly ? 'text-emerald-300' : 'text-sky-200/50'}`}
+                        aria-hidden="true"
+                      />
+                      <div>
+                        <div className="font-medium text-sky-50">
+                          Positions du secteur seules ·{' '}
+                          <span className={coopPositionOnly ? 'text-emerald-300' : 'text-sky-200/60'}>
+                            {coopPositionOnly ? 'Actif' : 'Désactivé'}
+                          </span>
+                        </div>
+                        <div className="text-[10.5px] text-sky-200/55">
+                          Option : masque vaisseau, tirs, dégâts et PvP (120 chiffres, secteur courant)
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={onToggleCoopPositionOnly}
+                      className={`min-h-[34px] rounded-[2px] border px-3 text-[11px] font-medium transition-colors ${
+                        coopPositionOnly
+                          ? 'border-emerald-300/55 bg-emerald-400/16 text-emerald-100 hover:bg-emerald-400/26'
+                          : 'border-sky-300/18 bg-sky-950/40 text-sky-200/75 hover:border-sky-300/40 hover:text-white'
+                      }`}
+                    >
+                      {coopPositionOnly ? 'Actif' : 'Standard'}
+                    </button>
+                  </div>
+                )}
               </div>
 
               {/* Callsign & Room */}

@@ -93,7 +93,7 @@ service cloud.firestore {
           data.shipCode is string
           && data.shipCode.size() >= 1
           && data.shipCode.size() <= 400
-          && data.shipCode.matches('^(0|1[0-9]{107}|2[0-9]{371}|4[0-9]{389})$')
+          && data.shipCode.matches('^(0|1[0-9]{107}|2[0-9]{371}|3[0-9]{111}|4[0-9]{389}|5[0-9]{129})$')
         ))
         && (!('cargoCode' in data) || (
           data.cargoCode is string

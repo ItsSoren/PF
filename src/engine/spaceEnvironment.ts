@@ -185,10 +185,12 @@ void main() {
   col += evalDistantGalaxy(dir, normalize(vec3(-0.90, 0.28, -0.34)), vec3(0.0, 1.0, 0.0), 0.024, 1.65, 0.86, vec3(0.94, 0.78, 0.54), vec3(0.72, 0.54, 0.92), macroCloud);
   col += evalDistantGalaxy(dir, normalize(vec3(0.58, -0.70, -0.42)), vec3(0.0, 0.0, 1.0), 0.027, 3.10, -0.45, vec3(0.96, 0.88, 0.72), vec3(0.44, 0.78, 0.92), softWisps);
 
-  // Ultra-subtle 8-bit dither eliminates gradient banding without introducing visible grain
-  col += (hash31(dir * 513.7 + uSeedOff) - 0.5) * (0.45 / 255.0);
+  // Convert sRGB-authored nebula/Milky Way palette to calibrated linear HDR and pack gamma-2.0 to avoid 8-bit dark banding
+  vec3 linCol = pow(max(col, vec3(0.0)), vec3(2.2)) * 1.18;
+  vec3 packed = sqrt(clamp(linCol * 0.25, 0.0, 1.0));
+  packed += (hash31(dir * 513.7 + uSeedOff) - 0.5) * (0.6 / 255.0);
 
-  gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+  gl_FragColor = vec4(clamp(packed, 0.0, 1.0), 1.0);
 }
 `;
 
@@ -215,7 +217,11 @@ void main() {
   vec3 d = normalize(vDir);
   float u = atan(d.z, d.x) * 0.159154943 + 0.5;
   float v = asin(clamp(d.y, -1.0, 1.0)) * 0.318309886 + 0.5;
-  gl_FragColor = texture2D(uSkyMap, vec2(u, v));
+  vec3 packed = texture2D(uSkyMap, vec2(u, v)).rgb;
+  vec3 col = packed * packed * 4.0;
+  gl_FragColor = vec4(col, 1.0);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }
 `;
 
@@ -296,7 +302,7 @@ export function buildSpaceEnvironment(
       depthTest: false,
       depthWrite: false,
       fog: false,
-      toneMapped: false,
+      toneMapped: true,
     }),
   );
   const domeMesh = new THREE.Mesh(domeGeo, domeMat);

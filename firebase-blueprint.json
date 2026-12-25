@@ -45,10 +45,10 @@
         },
         "shipCode": {
           "type": "string",
-          "description": "Compact numeric custom 3-axis ship code ('0' for default, '1' + 107 digits legacy, '2' + 371 digits legacy HD, or '4' + 389 digits for 24×24 Ultra).",
+          "description": "Compact numeric custom 3-axis ship code ('0' default, '1' + 107 digits legacy, '2' + 371 digits legacy HD, '3' + 111 digits cloud legacy, '4' + 389 digits 24×24 Ultra, or '5' + 129 digits live cloud Ultra).",
           "minLength": 1,
           "maxLength": 400,
-          "pattern": "^(0|1[0-9]{107}|2[0-9]{371}|4[0-9]{389})$"
+          "pattern": "^(0|1[0-9]{107}|2[0-9]{371}|3[0-9]{111}|4[0-9]{389}|5[0-9]{129})$"
         },
         "cargoCode": {
           "type": "string",

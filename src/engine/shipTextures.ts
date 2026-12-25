@@ -6,6 +6,7 @@ export interface ShipMaterialMaps {
   roughness: THREE.CanvasTexture;
   metalness: THREE.CanvasTexture;
   normal: THREE.CanvasTexture;
+  ao: THREE.CanvasTexture;
   emissive?: THREE.CanvasTexture;
 }
 
@@ -78,6 +79,85 @@ function buildNormalFromHeight(
 
   octx.putImageData(outImg, 0, 0);
   return configureTex(outCanvas, false, maxAnisotropy);
+}
+
+/**
+ * Generates a tileable Ambient Occlusion (AO) map from a clean geometric panel heightfield.
+ * Combines multi-radius cavity horizon occlusion (panel seams, louver slots, hatch recesses,
+ * bolt dimples, and flange grooves) with recessed depth darkening.
+ * Sets `channel = 0` so Three.js samples the standard `uv` attribute on every ship geometry.
+ */
+function buildAoFromHeight(
+  heightCanvas: HTMLCanvasElement,
+  strength: number,
+  maxAnisotropy: number,
+  repeat = 1,
+): THREE.CanvasTexture {
+  const size = heightCanvas.width;
+  const ctx = heightCanvas.getContext('2d')!;
+  const src = ctx.getImageData(0, 0, size, size).data;
+  const height = new Float32Array(size * size);
+  for (let i = 0; i < size * size; i++) {
+    height[i] = src[i * 4] / 255;
+  }
+
+  const outCanvas = document.createElement('canvas');
+  outCanvas.width = size;
+  outCanvas.height = size;
+  const octx = outCanvas.getContext('2d')!;
+  const outImg = octx.createImageData(size, size);
+  const dst = outImg.data;
+
+  const sample = (x: number, y: number): number => {
+    const wx = ((x % size) + size) % size;
+    const wy = ((y % size) + size) % size;
+    return height[wy * size + wx];
+  };
+
+  // Multi-radius 8-tap cavity offsets (near seam bevel + medium hatch shadow + wide recess halo)
+  const r1 = 2;
+  const r2 = 5;
+  const r3 = 10;
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const hC = height[y * size + x];
+
+      const n1 =
+        (sample(x - r1, y) + sample(x + r1, y) + sample(x, y - r1) + sample(x, y + r1)) * 0.25;
+      const n2 =
+        (sample(x - r2, y - r2) +
+          sample(x + r2, y - r2) +
+          sample(x - r2, y + r2) +
+          sample(x + r2, y + r2)) *
+        0.25;
+      const n3 =
+        (sample(x - r3, y) + sample(x + r3, y) + sample(x, y - r3) + sample(x, y + r3)) * 0.25;
+
+      // Cavity occlusion: positive wherever surrounding armor plates sit higher than this pixel
+      const cav1 = Math.max(0, n1 - hC);
+      const cav2 = Math.max(0, n2 - hC);
+      const cav3 = Math.max(0, n3 - hC);
+      const cavity = cav1 * 1.35 + cav2 * 0.95 + cav3 * 0.55;
+
+      // Deep recessed pockets (louvers, tile grout, seam trenches) also darken based on low height
+      const recess = Math.max(0, 0.48 - hC) * 1.15;
+      const occ = Math.min(0.84, (cavity * 1.65 + recess * 0.85) * strength);
+      const aoVal = Math.max(0.16, Math.min(1.0, 1.0 - occ));
+      const byte = Math.round(aoVal * 255);
+
+      const idx = (y * size + x) * 4;
+      dst[idx] = byte;
+      dst[idx + 1] = byte;
+      dst[idx + 2] = byte;
+      dst[idx + 3] = 255;
+    }
+  }
+
+  octx.putImageData(outImg, 0, 0);
+  const tex = configureTex(outCanvas, false, maxAnisotropy, repeat);
+  tex.channel = 0;
+  return tex;
 }
 
 function makeCanvas(size: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
@@ -407,6 +487,7 @@ function buildCompositeHullMaps(
     roughness: configureTex(rCan, false, maxAnisotropy),
     metalness: configureTex(mCan, false, maxAnisotropy),
     normal: buildNormalFromHeight(hCan, 2.4, maxAnisotropy),
+    ao: buildAoFromHeight(hCan, 1.05, maxAnisotropy),
     emissive: configureTex(eCan, true, maxAnisotropy),
   };
 }
@@ -478,6 +559,7 @@ function buildThermalArmorMaps(seed: number, maxAnisotropy: number): ShipMateria
     roughness: configureTex(rCan, false, maxAnisotropy, 1.4),
     metalness: configureTex(mCan, false, maxAnisotropy, 1.4),
     normal: buildNormalFromHeight(hCan, 2.2, maxAnisotropy),
+    ao: buildAoFromHeight(hCan, 1.15, maxAnisotropy, 1.4),
   };
 }
 
@@ -539,6 +621,7 @@ function buildMachinedMetalMaps(seed: number, maxAnisotropy: number): ShipMateri
     roughness: configureTex(rCan, false, maxAnisotropy),
     metalness: configureTex(mCan, false, maxAnisotropy),
     normal: buildNormalFromHeight(hCan, 2.1, maxAnisotropy),
+    ao: buildAoFromHeight(hCan, 1.08, maxAnisotropy),
   };
 }
 
@@ -561,6 +644,7 @@ export function createShipPbrSuite(
     set.roughness.dispose();
     set.metalness.dispose();
     set.normal.dispose();
+    set.ao.dispose();
     set.emissive?.dispose();
   };
 

@@ -1099,9 +1099,21 @@ export function SpaceMapModal({
       ? {
           id: activeStar.id,
           name: activeStar.name,
-          kindLabel: activeStar.kindLabel,
+          kindLabel: activeStar.safetyLabel
+            ? `${activeStar.safetyLabel} · Danger ${activeStar.dangerLevel ?? 1}/5 (${activeStar.dangerLabel ?? ''})`
+            : activeStar.kindLabel,
           dist: activeStar.distanceLabel,
-          meta: `Système stellaire voisin · Classe ${activeStar.spectralClass}`,
+          meta: [
+            `Classe ${activeStar.spectralClass}`,
+            activeStar.controllingFactionLabel ? `Contrôle : ${activeStar.controllingFactionLabel}` : '',
+            activeStar.bastionName ? activeStar.bastionName : '',
+            activeStar.activitiesSummary ? activeStar.activitiesSummary : '',
+          ]
+            .filter(Boolean)
+            .join(' · '),
+          safety: activeStar.safety,
+          hasAmbush: activeStar.hasAmbush,
+          botSkirmishActive: activeStar.botSkirmishActive,
         }
       : activeGalaxy
         ? {
@@ -1285,9 +1297,34 @@ export function SpaceMapModal({
                   <span className="truncate font-display text-[13px] font-semibold tracking-wide text-sky-50 sm:text-[13.5px]">
                     {selectedSummary.name}
                   </span>
+                  {'safety' in selectedSummary && selectedSummary.safety && (
+                    <span
+                      className={`rounded-[2px] border px-1.5 py-0.5 text-[9.5px] font-semibold uppercase tracking-wider ${
+                        selectedSummary.safety === 'enemy'
+                          ? 'border-rose-400/60 bg-rose-500/20 text-rose-200'
+                          : selectedSummary.safety === 'contested'
+                            ? 'border-amber-300/60 bg-amber-500/20 text-amber-200'
+                            : 'border-emerald-300/60 bg-emerald-500/20 text-emerald-200'
+                      }`}
+                    >
+                      {selectedSummary.kindLabel}
+                    </span>
+                  )}
                   <span className="font-telemetry text-[10px] text-sky-200/60 sm:text-[10.5px]">
-                    {selectedSummary.kindLabel} · {selectedSummary.dist}
+                    {'safety' in selectedSummary && selectedSummary.safety
+                      ? selectedSummary.dist
+                      : `${selectedSummary.kindLabel} · ${selectedSummary.dist}`}
                   </span>
+                  {'hasAmbush' in selectedSummary && selectedSummary.hasAmbush && (
+                    <span className="text-[10px] font-semibold text-rose-300">
+                      Risque d’embuscade
+                    </span>
+                  )}
+                  {'botSkirmishActive' in selectedSummary && selectedSummary.botSkirmishActive && (
+                    <span className="text-[10px] font-medium text-amber-300">
+                      Combats actifs
+                    </span>
+                  )}
                 </div>
                 <div className="mt-0.5 hidden font-telemetry text-[10px] text-sky-300/85 sm:block">
                   {selectedSummary.meta}

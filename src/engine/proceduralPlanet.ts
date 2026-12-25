@@ -277,10 +277,12 @@ void main() {
   float twilight = exp(-pow((sunDot + 0.03) * 4.5, 2.0));
 
   vec3 col = mix(uColor, uSunsetColor, clamp(twilight * 0.46 + mieGlare * 0.28, 0.0, 1.0));
-  float alpha = rayleigh * (0.015 + 0.985 * day + mieGlare * 0.24) * uIntensity;
+  float alpha = rayleigh * (0.012 + 0.988 * day + mieGlare * 0.22) * uIntensity;
   // Subtle dither removes 8-bit gradient banding along thin atmospheric horizon
-  float dither = (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) * (0.8 / 255.0);
+  float dither = (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) * (0.5 / 255.0);
   gl_FragColor = vec4(max(vec3(0.0), col * alpha + vec3(dither)), max(0.0, alpha));
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }
 `;
 
@@ -305,9 +307,11 @@ void main() {
   float twilight = exp(-pow((sunDot + 0.02) * 4.6, 2.0));
 
   vec3 col = mix(uColor, uSunsetColor, twilight * 0.38);
-  float alpha = fresnel * (0.02 + 0.98 * day) * uIntensity;
-  float dither = (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) * (0.7 / 255.0);
+  float alpha = fresnel * (0.015 + 0.985 * day) * uIntensity;
+  float dither = (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) * (0.45 / 255.0);
   gl_FragColor = vec4(max(vec3(0.0), col * alpha + vec3(dither)), max(0.0, alpha));
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }
 `;
 
@@ -391,17 +395,19 @@ void main() {
   float viewSun = max(0.0, dot(-viewDir, sunDir));
   float forwardMie = pow(viewSun, 5.5) * 0.34 + pow(viewSun, 18.0) * 0.24;
   vec3 sunTint = mix(vec3(1.0), vec3(1.06, 0.96, 0.86), forwardMie * 0.45);
-  // Very dark shadowed ring face with whisper of planetshine on inner edge
+  // Very dark shadowed ring face in calibrated linear space with whisper of planetshine
   float innerBounce = smoothstep(uPlanetRadius * 2.2, uPlanetRadius * 1.15, dist);
-  vec3 shadowTint = vec3(0.018, 0.024, 0.038) + vec3(0.028, 0.038, 0.058) * innerBounce * 0.65;
+  vec3 shadowTint = vec3(0.0035, 0.0055, 0.011) + vec3(0.007, 0.011, 0.020) * innerBounce * 0.65;
 
   // Smooth fade when edge-on through ring plane so zero aliasing line appears
   float planeFade = smoothstep(0.0, 0.030, abs(viewDir.y) + 0.006);
 
-  vec3 col = mix(tex.rgb * shadowTint, tex.rgb * sunTint * (0.98 + forwardMie), shadow) * bandMod;
+  vec3 col = mix(tex.rgb * shadowTint, tex.rgb * sunTint * (1.38 + forwardMie * 1.25), shadow) * bandMod;
   float alpha = clamp(tex.a * uOpacity * mix(0.92, 1.08, bandMod) * planeFade, 0.0, 0.92);
   if (alpha < 0.006) discard;
-  gl_FragColor = vec4(col, alpha);
+  gl_FragColor = vec4(max(vec3(0.0), col), alpha);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }
 `;
 
@@ -433,8 +439,10 @@ void main() {
   vec2 uv = gl_PointCoord - vec2(0.5);
   float r2 = dot(uv, uv) * 4.0;
   if (r2 > 1.0) discard;
-  float alpha = pow(1.0 - r2, 2.2) * vFade;
+  float alpha = pow(1.0 - r2, 2.2) * vFade * 0.72;
   gl_FragColor = vec4(vColor * alpha, alpha);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }
 `;
 
@@ -481,15 +489,17 @@ void main() {
   float rays = 0.62 + 0.38 * sin(lon * 48.0 + uTime * 1.85 + waveA * 2.2);
   float ribbon = smoothstep(0.14, 0.90, (waveA * 0.44 + waveB * 0.34 + waveC * 0.24) * 0.5 + 0.5) * rays;
 
-  // Soft natural emerald-cyan night aurora (no neon violet rainbow streak!)
+  // Soft natural emerald-cyan night aurora in calibrated linear space
   float heightBand = smoothstep(0.78, 0.96, lat);
-  vec3 green = vec3(0.14, 0.72, 0.48);
-  vec3 cyan = vec3(0.16, 0.56, 0.74);
+  vec3 green = vec3(0.020, 0.44, 0.19);
+  vec3 cyan = vec3(0.026, 0.28, 0.50);
   vec3 col = mix(green, cyan, heightBand * 0.55);
 
-  float alpha = oval * nightMask * ribbon * uOpacity * 0.65;
+  float alpha = oval * nightMask * ribbon * uOpacity * 0.52;
   if (alpha < 0.008) discard;
   gl_FragColor = vec4(col * alpha, alpha);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }
 `;
 
@@ -557,8 +567,10 @@ void main() {
   float intensity = (lights * 0.88 + lights * spark * 1.45 + corridors) * nightMask * uOpacity;
   if (intensity < 0.01) discard;
 
-  vec3 warmGold = mix(vec3(1.0, 0.66, 0.30), vec3(1.0, 0.88, 0.64), spark);
-  gl_FragColor = vec4(warmGold * intensity * 1.48, intensity);
+  vec3 warmGold = mix(vec3(0.95, 0.38, 0.065), vec3(1.0, 0.76, 0.34), spark);
+  gl_FragColor = vec4(warmGold * intensity * 1.35, intensity);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }
 `;
 
@@ -764,7 +776,7 @@ export class ProceduralPlanet {
         transparent: true,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
-        toneMapped: false,
+        toneMapped: true,
       });
       this.materialsToDispose.push(this.nightLightsMat);
       this.nightLightsMesh = new THREE.Mesh(nlGeo, this.nightLightsMat);
@@ -792,7 +804,7 @@ export class ProceduralPlanet {
         transparent: true,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
-        toneMapped: false,
+        toneMapped: true,
       });
       this.materialsToDispose.push(this.auroraMat);
       this.auroraMesh = new THREE.Mesh(aurGeo, this.auroraMat);
@@ -848,8 +860,8 @@ export class ProceduralPlanet {
               : 0xff8d4d,
       );
 
-      this.atmoBaseOuterIntensity = isGasGiant ? 0.28 : isDesert ? 0.26 : isIcyAtmo ? 0.20 : 0.48;
-      this.atmoBaseInnerIntensity = isGasGiant ? 0.14 : isDesert ? 0.13 : isIcyAtmo ? 0.10 : 0.26;
+      this.atmoBaseOuterIntensity = isGasGiant ? 0.22 : isDesert ? 0.20 : isIcyAtmo ? 0.16 : 0.36;
+      this.atmoBaseInnerIntensity = isGasGiant ? 0.11 : isDesert ? 0.10 : isIcyAtmo ? 0.08 : 0.20;
 
       const outerGeo = new THREE.SphereGeometry(
         params.radius * outerScale,

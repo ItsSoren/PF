@@ -8,10 +8,12 @@ import {
   Maximize2,
   Paintbrush,
   RotateCcw,
+  RotateCw,
   Sliders,
   Sparkles,
   Square,
   Trash2,
+  Wrench,
   X,
   ZoomIn,
   ZoomOut,
@@ -19,7 +21,25 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { Reflector } from 'three/addons/objects/Reflector.js';
 import { buildCustomSpacecraft } from '../engine/customShipBuilder';
+import type { FactionId, ShipClassId } from '../engine/enemyShipGenerator';
+import { RESOURCE_META, RESOURCE_ORDER } from '../engine/gameProgression';
+import {
+  clampModule,
+  computeShipBuildStats,
+  createHistoryState,
+  createShipModule,
+  generateEditableHull,
+  pushHistorySnapshot,
+  redoHistoryState,
+  serializeModulesKey,
+  undoHistoryState,
+  type BlueprintHistoryState,
+  type ShipModule,
+  type ShipModuleKind,
+} from '../engine/shipModules';
+import { ShipModulesPanel } from './ShipModulesPanel';
 import {
   analyzeVoxelConnectivity,
   cloneBlueprint,
@@ -475,20 +495,32 @@ export function ShipStudioModal({
   onApply,
 }: ShipStudioModalProps) {
   const [draft, setDraft] = useState<CustomShipBlueprint>(() => cloneBlueprint(initialBlueprint));
-  const [history, setHistory] = useState<CustomShipBlueprint[]>([]);
+  const [historyState, setHistoryState] = useState<BlueprintHistoryState<CustomShipBlueprint>>(() =>
+    createHistoryState<CustomShipBlueprint>(),
+  );
   const [activeAxis, setActiveAxis] = useState<ShipViewAxis>('top');
-  const [studioTab, setStudioTab] = useState<'draw' | 'details' | 'textures'>('draw');
+  const [studioTab, setStudioTab] = useState<'draw' | 'details' | 'textures' | 'modules'>('draw');
+  const [genFaction, setGenFaction] = useState<FactionId>('rebels');
+  const [genClass, setGenClass] = useState<ShipClassId>('fighter');
+  const [genSeed, setGenSeed] = useState<number>(() => initialBlueprint.detailSeed || 1337);
+  const [selectedModuleId, setSelectedModuleId] = useState<string | null>(
+    () => initialBlueprint.modules?.[0]?.id ?? null,
+  );
   const [brushMode, setBrushMode] = useState<'draw' | 'erase'>('draw');
   const [brushSize, setBrushSize] = useState<1 | 2 | 3>(1);
   const [mirrorX, setMirrorX] = useState(true);
   const [singleViewDesktop, setSingleViewDesktop] = useState(false);
   const [previewLost, setPreviewLost] = useState(false);
   const [savedCode, setSavedCode] = useState<string>(() => encodeShipCode(initialBlueprint));
+  const [savedModulesKey, setSavedModulesKey] = useState<string>(() =>
+    serializeModulesKey(initialBlueprint.modules),
+  );
   const [confirmCloseOpen, setConfirmCloseOpen] = useState(false);
   const wasOpenRef = useRef(false);
 
   const previewMountRef = useRef<HTMLDivElement | null>(null);
   const shipHolderRef = useRef<THREE.Group | null>(null);
+  const modulesGroupRef = useRef<THREE.Group | null>(null);
   const activeAssemblyRef = useRef<SpacecraftAssembly | null>(null);
   const texturesRef = useRef<ReturnType<typeof createSpaceTextures> | null>(null);
   const maxAnisoRef = useRef(2);
@@ -510,8 +542,11 @@ export function ShipStudioModal({
     if (open && !wasOpenRef.current) {
       const cloned = cloneBlueprint(initialBlueprint);
       setDraft(cloned);
-      setHistory([]);
+      setHistoryState(createHistoryState<CustomShipBlueprint>());
       setSavedCode(encodeShipCode(cloned));
+      setSavedModulesKey(serializeModulesKey(cloned.modules));
+      setGenSeed(cloned.detailSeed || 1337);
+      setSelectedModuleId(cloned.modules?.[0]?.id ?? null);
       setConfirmCloseOpen(false);
     }
     if (!open) {
@@ -521,6 +556,10 @@ export function ShipStudioModal({
   }, [open, initialBlueprint]);
 
   const metrics = useMemo(() => computeShipMetrics(draft), [draft]);
+  const buildStats = useMemo(
+    () => computeShipBuildStats(draft, metrics, draft.modules),
+    [draft, metrics],
+  );
   const connectivity = useMemo(() => analyzeVoxelConnectivity(draft), [draft]);
   const detachedByAxis: Record<ShipViewAxis, boolean[]> = {
     top: connectivity.detachedTop,
@@ -528,14 +567,16 @@ export function ShipStudioModal({
     front: connectivity.detachedFront,
   };
   const shipCode = useMemo(() => encodeShipCode(draft), [draft]);
-  const hasUnsavedChanges = shipCode !== savedCode;
+  const currentModulesKey = useMemo(() => serializeModulesKey(draft.modules), [draft.modules]);
+  const hasUnsavedChanges = shipCode !== savedCode || currentModulesKey !== savedModulesKey;
 
   const handleApplyNow = useCallback(() => {
     if (!connectivity.isValid) return;
     setSavedCode(shipCode);
+    setSavedModulesKey(currentModulesKey);
     setConfirmCloseOpen(false);
     onApply(draft, shipCode);
-  }, [connectivity.isValid, draft, shipCode, onApply]);
+  }, [connectivity.isValid, draft, shipCode, currentModulesKey, onApply]);
 
   const requestClose = useCallback(() => {
     if (hasUnsavedChanges) {
@@ -550,10 +591,24 @@ export function ShipStudioModal({
     onClose();
   }, [onClose]);
 
-  // Intercept Escape while hangar is open so unsaved edits always prompt for confirmation
+  const handleUndoRef = useRef<() => void>(() => {});
+  const handleRedoRef = useRef<() => void>(() => {});
+
+  // Intercept Escape + Ctrl/Cmd+Z & Ctrl/Cmd+Y while hangar is open
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) handleRedoRef.current();
+        else handleUndoRef.current();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        handleRedoRef.current();
+        return;
+      }
       if (e.code !== 'Escape') return;
       e.preventDefault();
       e.stopPropagation();
@@ -603,7 +658,7 @@ export function ShipStudioModal({
   }, [draft.top, draft.side, draft.front, activeGridSize]);
 
   const pushHistory = useCallback(() => {
-    setHistory((prev) => [...prev.slice(-18), cloneBlueprint(draft)]);
+    setHistoryState((prev) => pushHistorySnapshot(prev, cloneBlueprint(draft)));
   }, [draft]);
 
   const handlePaintLine = useCallback(
@@ -614,13 +669,99 @@ export function ShipStudioModal({
   );
 
   const handleUndo = useCallback(() => {
-    setHistory((prev) => {
-      if (prev.length === 0) return prev;
-      const last = prev[prev.length - 1];
-      setDraft(last);
-      return prev.slice(0, -1);
+    setHistoryState((prev) => {
+      const res = undoHistoryState(prev, cloneBlueprint(draft));
+      if (res.value) setDraft(res.value);
+      return res.state;
     });
+  }, [draft]);
+
+  const handleRedo = useCallback(() => {
+    setHistoryState((prev) => {
+      const res = redoHistoryState(prev, cloneBlueprint(draft));
+      if (res.value) setDraft(res.value);
+      return res.state;
+    });
+  }, [draft]);
+
+  useEffect(() => {
+    handleUndoRef.current = handleUndo;
+    handleRedoRef.current = handleRedo;
+  }, [handleUndo, handleRedo]);
+
+  const handleGenerateHullFromSpec = useCallback(() => {
+    pushHistory();
+    const res = generateEditableHull(genFaction, genClass, genSeed);
+    setDraft(res.blueprint);
+    setSelectedModuleId(res.blueprint.modules?.[0]?.id ?? null);
+  }, [genFaction, genClass, genSeed, pushHistory]);
+
+  const handleAddModule = useCallback(
+    (kind: ShipModuleKind) => {
+      pushHistory();
+      const existing = draft.modules ?? [];
+      const nextIdx = existing.filter((m) => m.kind === kind).length + 1;
+      const mod = createShipModule(kind, nextIdx, {
+        id: `mod_${kind}_${Date.now().toString(36)}_${nextIdx}`,
+      });
+      setDraft((prev) => ({
+        ...prev,
+        modules: [...(prev.modules ?? []), mod],
+      }));
+      setSelectedModuleId(mod.id);
+    },
+    [draft.modules, pushHistory],
+  );
+
+  const handleUpdateModule = useCallback((id: string, patch: Partial<ShipModule>) => {
+    setDraft((prev) => ({
+      ...prev,
+      modules: (prev.modules ?? []).map((m) =>
+        m.id === id ? clampModule({ ...m, ...patch }) : m,
+      ),
+    }));
   }, []);
+
+  const handleDuplicateModule = useCallback(
+    (id: string) => {
+      const existing = draft.modules ?? [];
+      const src = existing.find((m) => m.id === id);
+      if (!src) return;
+      pushHistory();
+      const copy = clampModule({
+        ...src,
+        id: `mod_${src.kind}_${Date.now().toString(36)}_dup`,
+        label: `${src.label} (bis)`,
+        z: src.z - Math.max(0.8, src.sz * 0.6),
+      });
+      setDraft((prev) => ({
+        ...prev,
+        modules: [...(prev.modules ?? []), copy],
+      }));
+      setSelectedModuleId(copy.id);
+    },
+    [draft.modules, pushHistory],
+  );
+
+  const handleRemoveModule = useCallback(
+    (id: string) => {
+      pushHistory();
+      setDraft((prev) => {
+        const next = (prev.modules ?? []).filter((m) => m.id !== id);
+        if (selectedModuleId === id) {
+          setSelectedModuleId(next[0]?.id ?? null);
+        }
+        return { ...prev, modules: next };
+      });
+    },
+    [pushHistory, selectedModuleId],
+  );
+
+  const handleClearModules = useCallback(() => {
+    pushHistory();
+    setDraft((prev) => ({ ...prev, modules: [] }));
+    setSelectedModuleId(null);
+  }, [pushHistory]);
 
   const handleClearAxis = useCallback(() => {
     pushHistory();
@@ -692,11 +833,23 @@ export function ShipStudioModal({
     renderer.setClearColor(0x060a12, 1);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.16;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.VSMShadowMap;
     maxAnisoRef.current = Math.min(8, renderer.capabilities.getMaxAnisotropy());
     mount.appendChild(renderer.domElement);
     renderer.domElement.style.width = '100%';
     renderer.domElement.style.height = '100%';
     renderer.domElement.style.display = 'block';
+
+    const glCtx = renderer.getContext();
+    let isSoftwareGl = false;
+    try {
+      const dbg = glCtx.getExtension('WEBGL_debug_renderer_info');
+      const gpuName = dbg ? String(glCtx.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '') : '';
+      isSoftwareGl = /SwiftShader|llvmpipe|Software|Microsoft Basic Render/i.test(gpuName);
+    } catch {
+      isSoftwareGl = false;
+    }
 
     const scene = new THREE.Scene();
     scene.fog = new THREE.FogExp2(0x060a12, 0.00045);
@@ -707,16 +860,150 @@ export function ShipStudioModal({
     scene.environment = envTarget.texture;
     pmrem.dispose();
 
-    // Subtle hangar deck grid (scaled dynamically to match x0.5..x25 ships)
-    const grid = new THREE.GridHelper(38, 19, 0x22416b, 0x0f1a2d);
-    grid.name = 'hangarGrid';
-    grid.position.y = -4.6;
-    scene.add(grid);
+    // Flat hangar deck assembly: planar reflection strictly on flat hangar floor + VSM shadow catcher + subtle grid
+    const hangarDeck = new THREE.Group();
+    hangarDeck.name = 'hangarDeck';
+    hangarDeck.position.y = -4.6;
+    scene.add(hangarDeck);
 
-    // Balanced 4-point warm/cool aerospace lighting rig including underside hangar deck bounce
+    const deckRadius = 22;
+    const deckGeo = new THREE.CircleGeometry(deckRadius, 64);
+    let reflector: Reflector | null = null;
+    let fallbackDeckMat: THREE.MeshStandardMaterial | null = null;
+
+    if (!isSoftwareGl) {
+      const isCompact = window.innerWidth < 820 || 'ontouchstart' in window;
+      const reflRes = isCompact ? 512 : 1024;
+      const hangarReflectorShader = {
+        name: 'HangarPlanarReflectorShader',
+        uniforms: {
+          color: { value: null },
+          tDiffuse: { value: null },
+          textureMatrix: { value: null },
+        },
+        vertexShader: /* glsl */ `
+          uniform mat4 textureMatrix;
+          varying vec4 vUv;
+          varying vec2 vLocalPos;
+          varying vec3 vWorldPos;
+          void main() {
+            vUv = textureMatrix * vec4(position, 1.0);
+            vLocalPos = position.xy;
+            vec4 wp = modelMatrix * vec4(position, 1.0);
+            vWorldPos = wp.xyz;
+            gl_Position = projectionMatrix * viewMatrix * wp;
+          }
+        `,
+        fragmentShader: /* glsl */ `
+          uniform vec3 color;
+          uniform sampler2D tDiffuse;
+          varying vec4 vUv;
+          varying vec2 vLocalPos;
+          varying vec3 vWorldPos;
+
+          void main() {
+            float r = length(vLocalPos);
+            float radialFade = smoothstep(22.0, 9.5, r);
+
+            // Slight satin-anodized 5-tap blur on the planar reflection
+            float spread = 0.0032 * vUv.w;
+            vec3 refl = texture2DProj(tDiffuse, vUv).rgb * 0.44;
+            refl += texture2DProj(tDiffuse, vUv + vec4( spread,  0.0, 0.0, 0.0)).rgb * 0.14;
+            refl += texture2DProj(tDiffuse, vUv + vec4(-spread,  0.0, 0.0, 0.0)).rgb * 0.14;
+            refl += texture2DProj(tDiffuse, vUv + vec4( 0.0,  spread, 0.0, 0.0)).rgb * 0.14;
+            refl += texture2DProj(tDiffuse, vUv + vec4( 0.0, -spread, 0.0, 0.0)).rgb * 0.14;
+
+            // Physical grazing Fresnel on the flat upward hangar floor normal
+            vec3 V = normalize(cameraPosition - vWorldPos);
+            float ndv = clamp(V.y, 0.0, 1.0);
+            float fresnel = mix(0.24, 0.72, pow(1.0 - ndv, 3.0));
+
+            // Subtle aerospace landing-bay concentric markings on dark slate plating (linear space)
+            float ring1 = smoothstep(0.16, 0.03, abs(r - 7.8));
+            float ring2 = smoothstep(0.18, 0.03, abs(r - 14.2));
+            float markings = (ring1 * 0.75 + ring2 * 0.45) * radialFade;
+
+            vec3 bayVoid = vec3(0.0022, 0.0038, 0.0076);
+            vec3 deckPlate = color * 0.11 + vec3(0.012, 0.022, 0.038) * radialFade;
+            vec3 reflectedCol = refl * mix(vec3(0.42, 0.50, 0.62), vec3(0.86, 0.92, 1.0), fresnel) * fresnel;
+            vec3 markingCol = vec3(0.06, 0.16, 0.28) * markings;
+
+            vec3 col = mix(bayVoid, deckPlate + reflectedCol + markingCol, radialFade);
+            gl_FragColor = vec4(col, 1.0);
+            #include <tonemapping_fragment>
+            #include <colorspace_fragment>
+          }
+        `,
+      };
+
+      reflector = new Reflector(deckGeo, {
+        clipBias: 0.003,
+        textureWidth: reflRes,
+        textureHeight: reflRes,
+        color: 0x3b4d66,
+        multisample: 0,
+        shader: hangarReflectorShader,
+      });
+      reflector.rotation.x = -Math.PI / 2;
+      reflector.position.y = 0;
+      hangarDeck.add(reflector);
+    } else {
+      fallbackDeckMat = new THREE.MeshStandardMaterial({
+        color: 0x0b1220,
+        roughness: 0.36,
+        metalness: 0.72,
+      });
+      const fallbackDeck = new THREE.Mesh(deckGeo, fallbackDeckMat);
+      fallbackDeck.rotation.x = -Math.PI / 2;
+      fallbackDeck.receiveShadow = true;
+      hangarDeck.add(fallbackDeck);
+    }
+
+    // Soft VSM shadow catcher layered directly on top of the flat reflective hangar floor
+    const shadowCatcherGeo = new THREE.CircleGeometry(deckRadius - 0.2, 64);
+    const shadowCatcherMat = new THREE.ShadowMaterial({
+      color: 0x02050c,
+      opacity: 0.56,
+      transparent: true,
+      depthWrite: false,
+    });
+    const shadowCatcher = new THREE.Mesh(shadowCatcherGeo, shadowCatcherMat);
+    shadowCatcher.rotation.x = -Math.PI / 2;
+    shadowCatcher.position.y = 0.014;
+    shadowCatcher.receiveShadow = true;
+    shadowCatcher.castShadow = false;
+    hangarDeck.add(shadowCatcher);
+
+    // Subtle semi-transparent hangar deck scale grid
+    const grid = new THREE.GridHelper(36, 18, 0x22416b, 0x0f1a2d);
+    grid.position.y = 0.024;
+    const gridMats = Array.isArray(grid.material) ? grid.material : [grid.material];
+    for (const gm of gridMats) {
+      gm.transparent = true;
+      gm.opacity = 0.34;
+      gm.depthWrite = false;
+    }
+    hangarDeck.add(grid);
+
+    // Balanced 4-point warm/cool aerospace lighting rig including VSM key shadow + underside hangar deck bounce
     const key = new THREE.DirectionalLight(0xfff3de, 2.35);
+    key.name = 'hangarKeyLight';
     key.position.set(16, 20, -14);
+    key.castShadow = true;
+    key.shadow.mapSize.set(1024, 1024);
+    key.shadow.bias = -0.0004;
+    key.shadow.normalBias = 0.025;
+    key.shadow.radius = 4;
+    key.shadow.blurSamples = 12;
+    key.shadow.camera.left = -16;
+    key.shadow.camera.right = 16;
+    key.shadow.camera.top = 16;
+    key.shadow.camera.bottom = -16;
+    key.shadow.camera.near = 2;
+    key.shadow.camera.far = 90;
+    key.shadow.camera.updateProjectionMatrix();
     scene.add(key);
+    scene.add(key.target);
 
     const fill = new THREE.HemisphereLight(0x7dd3fc, 0x223859, 1.05);
     scene.add(fill);
@@ -786,11 +1073,28 @@ export function ShipStudioModal({
       ro.disconnect();
       renderer?.domElement.removeEventListener('webglcontextlost', onLost);
       renderer?.domElement.removeEventListener('webglcontextrestored', onRestored);
+      if (modulesGroupRef.current) {
+        modulesGroupRef.current.traverse((child) => {
+          const mesh = child as THREE.Mesh | THREE.LineSegments;
+          if (mesh.geometry) mesh.geometry.dispose();
+          const mat = (mesh as { material?: THREE.Material | THREE.Material[] }).material;
+          if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
+          else if (mat) mat.dispose();
+        });
+        modulesGroupRef.current = null;
+      }
       activeAssemblyRef.current?.dispose();
       activeAssemblyRef.current = null;
       shipHolderRef.current = null;
       texturesRef.current?.dispose();
       texturesRef.current = null;
+      reflector?.dispose();
+      deckGeo.dispose();
+      fallbackDeckMat?.dispose();
+      shadowCatcherGeo.dispose();
+      shadowCatcherMat.dispose();
+      grid.geometry.dispose();
+      for (const gm of gridMats) gm.dispose();
       envTarget.dispose();
       if (renderer) {
         renderer.dispose();
@@ -840,11 +1144,23 @@ export function ShipStudioModal({
         const m = computeShipMetrics(draft);
         const diag = Math.hypot(m.widthMeters, m.heightMeters, m.lengthMeters);
         orbitRef.current.dist = Math.max(10, Math.min(1100, Math.max(15.5, diag * 1.18)));
-        const gridObj = holder.parent?.getObjectByName('hangarGrid');
-        if (gridObj) {
+        const deckObj = holder.parent?.getObjectByName('hangarDeck');
+        if (deckObj) {
           const gScale = Math.max(1, Math.min(28, diag / 14));
-          gridObj.scale.set(gScale, 1, gScale);
-          gridObj.position.y = -Math.max(4.6, m.heightMeters * 0.62);
+          deckObj.scale.set(gScale, 1, gScale);
+          deckObj.position.y = -Math.max(4.6, m.heightMeters * 0.62);
+        }
+        const keyLight = holder.parent?.getObjectByName('hangarKeyLight') as THREE.DirectionalLight | undefined;
+        if (keyLight) {
+          const shadowExtent = Math.max(12, diag * 0.85);
+          keyLight.position.set(shadowExtent * 0.95, shadowExtent * 1.25, -shadowExtent * 0.85);
+          keyLight.shadow.camera.left = -shadowExtent;
+          keyLight.shadow.camera.right = shadowExtent;
+          keyLight.shadow.camera.top = shadowExtent;
+          keyLight.shadow.camera.bottom = -shadowExtent;
+          keyLight.shadow.camera.near = Math.max(0.5, shadowExtent * 0.12);
+          keyLight.shadow.camera.far = Math.max(85, shadowExtent * 4.5);
+          keyLight.shadow.camera.updateProjectionMatrix();
         }
       } catch {
         // ignore transient preview build error
@@ -853,6 +1169,81 @@ export function ShipStudioModal({
 
     return () => window.clearTimeout(timer);
   }, [open, draft]);
+
+  // Render live 3D structural module overlays attached to the ship preview group
+  useEffect(() => {
+    if (!open) return;
+    const disposeGroup = (grp: THREE.Group) => {
+      grp.traverse((child) => {
+        const mesh = child as THREE.Mesh | THREE.LineSegments;
+        if (mesh.geometry) mesh.geometry.dispose();
+        const mat = (mesh as { material?: THREE.Material | THREE.Material[] }).material;
+        if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
+        else if (mat) mat.dispose();
+      });
+    };
+
+    const timer = window.setTimeout(() => {
+      const holder = shipHolderRef.current;
+      if (!holder) return;
+
+      if (modulesGroupRef.current) {
+        if (modulesGroupRef.current.parent) {
+          modulesGroupRef.current.parent.remove(modulesGroupRef.current);
+        }
+        disposeGroup(modulesGroupRef.current);
+        modulesGroupRef.current = null;
+      }
+
+      const modules = draft.modules ?? [];
+      if (modules.length === 0) return;
+
+      const group = new THREE.Group();
+      group.name = 'editableModulesPreview';
+
+      for (const mod of modules) {
+        const isSelected = mod.id === selectedModuleId;
+        const geo = new THREE.BoxGeometry(mod.sx, mod.sy, mod.sz);
+        const mat = new THREE.MeshStandardMaterial({
+          color: new THREE.Color(mod.color),
+          metalness: 0.48,
+          roughness: 0.36,
+          emissive: isSelected ? new THREE.Color(mod.color) : new THREE.Color(0x000000),
+          emissiveIntensity: isSelected ? 0.35 : 0,
+        });
+        const positions =
+          mod.mirrorX && Math.abs(mod.x) > 0.05
+            ? [mod.x, -mod.x]
+            : [mod.x];
+
+        for (let i = 0; i < positions.length; i++) {
+          const mesh = new THREE.Mesh(geo, mat);
+          mesh.position.set(positions[i], mod.y, mod.z);
+          mesh.castShadow = true;
+          mesh.receiveShadow = true;
+          group.add(mesh);
+
+          if (isSelected) {
+            const edges = new THREE.EdgesGeometry(geo);
+            const line = new THREE.LineSegments(
+              edges,
+              new THREE.LineBasicMaterial({ color: 0x7dd3fc, transparent: true, opacity: 0.92 }),
+            );
+            line.position.copy(mesh.position);
+            line.scale.setScalar(1.035);
+            group.add(line);
+          }
+        }
+      }
+
+      holder.add(group);
+      modulesGroupRef.current = group;
+    }, 24);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [open, draft.modules, selectedModuleId]);
 
   const handleOrbitDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -1069,12 +1460,22 @@ export function ShipStudioModal({
         <button
           type="button"
           onClick={handleUndo}
-          disabled={history.length === 0}
+          disabled={historyState.past.length === 0}
           className="holo-card flex min-h-[34px] min-w-[34px] items-center justify-center rounded-[2px] text-sky-200/80 hover:text-white disabled:opacity-35"
           aria-label="Annuler"
-          title="Annuler"
+          title="Annuler (Ctrl+Z)"
         >
           <RotateCcw className="h-3.5 w-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={handleRedo}
+          disabled={historyState.future.length === 0}
+          className="holo-card flex min-h-[34px] min-w-[34px] items-center justify-center rounded-[2px] text-sky-200/80 hover:text-white disabled:opacity-35"
+          aria-label="Refaire"
+          title="Refaire (Ctrl+Y)"
+        >
+          <RotateCw className="h-3.5 w-3.5" />
         </button>
         <button
           type="button"
@@ -1562,11 +1963,20 @@ export function ShipStudioModal({
           <button
             type="button"
             onClick={handleUndo}
-            disabled={history.length === 0}
+            disabled={historyState.past.length === 0}
             className="holo-card flex min-h-[30px] items-center justify-center gap-1 rounded-[2px] px-2 text-[10.5px] text-sky-200/85 hover:text-white disabled:opacity-35"
           >
             <RotateCcw className="h-3 w-3 shrink-0" />
             Annuler
+          </button>
+          <button
+            type="button"
+            onClick={handleRedo}
+            disabled={historyState.future.length === 0}
+            className="holo-card flex min-h-[30px] items-center justify-center gap-1 rounded-[2px] px-2 text-[10.5px] text-sky-200/85 hover:text-white disabled:opacity-35"
+          >
+            <RotateCw className="h-3 w-3 shrink-0" />
+            Refaire
           </button>
           <button
             type="button"
@@ -1668,6 +2078,16 @@ export function ShipStudioModal({
             >
               <Sparkles className="h-3 w-3" />
               Textures
+            </button>
+            <button
+              type="button"
+              {...tapProps(() => setStudioTab('modules'))}
+              className={`flex h-8 touch-manipulation items-center gap-1 rounded-[1px] px-2.5 text-[11px] font-medium transition-colors ${
+                studioTab === 'modules' ? 'bg-sky-400/22 text-sky-50' : 'text-sky-200/65 hover:text-sky-100'
+              }`}
+            >
+              <Wrench className="h-3 w-3" />
+              Modules
             </button>
           </div>
 
@@ -1818,7 +2238,7 @@ export function ShipStudioModal({
         <div className="flex min-h-0 flex-1 flex-col bg-[#040A16]">
           {/* Tabs bar (rendered here only on Portrait & Desktop; Landscape integrates them in the top bar) */}
           {!isMobileLandscape && (
-            <div className="grid shrink-0 grid-cols-3 border-b border-sky-300/14 px-2 sm:px-4">
+            <div className="grid shrink-0 grid-cols-4 border-b border-sky-300/14 px-2 sm:px-4">
               <button
                 type="button"
                 {...tapProps(() => setStudioTab('draw'))}
@@ -1830,6 +2250,18 @@ export function ShipStudioModal({
               >
                 <Layers className="h-3.5 w-3.5" />
                 Forme
+              </button>
+              <button
+                type="button"
+                {...tapProps(() => setStudioTab('modules'))}
+                className={`flex min-h-[40px] touch-manipulation items-center justify-center gap-1.5 text-[11px] font-medium transition-colors sm:text-xs ${
+                  studioTab === 'modules'
+                    ? 'bg-sky-400/10 text-sky-100 shadow-[inset_0_-2px_0_rgba(125,211,252,0.92)]'
+                    : 'text-sky-200/55 hover:text-sky-100'
+                }`}
+              >
+                <Wrench className="h-3.5 w-3.5" />
+                Modules
               </button>
               <button
                 type="button"
@@ -1858,6 +2290,34 @@ export function ShipStudioModal({
             </div>
           )}
 
+          {/* Persistent Cost / Mass / Energy telemetry strip */}
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-sky-300/12 bg-[#040914]/90 px-3.5 py-1.5 text-[10.5px] tabular-nums sm:px-5">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+              <span className="uppercase tracking-[0.12em] text-sky-300/65">Coût</span>
+              {RESOURCE_ORDER.filter((k) => (buildStats.cost[k] ?? 0) > 0).map((k) => (
+                <span key={k} className="font-telemetry text-sky-100">
+                  <span style={{ color: RESOURCE_META[k].color }}>{RESOURCE_META[k].short}</span>{' '}
+                  {buildStats.cost[k]}
+                </span>
+              ))}
+            </div>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 font-telemetry">
+              <span className="text-sky-100">
+                <span className="text-sky-300/65">Masse</span> {buildStats.massTons} t
+              </span>
+              <span
+                className={
+                  buildStats.energyBalanceMW >= 0 ? 'text-emerald-300' : 'text-rose-300 font-semibold'
+                }
+                title={`Énergie : ${buildStats.energyGenMW} MW produits / ${buildStats.energyUseMW} MW consommés`}
+              >
+                <span className="text-sky-300/65">Énergie</span>{' '}
+                {buildStats.energyBalanceMW >= 0 ? '+' : ''}
+                {buildStats.energyBalanceMW} MW ({buildStats.energyGenMW}/{buildStats.energyUseMW})
+              </span>
+            </div>
+          </div>
+
           {/* Pinned Draw / Erase Toolbar (Portrait & Desktop) — always visible when scrolling! */}
           {!isMobileLandscape && studioTab === 'draw' && pinnedDrawToolbar}
 
@@ -1873,6 +2333,30 @@ export function ShipStudioModal({
               }`}
             >
               {studioTab === 'draw' && drawPanel}
+              {studioTab === 'modules' && (
+                <ShipModulesPanel
+                  seed={genSeed}
+                  factionId={genFaction}
+                  shipClass={genClass}
+                  primaryColor={draft.primaryColor}
+                  armorColor={draft.armorColor}
+                  accentColor={draft.accentColor}
+                  modules={draft.modules ?? []}
+                  selectedModuleId={selectedModuleId}
+                  posRangeM={Math.max(metrics.widthMeters, metrics.lengthMeters) * 0.9}
+                  onChangeSeed={setGenSeed}
+                  onRollSeed={() => setGenSeed((prev) => rollDeterministicSeed(prev))}
+                  onChangeFaction={setGenFaction}
+                  onChangeShipClass={setGenClass}
+                  onGenerateHull={handleGenerateHullFromSpec}
+                  onSelectModule={setSelectedModuleId}
+                  onAddModule={handleAddModule}
+                  onUpdateModule={handleUpdateModule}
+                  onDuplicateModule={handleDuplicateModule}
+                  onRemoveModule={handleRemoveModule}
+                  onClearModules={handleClearModules}
+                />
+              )}
               {studioTab === 'details' && detailsPanel}
               {studioTab === 'textures' && texturesPanel}
             </div>
