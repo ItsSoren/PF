@@ -6,6 +6,7 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import type { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { createLightweightAoPass, updateLightweightAoResolution } from './lightweightAoPass';
+import { FlightDeck } from './flightDeck';
 import { SpaceAudio } from './audio';
 import {
   addMetersInPlace,
@@ -493,6 +494,7 @@ export class SpaceEngine {
   private shipMetrics: CustomShipMetrics = computeShipMetrics(this.shipBlueprint);
   private continuousThrustSec = 0;
   private weaponShake = 0;
+  private battleFraming = 0;
   private hitstopRemainingSec = 0;
   private prefersReducedMotion =
     typeof window !== 'undefined' &&
@@ -691,6 +693,7 @@ export class SpaceEngine {
 
   // WebXR seated cockpit state (inert when no headset session is active)
   private xrRig: THREE.Group | null = null;
+  private flightDeck?: FlightDeck;
   private vrCockpitFrame: VrCockpitFrameRig | null = null;
   private vrVignette: VrComfortVignette | null = null;
   private xrSupported = false;
@@ -2022,6 +2025,7 @@ export class SpaceEngine {
       ...patch,
     });
     saveVrComfortSettings(this.vrComfortSettings);
+    if (!this.vrComfortSettings.cockpitFrame) this.flightDeck?.reset();
     if (this.vrCockpitFrame) {
       this.vrCockpitFrame.group.visible = this.xrSessionActive && this.vrComfortSettings.cockpitFrame;
     }
@@ -2113,6 +2117,13 @@ export class SpaceEngine {
       }
 
       session.addEventListener('end', this.handleXrSessionEnd);
+      if (!this.flightDeck && this.vrCockpitFrame) {
+        this.flightDeck = new FlightDeck();
+        this.flightDeck.onPursuit = () => this.toggleAutoPursuit();
+        this.vrCockpitFrame.group.add(this.flightDeck.group);
+      }
+      this.camera.near = 0.045;
+      this.camera.updateProjectionMatrix();
       this.renderer.xr.enabled = true;
       this.renderer.xr.setReferenceSpaceType('local');
       await this.renderer.xr.setSession(session);
@@ -2171,7 +2182,9 @@ export class SpaceEngine {
     }
     this.xrStatusLabel = this.xrSupported ? 'Casque VR prêt' : 'WebXR indisponible sur ce navigateur';
 
+    this.flightDeck?.reset();
     if (wasActive && !this.disposed) {
+      this.camera.near = CAMERA_NEAR;
       this.handleResize();
       this.camera.fov = this.camFov;
       this.camera.updateProjectionMatrix();
@@ -3867,7 +3880,13 @@ export class SpaceEngine {
         dt,
         this.xrFlightInput,
       );
+      const space = this.renderer.xr?.getReferenceSpace();
+      if (_xrFrame && space && this.vrComfortSettings.cockpitFrame && !this.xrInitialFramesPending) {
+        this.flightDeck?.update(_xrFrame, space, this.xrSeatHeadOffset, this.xrFlightInput,
+          this.lastCombatTelemetry, now, this.shipVel.length());
+      }
       if (this.xrFlightInput.recenter) {
+        this.flightDeck?.reset();
         this.recenterWebXrSeat();
       }
       if (this.xrFlightInput.cycleTarget) {
@@ -5378,7 +5397,8 @@ export class SpaceEngine {
         ? this.lastCombatTelemetry.damageFlash * 0.22
         : 0;
     this.weaponShake = THREE.MathUtils.damp(this.weaponShake, 0, 13.5, dt);
-    const shakeAmp = atmoRumble + warpRumble + superluminalRumble + combatHitShake + this.weaponShake;
+    const shakeAmp = this.prefersReducedMotion ? 0 : Math.min(0.52,
+      atmoRumble + warpRumble + superluminalRumble + combatHitShake + this.weaponShake);
     const shakeX = shakeAmp > 0.001 ? Math.sin(this.elapsed * 53.0) * shakeAmp : 0;
     const shakeY = shakeAmp > 0.001 ? Math.cos(this.elapsed * 67.3) * shakeAmp * 0.85 : 0;
 
@@ -5436,6 +5456,18 @@ export class SpaceEngine {
         upDist = baseUp * 0.96;
       }
 
+      // Ease back under fire to reveal the flanks, with a higher sightline over large hulls.
+      if (this.hyperspacePhase === 'idle' && !this.prefersReducedMotion) {
+        const mass = THREE.MathUtils.smoothstep(m.lengthMeters, 25, 180);
+        const pressure = this.lastCombatTelemetry?.telegraphedAttack ? 1 :
+          this.lastCombatTelemetry?.inCombat ? 0.42 : 0;
+        this.battleFraming = THREE.MathUtils.damp(this.battleFraming, pressure, 2.6, dt);
+        backDist += baseBack * this.battleFraming * (0.12 + mass * 0.09);
+        upDist += baseUp * this.battleFraming * (0.1 + mass * 0.28);
+        targetFov += this.battleFraming * (4 - mass * 2);
+      } else {
+        this.battleFraming = 0;
+      }
       _camOffset.set(shakeX, upDist + shakeY, backDist).applyQuaternion(this.shipQuat);
       _vecRight.set(1, 0, 0).applyQuaternion(this.shipQuat);
       _camOffset.addScaledVector(_vecRight, -this.angVel.y * 1.05 * Math.min(4.0, speedPullScale));
@@ -5478,7 +5510,7 @@ export class SpaceEngine {
 
       this.camera.position.copy(this.camPos);
       // Dynamic turn-induced chase-camera banking roll for visceral inertia
-      const bankRoll = THREE.MathUtils.clamp(-this.angVel.y * 0.16, -0.18, 0.18);
+      const bankRoll = this.prefersReducedMotion ? 0 : THREE.MathUtils.clamp(-this.angVel.y * 0.16, -0.18, 0.18);
       if (Math.abs(bankRoll) > 0.001) {
         _vecUp.applyAxisAngle(_vecForward, bankRoll);
       }
@@ -6293,6 +6325,7 @@ export class SpaceEngine {
     cancelAnimationFrame(this.frameId);
     window.clearTimeout(this.frameId);
     this.unbindEvents();
+    this.flightDeck?.dispose();
     this.vrCockpitFrame?.dispose();
     this.vrVignette?.dispose();
     this.audio.dispose();

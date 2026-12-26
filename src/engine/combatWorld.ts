@@ -319,6 +319,7 @@ interface EnemyUnit {
   overshootDir: THREE.Vector3;
   hitFlash: number;
   heavyTelegraphTimer?: number;
+  railPath?: THREE.Line3;
   navSprite?: THREE.Sprite;
   navBaseScale?: number;
 }
@@ -2276,6 +2277,11 @@ export class CombatWorld {
       e.pos.x -= dx;
       e.pos.y -= dy;
       e.pos.z -= dz;
+      if (e.railPath) {
+        _v4.set(dx, dy, dz);
+        e.railPath.start.sub(_v4);
+        e.railPath.end.sub(_v4);
+      }
       e.patrolAnchor.x -= dx;
       e.patrolAnchor.y -= dy;
       e.patrolAnchor.z -= dz;
@@ -2355,6 +2361,12 @@ export class CombatWorld {
         this.shards[i].pos.y -= dy;
         this.shards[i].pos.z -= dz;
       }
+    }
+    _v4.set(dx, dy, dz);
+    for (const beam of this.beams) {
+      if (!beam.active) continue;
+      beam.start.sub(_v4);
+      beam.end.sub(_v4);
     }
     for (let i = 0; i < this.pendingExplosions.length; i++) {
       if (this.pendingExplosions[i].active) {
@@ -3600,7 +3612,9 @@ export class CombatWorld {
     );
 
     // 2. Turbulent multi-puff billowing fireball clouds
-    const fireCount = large ? 32 : 18;
+    const density = this.qualityMode === 'eco' ? 0.35 :
+      THREE.MathUtils.clamp(this.dynamicQuality * 1.25, 0.45, 1);
+    const fireCount = Math.ceil((large ? 32 : 18) * density);
     for (let i = 0; i < fireCount; i++) {
       const sh = hashInt(hBase + i * 7919);
       const theta = hashToUnit(sh) * Math.PI * 2;
@@ -3628,7 +3642,7 @@ export class CombatWorld {
     }
 
     // 3. Fast radiating hot ember sparks (crisp incandescent particles)
-    const sparkCount = large ? 54 : 30;
+    const sparkCount = Math.ceil((large ? 54 : 30) * density);
     for (let s = 0; s < sparkCount; s++) {
       const sh = hashInt(hBase + 3001 + s * 4999);
       const theta = hashToUnit(sh) * Math.PI * 2;
@@ -3654,7 +3668,7 @@ export class CombatWorld {
     }
 
     // 4. Tumbling 3D fractured hull/mineral shards cooling from ember-hot to charred steel
-    const shardCount = large ? 36 : 20;
+    const shardCount = Math.ceil((large ? 36 : 20) * density);
     for (let d = 0; d < shardCount; d++) {
       const sh = hashInt(hBase + 5779 + d * 3571);
       const theta = hashToUnit(sh) * Math.PI * 2;
@@ -3695,7 +3709,7 @@ export class CombatWorld {
     }
 
     // 5. Lingering dark warm billowing ash/smoke clouds
-    const smokeCount = large ? 22 : 12;
+    const smokeCount = Math.ceil((large ? 22 : 12) * density);
     for (let k = 0; k < smokeCount; k++) {
       const sh = hashInt(hBase + 9001 + k * 6173);
       const theta = hashToUnit(sh) * Math.PI * 2;
@@ -4447,7 +4461,7 @@ export class CombatWorld {
     }
 
     // Update Enemies BEFORE lock-on & gimbal so weapons, gimbal diamond, lead-pip & brackets share exact same-frame positions
-    this.updateEnemies(dt, shipPos, shipVel, _fwd, planetCtx);
+    this.updateEnemies(dt, shipPos, shipVel, _fwd, planetCtx, inHyperspace);
 
     // Track active engagement & ~60s flee disengage countdown
     const inCombatNow = this.isInCombat();
@@ -5313,6 +5327,7 @@ export class CombatWorld {
     shipVel: THREE.Vector3,
     shipFwd: THREE.Vector3,
     planetCtx: PlanetAtmosphereContext,
+    inHyperspace: boolean,
   ): void {
     let activeShootersThisFrame = 0;
     const aggroDist = this.threatLevel === 'pirate' ? 1650 : 1020;
@@ -5754,40 +5769,56 @@ export class CombatWorld {
             e.missileCooldown = (isBomberTorp ? 11.5 : 14.5) * CAPITAL_COMBAT_PACING.enemyCooldownMult;
           }
         }
-      } else if (
-        e.isCapital &&
-        e.aggro &&
-        this.destroyedTimer <= 0 &&
-        dist > 380 &&
-        dist < 6500 &&
-        !(e.destroyerMods?.heavySalvoBlocked ?? false)
-      ) {
-        // Telegraphed Heavy Attack on capital ships (blocked if destroyer weapon battery destroyed)
-        if ((e.heavyTelegraphTimer ?? 0) > 0) {
-          e.heavyTelegraphTimer = (e.heavyTelegraphTimer ?? 0) - dt;
-          if (e.heavyTelegraphTimer <= 0) {
-            e.heavyTelegraphTimer = 0;
-            const dirToP = _v3.copy(shipPos).sub(e.pos).normalize();
-            this.spawnMissile(e.pos, dirToP, false, 'player', -1, HEAVY_MISSILE_CONFIG.damage, HEAVY_MISSILE_CONFIG.baseSpeed, e.vel, true, e.arch);
-            const sideDir = _v4.copy(dirToP).addScaledVector(_right, 0.16).normalize();
-            this.spawnMissile(e.pos, sideDir, false, 'player', -1, HEAVY_MISSILE_CONFIG.damage * 0.85, HEAVY_MISSILE_CONFIG.baseSpeed * 0.94, e.vel, true, e.arch);
-            this.capitalNotice = `${e.name} — Faisceau & salve lourde !`;
-            this.capitalNoticeTimer = 2.6;
-            e.missileCooldown = 11.5 * e.turretFireMult * CAPITAL_COMBAT_PACING.enemyCooldownMult;
-            // Launch dramatic visible capital railgun beam sweeping near the battleline (visual spectacle + telegraph)
-            _v2.copy(shipPos).addScaledVector(shipFwd, 36).addScaledVector(_right, (e.formationSlot % 2 === 0 ? 1 : -1) * 46);
-            this.spawnCapitalBeam(e.pos, _v2, e.faction.boltColorHex, 2.8, 0.36, 0.56);
-            this.spawnExplosion(_v2, 22, e.faction.boltColorHex, false);
-          }
-        } else {
+      } else if (e.isCapital) {
+        const ready = e.aggro && !inHyperspace && this.destroyedTimer <= 0 &&
+          dist > 380 && dist < 6500 && !e.destroyerMods?.heavySalvoBlocked;
+        if (!ready) {
+          if (e.heavyTelegraphTimer) e.missileCooldown = 3;
+          e.heavyTelegraphTimer = 0;
+          continue;
+        }
+        if (!e.heavyTelegraphTimer) {
           e.missileCooldown -= dt;
           if (e.missileCooldown <= 0) {
             e.heavyTelegraphTimer = HEAVY_ATTACK_TELEGRAPH_SEC;
-            // Immediate visible charge-up beam lock line ahead of firing
-            _v2.copy(shipPos).addScaledVector(_right, (e.formationSlot % 2 === 0 ? -1 : 1) * 28);
-            this.spawnCapitalBeam(e.pos, _v2, e.faction.boltColorHex, 1.3, 0.95, 0.25);
+            this.spawnMuzzleFlash(e.pos, 9, 0xffaa55);
           }
+          continue;
         }
+        const previous = e.heavyTelegraphTimer;
+        e.heavyTelegraphTimer = Math.max(0, previous - dt);
+        // Freeze both endpoints for the last 1.4 seconds. The warning shows the actual firing line.
+        if (previous > 1.4 && e.heavyTelegraphTimer <= 1.4) {
+          const path = e.railPath ??= new THREE.Line3();
+          path.start.copy(e.pos);
+          path.end.copy(shipPos).addScaledVector(shipVel, 0.65);
+          _v2.copy(path.end).sub(path.start).normalize();
+          path.end.addScaledVector(_v2, 350);
+          this.spawnCapitalBeam(path.start, path.end, 0xff7138, 1.5, e.heavyTelegraphTimer, 0.03);
+        }
+        if (e.heavyTelegraphTimer > 0) continue;
+        e.missileCooldown = 11.5 * e.turretFireMult * CAPITAL_COMBAT_PACING.enemyCooldownMult;
+        const path = e.railPath;
+        if (!path) continue;
+        const dirToP = _v3.copy(shipPos).sub(e.pos).normalize();
+        this.spawnMissile(e.pos, dirToP, false, 'player', -1, HEAVY_MISSILE_CONFIG.damage,
+          HEAVY_MISSILE_CONFIG.baseSpeed, e.vel, true, e.arch);
+        this.spawnCapitalBeam(path.start, path.end, e.faction.boltColorHex, 4.2, 0, 0.32);
+        const closest = path.closestPointToPoint(shipPos, true, _v2);
+        const largeHull = this.activePlayerShipClass === 'cruiser' || this.activePlayerShipClass === 'carrier' ||
+          this.activePlayerShipClass === 'destroyer' || this.activePlayerShipClass === 'dreadnought';
+        const hit = closest.distanceToSquared(shipPos) <= (largeHull ? 32 : 12) ** 2;
+        if (hit) {
+          const braced = largeHull && this.shield > 0 && shipVel.lengthSq() < 65 ** 2;
+          this.capitalNotice = braced ? 'Blindage stabilisé • impact réduit' : 'Impact du canon lourd';
+          this.spawnExplosion(shipPos, 14, 0xffad6a, false);
+          this.damagePlayer(HEAVY_MISSILE_CONFIG.damage * (braced ? 0.45 : 0.85), shipPos,
+            _v3.copy(path.start).sub(shipPos).normalize(), e.arch);
+        } else {
+          if (!largeHull) this.weaponHeat = Math.max(0, this.weaponHeat - 0.28);
+          this.capitalNotice = largeHull ? 'Canon lourd esquivé' : 'Esquive • refroidissement accéléré';
+        }
+        this.capitalNoticeTimer = 2.6;
       }
     }
   }
@@ -6993,6 +7024,19 @@ export class CombatWorld {
       }
     }
 
+    let docked = 0;
+    let fightersOut = 0;
+    let corvettesOut = 0;
+    for (let i = 0; i < this.escortFighters.length; i++) {
+      if (this.escortFighters[i].state === 'docked') {
+        if (i < this.carrierCapacity) docked++;
+      } else if (i < MAX_ESCORT_FIGHTERS) fightersOut++;
+      else corvettesOut++;
+    }
+    let incomingHeavyMissiles = 0;
+    for (const missile of this.missiles) {
+      if (missile.active && !missile.fromPlayer && missile.isHeavy) incomingHeavyMissiles++;
+    }
     return {
       shield: Math.round(this.shield),
       maxShield: this.stats.maxShield,
@@ -7037,14 +7081,8 @@ export class CombatWorld {
       activeWeaponLabel: WEAPON_PROFILES[this.activeWeapon].label,
       enemyLockIndex: this.enemyLockIndex,
       enemyTargetCount: this.enemyTargetCount,
-      dockedFighterCount:
-        this.carrierCapacity > 0
-          ? this.escortFighters.slice(0, this.carrierCapacity).filter((f) => f.state === 'docked').length
-          : 0,
-      deployedFighterCount:
-        this.carrierCapacity > 0
-          ? this.escortFighters.slice(0, this.carrierCapacity).filter((f) => f.state !== 'docked').length
-          : 0,
+      dockedFighterCount: docked,
+      deployedFighterCount: Math.min(this.carrierCapacity, this.escortFighters.length) - docked,
       fighterBayCapacity: this.carrierCapacity,
       fightersRecalling: this.fightersRecalling,
       inCombat: this.isInCombat(),
@@ -7085,18 +7123,14 @@ export class CombatWorld {
         HANGAR_BASE_MAX_CORVETTES,
         this.disabledCruiser,
       ).maxFighters,
-      hangarFightersOut: this.escortFighters
-        .slice(0, MAX_ESCORT_FIGHTERS)
-        .filter((f) => f.state !== 'docked').length,
+      hangarFightersOut: fightersOut,
       hangarMaxCorvettes: computeHangarLaunchCapacity(
         this.subsystems.hangars,
         this.carrierCapacity,
         HANGAR_BASE_MAX_CORVETTES,
         this.disabledCruiser,
       ).maxCorvettes,
-      hangarCorvettesOut: this.escortFighters
-        .slice(MAX_ESCORT_FIGHTERS)
-        .filter((f) => f.state !== 'docked').length,
+      hangarCorvettesOut: corvettesOut,
       hangarCanLaunch: computeHangarLaunchCapacity(
         this.subsystems.hangars,
         this.carrierCapacity,
@@ -7107,7 +7141,7 @@ export class CombatWorld {
       chargeLaserPct: Math.round(this.chargeLaserState.charge * 100),
       chargeLaserActive: this.chargeLaserState.charging,
       chargeLaserCooldownSec: Number(this.chargeLaserState.cooldown.toFixed(1)),
-      incomingHeavyMissiles: this.missiles.filter((m) => m.active && !m.fromPlayer && m.isHeavy).length,
+      incomingHeavyMissiles,
       turretInterceptsCount: this.turretInterceptsCount,
       telegraphedAttack: ((): TelegraphedAttackInfo | null => {
         let soonest: EnemyUnit | null = null;
@@ -7123,7 +7157,7 @@ export class CombatWorld {
         return {
           sourceId: soonest.id,
           sourceName: soonest.name,
-          label: 'Salve lourde entrante',
+          label: (soonest.heavyTelegraphTimer ?? 0) <= 1.4 ? 'Axe fixé • esquivez' : 'Charge du canon lourd',
           remainingSec: Number((soonest.heavyTelegraphTimer ?? 0).toFixed(1)),
           totalSec: HEAVY_ATTACK_TELEGRAPH_SEC,
         };
