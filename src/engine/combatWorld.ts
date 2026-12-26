@@ -12,6 +12,7 @@
  */
 
 import * as THREE from 'three';
+import { CombatTrails } from './combatTrails';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { SpaceAudio } from './audio';
 import { buildCustomSpacecraft } from './customShipBuilder';
@@ -369,7 +370,7 @@ interface LaserBolt {
   life: number;
   caliber: number;
   lengthScale: number;
-  trailAccum: number;
+  trailLength: number;
   color: THREE.Color;
   attackerArch?: EnemyArch;
 }
@@ -424,6 +425,7 @@ interface ExplosionParticle {
   endColor: THREE.Color;
   alpha: number;
   drag: number;
+  effect?: 'flash' | 'plume' | 'spark';
 }
 
 interface ExplosionShard {
@@ -491,16 +493,32 @@ const PARTICLE_VERT = /* glsl */ `
 attribute float aSize;
 attribute float aAlpha;
 attribute vec3 aColor;
+#ifdef FIRE_BURST
+attribute vec3 aBurst;
+varying vec3 vBurst;
+#endif
 uniform float uPixelRatio;
 uniform float uFocalPx;
 varying float vAlpha;
 varying vec3 vColor;
 void main() {
+  #ifdef FIRE_BURST
+    vBurst = aBurst;
+  #endif
   vAlpha = aAlpha;
   vColor = aColor;
   vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
   float dist = max(1.0, -mvPosition.z);
-  gl_PointSize = clamp((aSize * uFocalPx * uPixelRatio) / dist, 0.0, 220.0);
+  float diameter = (aSize * uFocalPx * uPixelRatio) / dist;
+  #ifdef FIRE_BURST
+    if (aBurst.x > 0.5) {
+      // Keep sparks legible in orbit and avoid giant, opaque flashes at the camera.
+      float floorPx = aBurst.x > 2.5 ? 2.8 : 1.0;
+      vAlpha *= smoothstep(0.12, floorPx, diameter) * smoothstep(0.04, 0.46, dist / max(1.0, aSize));
+      diameter = max(floorPx, diameter);
+    }
+  #endif
+  gl_PointSize = clamp(diameter, 0.0, 220.0);
   gl_Position = projectionMatrix * mvPosition;
   #include <logdepthbuf_vertex>
 }
@@ -509,16 +527,45 @@ void main() {
 const PARTICLE_FRAG = /* glsl */ `
 #include <common>
 #include <logdepthbuf_pars_fragment>
+#ifdef FIRE_BURST
+uniform sampler2D uTurbulence;
+varying vec3 vBurst;
+#endif
 uniform sampler2D uMap;
 varying float vAlpha;
 varying vec3 vColor;
 void main() {
   #include <logdepthbuf_fragment>
   if (vAlpha <= 0.005) discard;
-  vec4 tex = texture2D(uMap, gl_PointCoord);
-  float a = tex.a * vAlpha;
-  if (a <= 0.004) discard;
-  gl_FragColor = vec4(vColor * tex.rgb, a);
+  #ifdef FIRE_BURST
+  vec2 q = gl_PointCoord * 2.0 - 1.0;
+  float r2 = dot(q, q);
+  if (r2 > 1.0) discard;
+  if (vBurst.x > 0.5 && vBurst.x < 1.5) {
+    // A very short optical streak collapses before the slower ejecta reach their peak.
+    float spike = exp2(-abs(q.y) * 87.0 - q.x * q.x * 4.0);
+    float core = exp2(-r2 * 24.0);
+    float glow = exp2(-r2 * 6.0);
+    gl_FragColor = vec4(vec3(2.6, 2.0, 1.35) * core + vColor * (glow + 1.6 * spike),
+                        vAlpha * min(1.0, glow + spike) * (1.0 - r2));
+  } else if (vBurst.x > 1.5 && vBurst.x < 2.5) {
+    float age = vBurst.y;
+    vec2 uv = q * (0.084 + age * 0.038) + vec2(vBurst.z, vBurst.z * 7.0);
+    float n = texture2D(uTurbulence, uv).r * 0.68
+            + texture2D(uTurbulence, uv * 3.2 + age * 0.08).r * 0.32;
+    float heat = 1.0 - r2 + (n - 0.5) * 1.24 - age * 0.81;
+    float edge = (1.0 - smoothstep(0.35, 1.0, r2)) * smoothstep(0.10, 0.62, heat);
+    vec3 coal = mix(vec3(0.32, 0.018, 0.002), vColor, smoothstep(0.28, 0.95, heat));
+    vec3 hot = mix(coal, vec3(2.3, 1.55, 0.66), smoothstep(0.94, 1.4, heat));
+    gl_FragColor = vec4(hot, vAlpha * edge);
+  } else
+  #endif
+  {
+    vec4 tex = texture2D(uMap, gl_PointCoord);
+    float a = tex.a * vAlpha;
+    if (a <= 0.004) discard;
+    gl_FragColor = vec4(vColor * tex.rgb, a);
+  }
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }
@@ -641,8 +688,8 @@ export class CombatWorld {
   private smokeParticles: ExplosionParticle[] = [];
   private shards: ExplosionShard[] = [];
 
-  private boltInst!: THREE.InstancedMesh;
-  private boltHaloInst!: THREE.InstancedMesh;
+  private trails!: CombatTrails;
+  private fireBurstArr = new Float32Array(MAX_FIRE_PARTICLES * 3);
   private muzzleInst!: THREE.InstancedMesh;
   private missileInst!: THREE.InstancedMesh;
   private missileGlowInst!: THREE.InstancedMesh;
@@ -785,7 +832,6 @@ export class CombatWorld {
     this.dynamicQuality =
       mode === 'eco' ? 0.2 : mode === 'high' ? 1.0 : this.renderAssets.isMobile ? 0.55 : 0.85;
     const isEco = mode === 'eco';
-    if (this.boltHaloInst) this.boltHaloInst.visible = !isEco;
     if (this.beamHaloInst) this.beamHaloInst.visible = !isEco;
     if (this.swarmInst) this.swarmInst.visible = !isEco && this.swarmFade > 0.01;
     if (this.swarmTrailInst) this.swarmTrailInst.visible = !isEco && this.swarmFade > 0.01;
@@ -909,40 +955,11 @@ export class CombatWorld {
   }
 
   private initPools(): void {
-    // Dual-layer tapered Plasma Blaster Bolts (incandescent core + soft outer sheath)
-    const boltGeo = this.trackGeo(new THREE.CylinderGeometry(0.28, 0.28, 22.0, 6));
-    boltGeo.rotateX(Math.PI / 2);
-    const boltMat = this.trackMat(
-      new THREE.MeshBasicMaterial({
-        color: 0xffffff,
-        transparent: true,
-        opacity: 0.98,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        toneMapped: false,
-      }),
-    );
-    this.boltInst = new THREE.InstancedMesh(boltGeo, boltMat, MAX_BOLTS);
-    this.boltInst.frustumCulled = false;
-    this.boltInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.group.add(this.boltInst);
-
-    const boltHaloGeo = this.trackGeo(new THREE.CylinderGeometry(0.86, 0.86, 29.0, 6));
-    boltHaloGeo.rotateX(Math.PI / 2);
-    const boltHaloMat = this.trackMat(
-      new THREE.MeshBasicMaterial({
-        color: 0xffffff,
-        transparent: true,
-        opacity: 0.36,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        toneMapped: false,
-      }),
-    );
-    this.boltHaloInst = new THREE.InstancedMesh(boltHaloGeo, boltHaloMat, MAX_BOLTS);
-    this.boltHaloInst.frustumCulled = false;
-    this.boltHaloInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.group.add(this.boltHaloInst);
+    // One instanced quad per active trail. Reserve space for every live weapon before sparks.
+    this.trails = new CombatTrails(MAX_BOLTS + MAX_MISSILES + 128);
+    this.trackGeo(this.trails.geometry);
+    this.trackMat(this.trails.material);
+    this.group.add(this.trails.mesh);
 
     // Dual-layer Heavy Capital Railgun/Laser Beams (unit-length along -Z, scaled to exact target span)
     const beamCoreGeo = this.trackGeo(new THREE.CylinderGeometry(0.62, 0.62, 1.0, 6, 1, true));
@@ -1178,7 +1195,7 @@ export class CombatWorld {
         life: 0,
         caliber: 1.0,
         lengthScale: 1.0,
-        trailAccum: 0,
+        trailLength: 0,
         color: new THREE.Color(0x38bdf8),
       });
     }
@@ -1315,11 +1332,21 @@ export class CombatWorld {
     this.fireGeo.setAttribute('aSize', new THREE.BufferAttribute(this.fireSizeArr, 1));
     this.fireGeo.setAttribute('aAlpha', new THREE.BufferAttribute(this.fireAlphaArr, 1));
     this.fireGeo.setAttribute('aColor', new THREE.BufferAttribute(this.fireColorArr, 3));
+    this.fireGeo.setAttribute('aBurst', new THREE.BufferAttribute(this.fireBurstArr, 3));
+    const grain = new Uint8Array(32 * 32);
+    for (let i = 0; i < grain.length; i++) grain[i] = hashInt(i + 137) & 255;
+    const turbulence = new THREE.DataTexture(grain, 32, 32, THREE.RedFormat);
+    turbulence.wrapS = turbulence.wrapT = THREE.RepeatWrapping;
+    turbulence.magFilter = turbulence.minFilter = THREE.LinearFilter;
+    turbulence.needsUpdate = true;
+    this.sharedTextures.push(turbulence);
     this.fireMat = this.trackMat(
       new THREE.ShaderMaterial({
+        defines: { FIRE_BURST: 1 },
         vertexShader: PARTICLE_VERT,
         fragmentShader: PARTICLE_FRAG,
         uniforms: {
+          uTurbulence: { value: turbulence },
           uMap: { value: this.fireSpriteTex },
           uPixelRatio: { value: Math.min(window.devicePixelRatio || 1, 2) },
           uFocalPx: { value: 640 },
@@ -3370,10 +3397,12 @@ export class CombatWorld {
     duration: number,
     alpha = 0.95,
     drag = 1.8,
+    effect?: ExplosionParticle['effect'],
   ): void {
     const p = this.fireParticles[this.fireCursor % MAX_FIRE_PARTICLES];
     this.fireCursor = (this.fireCursor + 1) % MAX_FIRE_PARTICLES;
     p.active = true;
+    p.effect = effect;
     p.pos.copy(pos);
     p.vel.copy(vel);
     p.age = 0;
@@ -3456,7 +3485,7 @@ export class CombatWorld {
         b.life = Math.min(4.2, Math.max(1.1, maxBoltRange / Math.max(400, muzzleSpeed)));
         b.caliber = caliber;
         b.lengthScale = lengthScale;
-        b.trailAccum = 0;
+        b.trailLength = 0;
         b.color.setHex(colorHex);
         b.attackerArch = attackerArch;
         return;
@@ -3602,42 +3631,42 @@ export class CombatWorld {
     this.spawnFireParticle(
       pos,
       _v4.set(0, 0, 0),
-      boostedScale * (large ? 2.1 : 1.6),
-      boostedScale * (large ? 4.35 : 3.2),
+      boostedScale * (large ? 2.6 : 1.9),
+      boostedScale * (large ? 5.4 : 4.1),
       0xffffff,
       colorHex,
-      large ? 0.44 : 0.3,
+      large ? 0.27 : 0.19,
       0.98,
-      3.8,
+      3.8, 'flash',
     );
 
     // 2. Turbulent multi-puff billowing fireball clouds
     const density = this.qualityMode === 'eco' ? 0.35 :
       THREE.MathUtils.clamp(this.dynamicQuality * 1.25, 0.45, 1);
-    const fireCount = Math.ceil((large ? 32 : 18) * density);
+    const fireCount = Math.ceil((large ? 18 : 10) * density);
     for (let i = 0; i < fireCount; i++) {
       const sh = hashInt(hBase + i * 7919);
       const theta = hashToUnit(sh) * Math.PI * 2;
       const phi = Math.acos(2 * hashToUnit(sh ^ 0x517cc1b7) - 1);
-      const spd = (large ? 44 : 28) * (0.2 + hashToUnit(sh ^ 0x2c1b3c6d) * 0.9);
+      const spd = Math.min(160, maxScale * 1.85) * (0.30 + hashToUnit(sh ^ 0x2c1b3c6d) * 0.95);
       _v4.set(
         Math.sin(phi) * Math.cos(theta) * spd,
         Math.cos(phi) * spd,
         Math.sin(phi) * Math.sin(theta) * spd,
       );
-      const s0 = maxScale * (0.55 + hashToUnit(sh ^ 0x3b8f12) * 0.48);
-      const s1 = s0 * (2.1 + hashToUnit(sh ^ 0x8d4a21) * 0.9);
-      const dur = (large ? 1.05 : 0.68) * (0.65 + hashToUnit(sh ^ 0x71c9e3) * 0.6);
+      const s0 = maxScale * (0.24 + hashToUnit(sh ^ 0x3b8f12) * 0.36);
+      const s1 = s0 * (2.2 + hashToUnit(sh ^ 0x8d4a21) * 0.7);
+      const dur = (large ? 1.28 : 0.84) * (0.65 + hashToUnit(sh ^ 0x71c9e3) * 0.6);
       this.spawnFireParticle(
         pos,
         _v4,
         s0,
         s1,
-        i % 3 === 0 ? 0xfff7ed : colorHex,
-        i % 2 === 0 ? 0xc2410c : 0x7c2d12,
+        i % 3 === 0 ? 0xffb03a : colorHex,
+        i % 2 === 0 ? 0xd83206 : 0x7c1806,
         dur,
-        0.78,
-        2.3,
+        0.66,
+        2.3, 'plume',
       );
     }
 
@@ -3663,7 +3692,7 @@ export class CombatWorld {
         colorHex,
         (large ? 1.35 : 0.88) * (0.55 + hashToUnit(sh ^ 0x45d9f3b) * 0.78),
         1.0,
-        1.05,
+        1.05, 'spark',
       );
     }
 
@@ -3709,7 +3738,7 @@ export class CombatWorld {
     }
 
     // 5. Lingering dark warm billowing ash/smoke clouds
-    const smokeCount = Math.ceil((large ? 22 : 12) * density);
+    const smokeCount = this.qualityMode === 'eco' ? 0 : Math.ceil((large ? 13 : 7) * density);
     for (let k = 0; k < smokeCount; k++) {
       const sh = hashInt(hBase + 9001 + k * 6173);
       const theta = hashToUnit(sh) * Math.PI * 2;
@@ -3725,7 +3754,7 @@ export class CombatWorld {
         pos,
         _v4,
         sz,
-        sz * 2.85,
+        sz * 2.12,
         0x66564a,
         0x161311,
         (large ? 2.6 : 1.75) * (0.75 + hashToUnit(sh ^ 0x62f3b1) * 0.5),
@@ -5959,22 +5988,9 @@ export class CombatWorld {
       b.prevPos.copy(b.pos);
       b.pos.addScaledVector(b.vel, dt);
 
-      // Recognizable weapon-specific projectile trails
-      b.trailAccum += dt;
-      if (b.kind === 'heavy' && b.trailAccum >= 0.014) {
-        b.trailAccum = 0;
-        _v3.copy(b.vel).multiplyScalar(0.02);
-        this.spawnFireParticle(b.pos, _v3, 3.6, 7.8, 0xfde047, 0xea580c, 0.22, 0.72, 2.2);
-        this.spawnSmokeParticle(b.pos, _v3, 2.8, 8.6, 0x7c5c4b, 0x1c1917, 0.42, 0.28, 1.5);
-      } else if (b.kind === 'burst' && b.trailAccum >= 0.018) {
-        b.trailAccum = 0;
-        _v3.set(0, 0, 0);
-        this.spawnFireParticle(b.pos, _v3, 2.0, 0.8, 0xa7f3d0, 0x10b981, 0.14, 0.56, 2.6);
-      } else if (b.kind === 'laser' && b.trailAccum >= 0.024) {
-        b.trailAccum = 0;
-        _v3.set(0, 0, 0);
-        this.spawnFireParticle(b.pos, _v3, 1.5, 0.5, 0xe0f2fe, 0x0284c7, 0.11, 0.46, 2.8);
-      }
+      // Grow from the muzzle, never project a full-length streak back through the pilot.
+      const reach = b.kind === 'heavy' ? 79 : b.kind === 'burst' ? 33 : b.kind === 'enemy' ? 48 : 64;
+      b.trailLength = Math.min(reach * b.lengthScale, b.trailLength + dt * (b.fromPlayer ? 1250 : 680));
 
       if (b.isPvpVisual) continue;
 
@@ -6243,7 +6259,7 @@ export class CombatWorld {
 
       // Dense golden ion exhaust + billowing smoke contrail behind every missile
       m.trailAccum += dt;
-      if (m.trailAccum >= 0.016) {
+      if (m.trailAccum >= (this.qualityMode === 'eco' ? 0.065 : 0.032)) {
         m.trailAccum = 0;
         _v3.copy(m.vel).multiplyScalar(-0.04);
         this.spawnTrailPuff(
@@ -6437,41 +6453,14 @@ export class CombatWorld {
   }
 
   private syncPoolInstances(): void {
-    // Dual-layer Plasma Bolts (bright elongated tracer core + wide colored halo)
+    this.trails.begin(this.fireMat.uniforms.uFocalPx.value);
     for (let i = 0; i < MAX_BOLTS; i++) {
       const b = this.bolts[i];
-      if (!b.active) {
-        _mat.makeScale(0, 0, 0);
-        this.boltInst.setMatrixAt(i, _mat);
-        this.boltHaloInst.setMatrixAt(i, _mat);
-      } else {
-        const c = b.caliber;
-        const len = b.lengthScale * 1.42;
-        _quat.setFromUnitVectors(_v4.set(0, 0, -1), b.dir);
-        // Stretch distinctly per weapon (long cinematic tracers for broadsides & dogfights)
-        _scale.set(c * 1.08, c * 1.08, len * (0.94 + c * 0.16));
-        _mat.compose(b.pos, _quat, _scale);
-        this.boltInst.setMatrixAt(i, _mat);
-        _color.setRGB(
-          b.color.r * 0.9 + 1.15,
-          b.color.g * 0.9 + 1.15,
-          b.color.b * 0.9 + 1.15,
-        );
-        this.boltInst.setColorAt(i, _color);
-
-        const haloWidth = b.kind === 'heavy' ? c * 1.95 : b.kind === 'laser' ? c * 1.55 : c * 1.48;
-        const haloLen = len * (b.kind === 'laser' ? 1.28 : 1.18);
-        _scale.set(haloWidth, haloWidth, haloLen * (0.96 + c * 0.18));
-        _mat.compose(b.pos, _quat, _scale);
-        this.boltHaloInst.setMatrixAt(i, _mat);
-        _color.copy(b.color).multiplyScalar(b.kind === 'heavy' ? 1.95 : 1.6);
-        this.boltHaloInst.setColorAt(i, _color);
-      }
+      if (!b.active) continue;
+      const heavy = b.kind === 'heavy';
+      const radius = b.caliber * (heavy ? 3.8 : b.kind === 'burst' ? 1.85 : 2.45);
+      this.trails.add(b.pos, b.dir, b.trailLength, radius, b.color, heavy ? 1 : 0.88);
     }
-    this.boltInst.instanceMatrix.needsUpdate = true;
-    if (this.boltInst.instanceColor) this.boltInst.instanceColor.needsUpdate = true;
-    this.boltHaloInst.instanceMatrix.needsUpdate = true;
-    if (this.boltHaloInst.instanceColor) this.boltHaloInst.instanceColor.needsUpdate = true;
 
     // Dual-layer Capital Railgun/Laser Beams
     for (let i = 0; i < MAX_BEAMS; i++) {
@@ -6576,6 +6565,7 @@ export class CombatWorld {
         _mat.compose(_v2, _quat, _scale);
         this.missileGlowInst.setMatrixAt(i, _mat);
         _color.setHex(m.fromPlayer ? 0xfbbf24 : 0xf43f5e).multiplyScalar(1.85);
+        this.trails.add(_v2, _v1, m.isHeavy ? 46 : 27, m.isHeavy ? 4.2 : 2.6, _color, 0.84);
         this.missileGlowInst.setColorAt(i, _color);
       }
     }
@@ -6629,29 +6619,44 @@ export class CombatWorld {
     if (this.shardInst.instanceColor) this.shardInst.instanceColor.needsUpdate = true;
 
     // Upload soft additive fire/spark particle attributes
+    let emberBudget = this.qualityMode === 'eco' ? 12 : Math.round(32 + this.dynamicQuality * 96);
+    let fireCount = 0;
     for (let i = 0; i < MAX_FIRE_PARTICLES; i++) {
       const p = this.fireParticles[i];
-      const i3 = i * 3;
-      if (!p.active) {
-        this.fireSizeArr[i] = 0;
-        this.fireAlphaArr[i] = 0;
-      } else {
+      if (!p.active) continue;
+      {
+        const slot = fireCount++;
+        const i3 = slot * 3;
         const t = Math.min(1, p.age / p.duration);
+        this.fireBurstArr[i3] = p.effect === 'flash' ? 1 : p.effect === 'plume' ? 2 : p.effect === 'spark' ? 3 : 0;
+        this.fireBurstArr[i3 + 1] = t;
+        this.fireBurstArr[i3 + 2] = (i * 0.618034) % 1;
+        if (p.effect === 'spark' && emberBudget > 0 && t < 0.74) {
+          this.trails.add(p.pos, p.vel, Math.min(0.095, p.age * 0.76), 1.42, p.color, (0.74 - t) * 0.82);
+          emberBudget--;
+        }
         this.firePosArr[i3] = p.pos.x;
         this.firePosArr[i3 + 1] = p.pos.y;
         this.firePosArr[i3 + 2] = p.pos.z;
-        this.fireSizeArr[i] = p.startSize + (p.endSize - p.startSize) * Math.pow(t, 0.65);
-        this.fireAlphaArr[i] = p.alpha * Math.pow(1 - t, 1.45);
+        this.fireSizeArr[slot] = p.startSize + (p.endSize - p.startSize) * Math.pow(t, 0.65);
+        this.fireAlphaArr[slot] = p.alpha * Math.pow(1 - t, 1.45);
         _color.copy(p.color).lerp(p.endColor, t);
         this.fireColorArr[i3] = _color.r;
         this.fireColorArr[i3 + 1] = _color.g;
         this.fireColorArr[i3 + 2] = _color.b;
       }
     }
-    (this.fireGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
-    (this.fireGeo.attributes.aSize as THREE.BufferAttribute).needsUpdate = true;
-    (this.fireGeo.attributes.aAlpha as THREE.BufferAttribute).needsUpdate = true;
-    (this.fireGeo.attributes.aColor as THREE.BufferAttribute).needsUpdate = true;
+    this.trails.end();
+    this.fireGeo.setDrawRange(0, fireCount);
+    this.firePoints.visible = fireCount > 0;
+    if (fireCount) {
+      for (const name in this.fireGeo.attributes) {
+        const attr = this.fireGeo.attributes[name] as THREE.BufferAttribute;
+        attr.clearUpdateRanges();
+        attr.addUpdateRange(0, fireCount * attr.itemSize);
+        attr.needsUpdate = true;
+      }
+    }
 
     // Upload billowing translucent smoke particle attributes
     for (let i = 0; i < MAX_SMOKE_PARTICLES; i++) {
