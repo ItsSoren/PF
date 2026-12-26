@@ -495,6 +495,7 @@ export class SpaceEngine {
   private continuousThrustSec = 0;
   private weaponShake = 0;
   private battleFraming = 0;
+  private viewHeight = 720;
   private hitstopRemainingSec = 0;
   private prefersReducedMotion =
     typeof window !== 'undefined' &&
@@ -870,6 +871,7 @@ export class SpaceEngine {
     this.scene.background = new THREE.Color(0x030508);
     this.scene.fog = this.atmosFog;
 
+    this.viewHeight = height;
     this.camera = new THREE.PerspectiveCamera(this.camFov, width / height, CAMERA_NEAR, CAMERA_FAR);
     this.camera.position.copy(this.camPos);
     this.camera.lookAt(this.camLook);
@@ -1563,6 +1565,7 @@ export class SpaceEngine {
       this.qualityMode === 'auto'
         ? pixelRatio * this.drsScale
         : pixelRatio;
+    this.viewHeight = height;
     this.camera.aspect = width / Math.max(1, height);
     this.camera.updateProjectionMatrix();
     this.renderer.setPixelRatio(appliedRatio);
@@ -5501,6 +5504,14 @@ export class SpaceEngine {
       } else {
         this.battleFraming = 0;
       }
+      // Reserve the bottom of short desktop views and portrait phones for the controls.
+      const narrow = aspect < 1;
+      const compactDesktop = !narrow && this.viewHeight >= 510 && !this.isMobile;
+      const clearance = narrow ? 0.42 : compactDesktop
+        ? THREE.MathUtils.clamp((this.viewHeight - 440) / 610, 0.34, 1)
+        : 1;
+      backDist *= 1 + (1 - clearance) * 0.23;
+      upDist *= clearance;
       _camOffset.set(shakeX, upDist + shakeY, backDist).applyQuaternion(this.shipQuat);
       _vecRight.set(1, 0, 0).applyQuaternion(this.shipQuat);
       _camOffset.addScaledVector(_vecRight, -this.angVel.y * 1.05 * Math.min(4.0, speedPullScale));
@@ -5510,7 +5521,7 @@ export class SpaceEngine {
       // Look far ahead of the prow (scaled by ship length!) and elevated above the hull so the
       // spacecraft always sits cleanly in the lower third and NEVER obscures the center aiming reticle.
       const lookForward = Math.max(65, m.lengthMeters * 3.5);
-      const lookUp = m.camLookUp * (aspect < 1.0 ? 1.08 : 1.0) + climbLift * 0.55;
+      const lookUp = (m.camLookUp + climbLift * 0.55) * clearance;
       _camLookTarget.copy(_vecForward).multiplyScalar(lookForward).addScaledVector(_vecUp, lookUp);
 
       const posLambda = this.hyperspacePhase !== 'idle' ? 12 : this.isSoftwareGl ? 13 : 11.5;

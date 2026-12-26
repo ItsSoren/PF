@@ -1820,7 +1820,7 @@ function FlightHudInner({
           )}
 
           {/* Compact in-flight escort control (stacked cleanly above vitals, never covering Éq./Arm./Bou./Mot.) */}
-          {(telemetry.fleetOps?.escortCount ?? 0) > 0 &&
+          {showAllControls && (telemetry.fleetOps?.escortCount ?? 0) > 0 &&
             onSetEscortBehavior &&
             onSetEscortDistance && (
               <div className="flex items-center gap-2 rounded-[2px] border border-sky-300/24 bg-[#040a16]/84 px-2.5 py-1">
