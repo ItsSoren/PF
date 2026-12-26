@@ -418,3 +418,91 @@ input:focus-visible {
     animation-duration: 0.01ms !important;
   }
 }
+
+/* Keep temporary messages in a single lane, ordered by urgency. */
+.flight-notices {
+  position: absolute;
+  top: calc(var(--hud-edge-t) + 70px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(410px, 48vw);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  z-index: 31;
+}
+.flight-notices > div {
+  position: static;
+  translate: none;
+  transform: none;
+  max-width: 100%;
+  max-height: calc(var(--app-h) - var(--hud-edge-b) - var(--hud-edge-t) - 90px);
+  overflow-y: auto;
+  touch-action: pan-y;
+}
+.flight-notices .flight-warning { order: -1; width: 100%; }
+.flight-feed { order: 2; }
+.flight-feed > div {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.flight-notices:has(.flight-warning) .flight-feed { display: none; }
+.flight-dock {
+  left: calc(var(--hud-edge-l) + 236px);
+  right: calc(var(--hud-edge-r) + 114px);
+  margin-inline: auto;
+  max-width: 860px;
+  max-height: 48dvh;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  touch-action: pan-y;
+  pointer-events: none;
+}
+.flight-dock > * { pointer-events: auto; flex-shrink: 0; max-width: 100%; }
+.flight-vitals > div { flex-wrap: wrap; }
+.flight-dock nav button { padding-inline: clamp(6px, .75vw, 12px); }
+@media (min-width: 1320px) {
+  .flight-dock { right: calc(var(--hud-edge-r) + 236px); }
+}
+@media (max-width: 980px) {
+  .flight-speed {
+    min-width: 0;
+    width: 175px;
+  }
+  .flight-speed > div { flex-wrap: wrap; gap: 4px; }
+  .flight-dock { left: calc(var(--hud-edge-l) + 184px); }
+}
+[data-flight-layout="mobile-portrait"] .flight-notices {
+  top: calc(var(--hud-edge-t) + 132px);
+  width: calc(100% - var(--hud-edge-l) - var(--hud-edge-r));
+}
+[data-flight-layout="mobile-landscape"] .flight-notices {
+  top: calc(var(--hud-edge-t) + 78px);
+  width: min(380px, calc(100% - 322px - var(--hud-edge-l) - var(--hud-edge-r)));
+}
+[data-flight-layout^="mobile"] .flight-feed > div:nth-child(n+3) { display: none; }
+[data-flight-layout^="mobile"] header button { overflow: hidden; }
+[data-flight-layout^="mobile"] header nav button { min-height: 34px; min-width: 32px; }
+.flight-pad, .flight-throttle {
+  max-width: calc((100% - var(--hud-edge-l) - var(--hud-edge-r) - 8px) / 2);
+}
+.flight-throttle button { min-width: 0; flex: 1; }
+.flight-pad button { min-width: 0; }
+@media (max-width: 355px) {
+  .flight-throttle button { padding-inline: 3px; }
+  .flight-pad button { padding-inline: 2px; }
+  [data-flight-layout="mobile-portrait"] header nav button { width: 29px; min-width: 29px; }
+  [data-flight-layout="mobile-portrait"] header > div:first-child > div:first-child { overflow: hidden; }
+}
+@media (orientation: landscape) and (max-height: 350px) {
+  .flight-pad button { height: 28px; }
+  .flight-pad { gap: 3px; }
+}
+
+.flight-notices[hidden] { display: none; }
+@media (max-width: 860px) {
+  .flight-dock .flight-vitals { padding-inline: 8px; }
+  .flight-dock .flight-vitals > div { gap: 5px; }
+}

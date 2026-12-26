@@ -2079,7 +2079,7 @@ function AstraeaApp() {
 
       <MiniRadar
         visible={!zenMode && !photoMode && !mapOpen && !networkOpen && !hangarOpen && !workshopOpen && !fleetOpen && !systemsOpen && !repairOpen && !economyOpen && !factionsTestOpen && !hudOverlayOpen && telemetry.hyperspacePhase === 'idle'}
-        touchLayout={touchControlsVisible}
+        touchLayout={touchControlsVisible || viewport.mode !== 'desktop'}
         viewportMode={viewport.mode}
         getSnapshot={handleGetMapSnapshot}
         onOpenMap={handleOpenMap}

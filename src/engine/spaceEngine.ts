@@ -465,7 +465,7 @@ export class SpaceEngine {
   private camera!: THREE.PerspectiveCamera;
   private envTexture: THREE.Texture | null = null;
   private composer: EffectComposer | null = null;
-  private composerTarget: THREE.WebGLRenderTarget | null = null;
+  private graphicsLost = false;
   private aoPass: ShaderPass | null = null;
   private bloomPass: UnrealBloomPass | null = null;
 
@@ -841,9 +841,25 @@ export class SpaceEngine {
 
     this.contextLostHandler = (e: Event) => {
       e.preventDefault();
+      this.graphicsLost = true;
+      cancelAnimationFrame(this.frameId);
+      window.clearTimeout(this.frameId);
+      this.resetTouchInput();
+      this.keys.clear();
+      this.charKeys.clear();
       this.onContextLost?.(true);
     };
     this.contextRestoredHandler = () => {
+      if (this.disposed) return;
+      this.graphicsLost = false;
+      this.env?.invalidateSky();
+      if (!this.xrSessionActive) {
+        this.setQualityMode('eco');
+        this.handleResize();
+        this.lastTime = performance.now();
+        this.lastRenderTime = 0;
+        this.scheduleNextFrame();
+      }
       this.onContextLost?.(false);
     };
     renderer.domElement.addEventListener('webglcontextlost', this.contextLostHandler, false);
@@ -893,9 +909,7 @@ export class SpaceEngine {
     const startLowSky = this.isSoftwareGl || this.qualityMode === 'eco' || (this.qualityMode === 'auto' && this.isMobile);
     this.env = buildSpaceEnvironment(this.seedInt, this.textures, startLowSky);
     this.env.setLowQuality(startLowSky);
-    if (!startLowSky && this.maxTextureSize < 4096) {
-      this.env.setHighQuality(true, this.maxTextureSize);
-    }
+    this.env.setHighQuality(this.qualityMode === 'high' && !this.isSoftwareGl, this.maxTextureSize);
     this.scene.add(this.env.skyGroup);
 
     // Volumetric swirling gas-giant cloud immersion dome (depth-graded background haze complementing 3D cloud decks)
@@ -1380,7 +1394,7 @@ export class SpaceEngine {
     // Dedicated WebGL2 renderer guarantees crisp MSAA, PMREM metallic reflections,
     // logarithmic depth precision, and continuous Rayleigh Fresnel atmospheric shaders everywhere.
     const webglRenderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
+      antialias: !this.isSoftwareGl && !this.isMobile,
       powerPreference: this.isMobile ? 'default' : 'high-performance',
       logarithmicDepthBuffer: true,
     });
@@ -1547,7 +1561,7 @@ export class SpaceEngine {
     this.basePixelRatio = pixelRatio;
     const appliedRatio =
       this.qualityMode === 'auto'
-        ? Math.max(this.isMobile ? 1.25 : 1.0, pixelRatio * this.drsScale)
+        ? pixelRatio * this.drsScale
         : pixelRatio;
     this.camera.aspect = width / Math.max(1, height);
     this.camera.updateProjectionMatrix();
@@ -2327,22 +2341,27 @@ export class SpaceEngine {
     if (this.qualityMode === 'eco') return 30;
     if (this.qualityMode === 'high') return 60;
     if (this.isMobile) {
-      return tier === 0 ? 36 : tier === 1 ? 45 : 60;
+      return tier <= 1 ? 30 : 60;
     }
-    return tier === 0 ? 48 : 60;
+    return tier === 0 ? 30 : 60;
   }
 
   private computeBasePixelRatio(dpr: number): number {
-    if (this.isSoftwareGl) return 1;
-    if (this.qualityMode === 'high') return Math.min(dpr, 2.25);
-    if (this.qualityMode === 'eco') return Math.min(dpr, 1.0);
-    return Math.min(dpr, this.isMobile ? 1.6 : 1.85);
+    const width = Math.max(1, this.mount.clientWidth || window.innerWidth);
+    const height = Math.max(1, this.mount.clientHeight || window.innerHeight);
+    const eco = this.isSoftwareGl || this.qualityMode === 'eco';
+    const high = !eco && this.qualityMode === 'high';
+    const budget = this.isMobile
+      ? (eco ? 480000 : high ? 1450000 : 850000)
+      : (eco ? 1152000 : high ? 4147200 : 2304000);
+    const cap = eco ? 1 : high ? 2 : 1.5;
+    return Math.min(dpr, cap, Math.sqrt(budget / (width * height)));
   }
 
   private shouldEnableShadows(): boolean {
     if (this.isSoftwareGl || this.qualityMode === 'eco') return false;
     if (this.qualityMode === 'high') return true;
-    return this.autoTier >= 2;
+    return !this.isMobile && this.autoTier >= 2;
   }
 
   private shouldEnableComposer(): boolean {
@@ -2375,6 +2394,7 @@ export class SpaceEngine {
       if (this.keyLight) this.keyLight.castShadow = shadows;
 
       const wantComposer = this.shouldEnableComposer();
+      if (!wantComposer) this.releaseComposer();
       this.useComposer = wantComposer;
       if (wantComposer) {
         const w = Math.max(1, Math.round(this.mount.clientWidth || window.innerWidth));
@@ -2397,6 +2417,18 @@ export class SpaceEngine {
     }
     this.systemManager?.setDynamicQuality(nextLevel);
     this.combatWorld?.setDynamicQuality(nextLevel);
+  }
+
+  private releaseComposer(): void {
+    // Each pass owns resources in addition to the two composer targets.
+    if (this.composer) {
+      for (const pass of this.composer.passes) pass.dispose();
+      this.composer.dispose();
+    }
+    this.composer = null;
+    this.bloomPass = null;
+    this.aoPass = null;
+    this.useComposer = false;
   }
 
   private ensureComposer(width: number, height: number, pixelRatio: number): void {
@@ -2429,17 +2461,15 @@ export class SpaceEngine {
       composer.addPass(new OutputPass());
       return { rt, ao, bloom, composer };
     };
-    const preferredSamples = this.qualityMode === 'high' ? (this.isMobile ? 2 : 4) : 2;
+    const preferredSamples = this.qualityMode === 'high' && !this.isMobile ? 2 : 0;
     try {
       const built = makeComposer(preferredSamples);
-      this.composerTarget = built.rt;
       this.aoPass = built.ao;
       this.bloomPass = built.bloom;
       this.composer = built.composer;
     } catch {
       try {
         const built = makeComposer(0);
-        this.composerTarget = built.rt;
         this.aoPass = built.ao;
         this.bloomPass = built.bloom;
         this.composer = built.composer;
@@ -2457,6 +2487,7 @@ export class SpaceEngine {
 
   public setQualityMode(mode: QualityMode): void {
     if (this.qualityMode === mode) return;
+    this.releaseComposer();
     this.qualityMode = mode;
     try {
       window.localStorage.setItem('astraea_quality_mode_v1', mode);
@@ -2499,7 +2530,7 @@ export class SpaceEngine {
         }
       }
     }
-    const highSky = !this.isSoftwareGl && (mode === 'high' || (mode === 'auto' && !this.isMobile));
+    const highSky = !this.isSoftwareGl && mode === 'high';
     const lowSky = this.isSoftwareGl || mode === 'eco' || (mode === 'auto' && this.isMobile);
     this.env?.setHighQuality(highSky, this.maxTextureSize);
     this.env?.setLowQuality(lowSky);
@@ -3344,7 +3375,7 @@ export class SpaceEngine {
   // --- Render loop & software WebGL safe pacing ---
 
   private scheduleNextFrame(): void {
-    if (this.disposed || !this.renderer || this.tabHidden || this.mapOpen) return;
+    if (this.disposed || this.graphicsLost || !this.renderer || this.tabHidden || this.mapOpen) return;
     if (this.isSoftwareGl) {
       this.afterDraw(() => {
         if (!this.disposed && !this.tabHidden && !this.mapOpen) this.tick();
@@ -3862,7 +3893,7 @@ export class SpaceEngine {
   }
 
   private tickXr(time: number, _xrFrame?: XRFrame): void {
-    if (this.disposed || !this.renderer || !this.xrSessionActive) return;
+    if (this.disposed || this.graphicsLost || !this.renderer || !this.xrSessionActive) return;
 
     const now = time > 0 ? time : performance.now();
     const rawDt = this.xrPrevFrameMs > 0 ? (now - this.xrPrevFrameMs) / 1000 : 1 / 72;
@@ -4017,12 +4048,15 @@ export class SpaceEngine {
   }
 
   private tick(): void {
-    if (this.disposed || !this.renderer || this.tabHidden || this.mapOpen || this.xrSessionActive) return;
+    if (this.disposed || this.graphicsLost || !this.renderer || this.tabHidden || this.mapOpen || this.xrSessionActive) return;
 
     const now = performance.now();
-    // Thermal-aware FPS pacing: 30 FPS in Eco, 60 FPS in High, adaptive 36–60 FPS in Auto
+    // Do not mistake deliberate idle pacing for GPU saturation.
+    const resting = this.qualityMode === 'auto' && now - this.lastInputTime > 5000 &&
+      !this.photoMode && !this.lastCombatTelemetry?.inCombat && this.hyperspacePhase === 'idle' &&
+      this.keys.size === 0 && this.shipVel.lengthSq() < 25 && this.angVel.lengthSq() < 0.0001;
     const targetFps =
-      this.qualityMode === 'eco'
+      resting || this.qualityMode === 'eco'
         ? 30
         : this.qualityMode === 'high'
           ? 60
@@ -4041,7 +4075,7 @@ export class SpaceEngine {
     this.elapsed += dt;
 
     // Closed-loop Automatic Performance & Thermal Governor (runs strictly in 'auto' mode)
-    if (this.qualityMode === 'auto' && !this.isSoftwareGl && rawMs > 4 && rawMs < 160) {
+    if (!resting && this.qualityMode === 'auto' && !this.isSoftwareGl && rawMs > 4 && rawMs < 1000) {
       this.emaFrameMs = this.emaFrameMs * 0.88 + rawMs * 0.12;
       const targetMs = 1000 / Math.max(30, this.autoTargetFps);
       const hotThreshold = this.isMobile ? targetMs + 2.6 : targetMs + 4.5;
@@ -4103,8 +4137,7 @@ export class SpaceEngine {
           this.lastDrsAdjustTime = now;
           if (scaleChanged) {
             this.drsScale = nextScale;
-            const dprFloor = this.isMobile ? 0.85 : 0.90;
-            const applied = Math.max(dprFloor, this.basePixelRatio * this.drsScale);
+            const applied = this.basePixelRatio * this.drsScale;
             const w = this.mount.clientWidth || window.innerWidth;
             const h = this.mount.clientHeight || window.innerHeight;
             this.renderer.setPixelRatio(applied);
@@ -6349,10 +6382,7 @@ export class SpaceEngine {
     this.env?.dispose();
     this.textures?.dispose();
     this.envTexture?.dispose();
-    this.aoPass?.dispose();
-    this.aoPass = null;
-    this.composer?.dispose();
-    this.composerTarget?.dispose();
+    this.releaseComposer();
     if (this.renderer) {
       this.renderer.setAnimationLoop?.(null);
       this.renderer.domElement.remove();

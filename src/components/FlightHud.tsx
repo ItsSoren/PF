@@ -39,11 +39,9 @@ import {
   type PowerAllocation,
 } from '../engine/capitalCombat';
 import {
-  readTutorialDismissed,
   resolveUiHudMode,
   SHORT_TUTORIAL_STEPS,
   UI_MODE_META,
-  writeTutorialDismissed,
 } from '../engine/uiMode';
 import type {
   FlightTelemetry,
@@ -227,7 +225,7 @@ function FlightHudInner({
   const [helpOpen, setHelpOpen] = useState(false);
   const [destFilter, setDestFilter] = useState<'all' | 'system' | 'stars' | 'galaxies'>('all');
   const [showAllControls, setShowAllControls] = useState(false);
-  const [tutorialHidden, setTutorialHidden] = useState<boolean>(() => readTutorialDismissed());
+  const [guideOpen, setGuideOpen] = useState(false);
   const [tutorialStepIdx, setTutorialStepIdx] = useState(0);
 
   const isCompactHud = touchControlsVisible || viewportMode !== 'desktop';
@@ -244,13 +242,12 @@ function FlightHudInner({
   const uiModeMeta = UI_MODE_META[uiMode];
   const tutorialStep = SHORT_TUTORIAL_STEPS[Math.min(SHORT_TUTORIAL_STEPS.length - 1, tutorialStepIdx)];
   const dismissTutorial = () => {
-    setTutorialHidden(true);
-    writeTutorialDismissed(true);
+    setGuideOpen(false);
   };
   const replayTutorial = () => {
     setTutorialStepIdx(0);
-    setTutorialHidden(false);
-    writeTutorialDismissed(false);
+    setMenuOpen(false);
+    setGuideOpen(true);
     setHelpOpen(false);
   };
   const isStarTarget = telemetry.targetKind === 'star';
@@ -372,17 +369,15 @@ function FlightHudInner({
     if (zenMode) {
       setHelpOpen(false);
       setMenuOpen(false);
+      setGuideOpen(false);
     }
   }, [zenMode]);
 
   useEffect(() => {
-    onOverlayOpenChange?.(helpOpen || menuOpen);
-  }, [helpOpen, menuOpen, onOverlayOpenChange]);
+    onOverlayOpenChange?.(helpOpen || menuOpen || guideOpen);
+  }, [helpOpen, menuOpen, guideOpen, onOverlayOpenChange]);
 
   const hasHostiles = Boolean(combat && combat.hostileCount > 0);
-  const fleeOverlayOpen = Boolean(
-    !hudHidden && combat?.inCombat && (combat.fleeConfirmOpen || combat.fleeActive),
-  );
   const showPriorityBanner = Boolean(
     !hudHidden &&
       combat &&
@@ -394,7 +389,7 @@ function FlightHudInner({
   );
 
   return (
-    <div className="pointer-events-none absolute inset-0 z-20 overflow-hidden">
+    <div className="pointer-events-none absolute inset-0 z-20 overflow-hidden" data-flight-layout={viewportMode}>
       {/* Subtle optical helmet / cockpit canopy perimeter framing in Cockpit mode */}
       {!zenMode && telemetry.cameraMode === 'cockpit' && (
         <div
@@ -467,21 +462,11 @@ function FlightHudInner({
         />
       )}
 
+      <section className="flight-notices" hidden={menuOpen || helpOpen || guideOpen} aria-label="Alertes de vol">
       {/* Temporary Tactical Alerts & Loot Feed (strictly away from center crosshair, top nav & corner joysticks) */}
       {showPriorityBanner && combat && (
         <div
-          className={`pointer-events-none absolute left-1/2 -translate-x-1/2 flex flex-col items-center gap-1 ${
-            isLandscapeMobile ? 'max-w-[42%]' : isCompactHud ? 'max-w-[68%]' : 'max-w-[82%]'
-          }`}
-          style={
-            isCompactHud
-              ? {
-                  bottom: touchControlsVisible ? 'var(--hud-edge-b)' : 'calc(var(--hud-edge-b) + 8px)',
-                }
-              : {
-                  top: fleeOverlayOpen ? 'calc(168px + var(--hud-edge-t))' : 'calc(76px + var(--hud-edge-t))',
-                }
-          }
+          className="flight-feed flex flex-col items-center gap-1"
         >
           {combat.autoPursuitActive && (
             <div className="hud-holo rounded-[2px] px-2.5 py-0.5 text-[10px] font-medium text-sky-100 holo-glow-cyan whitespace-nowrap">
@@ -929,13 +914,12 @@ function FlightHudInner({
       {/* Prompt 14 — Telegraphed heavy attack alert + incoming interceptable missiles */}
       {!hudHidden && combat && (combat.telegraphedAttack || (combat.incomingHeavyMissiles ?? 0) > 0) && (
         <div
-          className="pointer-events-none absolute left-1/2 z-30 flex -translate-x-1/2 flex-col items-center gap-1"
-          style={{ top: 'calc(var(--hud-edge-t) + 64px)' }}
+          className="flight-warning flex flex-col items-center gap-1"
         >
           {combat.telegraphedAttack && (
-            <div className="w-72 rounded-[2px] border border-rose-400/75 bg-[#1b060a]/94 px-3 py-1.5">
+            <div className="w-full max-w-72 rounded-[2px] border border-rose-400/75 bg-[#1b060a]/94 px-3 py-1.5">
               <div className="flex items-center justify-between gap-2 text-[10.5px] font-semibold uppercase tracking-wider text-rose-100">
-                <span className="truncate">{combat.telegraphedAttack.sourceName} · Salve lourde</span>
+                <span className="truncate">{combat.telegraphedAttack.label}</span>
                 <span className="font-telemetry tabular-nums text-amber-300">
                   {combat.telegraphedAttack.remainingSec.toFixed(1)} s
                 </span>
@@ -976,8 +960,28 @@ function FlightHudInner({
         </div>
       )}
 
+
+      {/* Combat reserve / economy warning notice (never blocks incoming enemy attacks) */}
+      {!hudHidden && economyNotice && (
+        <div
+          className="pointer-events-auto absolute left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-[2px] border border-amber-400/55 bg-[#120b04]/94 px-3 py-1.5 text-[11px] font-medium text-amber-100"
+          style={{ top: 'calc(var(--hud-edge-t) + 128px)' }}
+        >
+          <span>{economyNotice}</span>
+          {onOpenEconomy && (
+            <button
+              type="button"
+              {...tapProps(onOpenEconomy)}
+              className="rounded-[2px] border border-amber-300/60 bg-amber-500/20 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-amber-50 hover:bg-amber-500/32"
+            >
+              Marché
+            </button>
+          )}
+        </div>
+      )}
+      </section>
       {/* Prompt 15 & 16 — Active destroyer destructible parts & hostile AI formation */}
-      {!hudHidden && !isPortraitMobile && combat?.activeDestroyerParts && combat.activeDestroyerParts.length > 0 && (
+      {!hudHidden && !isCompactHud && combat?.activeDestroyerParts && combat.activeDestroyerParts.length > 0 && (
         <div
           className="pointer-events-none absolute right-3 z-20 w-52 rounded-[2px] border border-rose-400/35 bg-[#060d18]/92 px-2.5 py-2"
           style={{ top: 'calc(var(--hud-edge-t) + 124px)' }}
@@ -1027,24 +1031,7 @@ function FlightHudInner({
         </div>
       )}
 
-      {/* Combat reserve / economy warning notice (never blocks incoming enemy attacks) */}
-      {!hudHidden && economyNotice && (
-        <div
-          className="pointer-events-auto absolute left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-[2px] border border-amber-400/55 bg-[#120b04]/94 px-3 py-1.5 text-[11px] font-medium text-amber-100"
-          style={{ top: 'calc(var(--hud-edge-t) + 128px)' }}
-        >
-          <span>{economyNotice}</span>
-          {onOpenEconomy && (
-            <button
-              type="button"
-              {...tapProps(onOpenEconomy)}
-              className="rounded-[2px] border border-amber-300/60 bg-amber-500/20 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-amber-50 hover:bg-amber-500/32"
-            >
-              Marché
-            </button>
-          )}
-        </div>
-      )}
+
 
       {/* Ship Destroyed & Safe Nearby Respawn Transition */}
       {combat && combat.destroyedTimer > 0 && (
@@ -1632,7 +1619,7 @@ function FlightHudInner({
       {/* ================= BOTTOM-LEFT (Desktop): Open Minimalist Holographic Velocity Instrument ================= */}
       {!hudHidden && !isCompactHud && (
         <div
-          className="pointer-events-auto absolute min-w-[220px] pl-3 border-l border-sky-300/45"
+          className="flight-speed pointer-events-auto absolute min-w-[220px] pl-3 border-l border-sky-300/45"
           style={{
             left: 'var(--hud-edge-l)',
             bottom: 'var(--hud-edge-b)',
@@ -1754,7 +1741,7 @@ function FlightHudInner({
       {/* ================= BOTTOM-CENTER (Desktop): Holographic Horizon Vitals + Command Rail ================= */}
       {!hudHidden && !isCompactHud && (
         <div
-          className="pointer-events-auto absolute left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5 max-w-[min(94vw,860px)]"
+          className="flight-dock pointer-events-auto absolute flex flex-col items-center gap-1.5"
           style={{ bottom: 'var(--hud-edge-b)' }}
         >
           {/* Desktop Contextual Target Action Bar (stacked cleanly inside flex column) */}
@@ -1879,7 +1866,7 @@ function FlightHudInner({
 
           {/* Weightless Holographic Ship Vitals & Armament Telemetry */}
           {combat && (
-            <div className="hud-holo flex flex-col gap-2 rounded-[3px] px-4 py-2">
+            <div className="flight-vitals hud-holo flex flex-col gap-2 rounded-[3px] px-4 py-2">
               <div className="flex items-center gap-4">
                 {/* Shield Gauge */}
                 <div className="w-[106px]">
@@ -1936,7 +1923,7 @@ function FlightHudInner({
               </div>
 
               {/* Compact Weapon Selector + War Robots Cible + Auto-Pursuit Row */}
-              <div className="flex items-center justify-between gap-2 border-t border-sky-300/14 pt-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-sky-300/14 pt-1.5">
                 <div className="flex items-center gap-1" role="group" aria-label="Sélection d'arme">
                   {DESKTOP_WEAPONS.map((w) => {
                     const isActive = (combat.activeWeapon ?? 'laser') === w.id;
@@ -2413,13 +2400,12 @@ function FlightHudInner({
       )}
 
       {/* ================= SHORT DISMISSIBLE TUTORIAL CARD (Prompt 21) ================= */}
-      {!hudHidden && !tutorialHidden && !helpOpen && !menuOpen && (
+      {!hudHidden && guideOpen && (
+        <div className="pointer-events-auto absolute inset-0 z-50 flex items-center justify-center bg-[#02050B]/75 p-4">
         <aside
-          className="hud-holo pointer-events-auto absolute z-20 w-[min(320px,calc(100vw-2rem))] rounded-[4px] border border-sky-300/35 bg-[#040B16]/90 p-3 text-sky-100"
-          style={{
-            left: 'var(--hud-edge-l)',
-            bottom: touchControlsVisible ? '7.5rem' : isCompactHud ? '1.25rem' : '4.75rem',
-          }}
+          role="dialog"
+          aria-modal="true"
+          className="modal-shell astraea-scroll max-h-full w-full max-w-sm overflow-y-auto rounded-md border border-sky-300/35 bg-[#040B16] p-4 text-sky-100"
           aria-label="Guide rapide"
         >
           <div className="flex items-start justify-between gap-2">
@@ -2482,6 +2468,7 @@ function FlightHudInner({
             </div>
           </div>
         </aside>
+        </div>
       )}
 
       {/* ================= QUICK CONTROLS REFERENCE POPOVER ================= */}
@@ -2491,7 +2478,7 @@ function FlightHudInner({
           onClick={() => setHelpOpen(false)}
         >
           <div
-            className="modal-shell w-full max-w-xl rounded-[4px] p-5 text-sky-100"
+            className="modal-shell astraea-scroll max-h-full overflow-y-auto w-full max-w-xl rounded-[4px] p-5 text-sky-100"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between pb-3.5">
@@ -2700,6 +2687,10 @@ function FlightHudInner({
             {/* TAB 1: OPTIONS */}
             {menuTab === 'options' && (
               <div className="astraea-scroll min-h-0 flex-1 overflow-y-auto p-5">
+                <button type="button" {...tapProps(replayTutorial)}
+                  className="mb-3 flex min-h-10 w-full items-center justify-center gap-2 rounded border border-sky-300/30 bg-sky-400/10 text-xs text-sky-100">
+                  <HelpCircle size={15} /> Guide de pilotage
+                </button>
                 {/* Section 1: Flight Systems */}
                 <div className="mb-4">
                   <div className="mb-2.5 font-display text-[11px] font-semibold tracking-[0.14em] uppercase text-sky-300/85">
@@ -2898,7 +2889,7 @@ function FlightHudInner({
                       </span>
                       <span className="text-[11px] text-sky-200/60">
                         {(telemetry.qualityMode ?? 'auto') === 'high'
-                          ? 'Résolution native maintenue'
+                          ? 'Détails renforcés'
                           : (telemetry.qualityMode ?? 'auto') === 'eco'
                             ? 'Autonomie prioritaire'
                             : 'Ajustement adaptatif'}

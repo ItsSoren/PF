@@ -592,7 +592,7 @@ function MobileFlightControlsInner({
 
   // Symmetrical corner joystick dimensions — strictly separated from combat pad above & open center between them
   const stickWidth = isLandscape ? 'clamp(132px, 24vw, 192px)' : 'clamp(132px, 39vw, 174px)';
-  const stickHeight = isLandscape ? 'clamp(104px, 30dvh, 134px)' : 'clamp(132px, 21dvh, 172px)';
+  const stickHeight = isLandscape ? 'clamp(82px, 28dvh, 128px)' : 'clamp(104px, 19dvh, 166px)';
   const aboveStickBottom = isLandscape
     ? `calc(var(--hud-edge-b) + ${stickHeight} + 8px)`
     : `calc(var(--hud-edge-b) + ${stickHeight} + 10px)`;
@@ -646,7 +646,7 @@ function MobileFlightControlsInner({
           ==================================================================== */}
       {onSetSpeedMode && (
         <div
-          className="pointer-events-auto absolute z-20 flex items-center gap-1"
+          className="flight-throttle pointer-events-auto absolute z-20 flex items-center gap-1"
           role="group"
           aria-label="Mode de vitesse"
           style={{
@@ -733,7 +733,7 @@ function MobileFlightControlsInner({
           Strictly docked above the right joystick's top boundary
           ==================================================================== */}
       <div
-        className={`pointer-events-auto absolute z-20 grid grid-cols-2 ${isLandscape ? 'gap-1 w-[150px]' : 'gap-1.5 w-[154px]'}`}
+        className={`flight-pad pointer-events-auto absolute z-20 grid grid-cols-2 ${isLandscape ? 'gap-1 w-[150px]' : 'gap-1.5 w-[154px]'}`}
         style={{
           right: 'var(--hud-edge-r)',
           bottom: aboveStickBottom,

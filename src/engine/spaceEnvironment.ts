@@ -7,6 +7,7 @@ export interface SpaceEnvironment {
   skyGroup: THREE.Group;
   dustLines: THREE.LineSegments;
   bakeIfNeeded: (renderer: THREE.WebGLRenderer) => void;
+  invalidateSky: () => void;
   setHighQuality: (high: boolean, maxTextureSize?: number) => void;
   setLowQuality: (low: boolean) => void;
   updateDust: (velocity: THREE.Vector3, dt: number, cruiseFactor: number) => void;
@@ -445,6 +446,7 @@ export function buildSpaceEnvironment(
     skyGroup,
     dustLines,
     bakeIfNeeded,
+    invalidateSky: () => { dirtyBake = true; },
     setHighQuality,
     setLowQuality,
     updateDust,

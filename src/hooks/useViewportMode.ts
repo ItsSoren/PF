@@ -49,7 +49,7 @@ function readViewportInfo(): ViewportInfo {
     navigator.maxTouchPoints > 0;
   const isLandscape = width > height;
   // Classify handheld/compact touch screens (phones & small tablets) in portrait or short landscape
-  const isMobile = (isTouch && (width < 1024 || height < 560)) || width < 768 || height < 460;
+  const isMobile = (isTouch && (width < 1024 || height < 560)) || width < 768 || height < 460 || (width <= 960 && height <= 510);
   const mode: ViewportLayoutMode = !isMobile
     ? 'desktop'
     : isLandscape
