@@ -1193,6 +1193,7 @@ export class ProceduralPlanet {
     }
 
     if (node.level > 0) {
+      mesh.visible = false;
       const parentKey = this.nodeKey(node.face, node.level - 1, node.x >> 1, node.y >> 1);
       const parent = this.nodeMap.get(parentKey);
       if (parent && parent.children) {
@@ -1203,6 +1204,7 @@ export class ProceduralPlanet {
         parent.childrenReadyCount = ready;
         if (ready === 4 && parent.mesh) {
           parent.mesh.visible = false;
+          for (const child of parent.children) if (child.mesh) child.mesh.visible = true;
         }
       }
     }
@@ -1595,6 +1597,9 @@ export class ProceduralPlanet {
     const splitRatio = this.isMobile || this.dynamicQuality < 0.5 ? 0.90 : 0.74;
     const mergeRatio = splitRatio * 1.44;
 
+    // Each split replaces a single leaf with four. Count pending nodes too.
+    let splitsLeft = this.isMobile ? 2 : 4;
+    const maxNodes = this.roots.length + 4 * Math.floor((activeLeafBudget - this.roots.length) / 3);
     let leafCount = 0;
     let maxLod = 0;
 
@@ -1609,8 +1614,8 @@ export class ProceduralPlanet {
       const minHorizonDot = node.level === 0 ? -1 : -0.14 - Math.min(0.65, node.chordSize / r);
       const facingCamera = dotHorizon > minHorizonDot || effDist < node.chordSize * 1.85;
 
-      const nearShipBoost = effDist < node.chordSize * 1.15 && node.level < progressiveLevelCap;
-      const withinBudget = leafCount < activeLeafBudget || nearShipBoost;
+      const withinBudget = !!node.children ||
+        (splitsLeft > 0 && this.nodeMap.size + 4 <= maxNodes && !!node.mesh);
 
       const wantSplit =
         facingCamera &&
@@ -1638,6 +1643,7 @@ export class ProceduralPlanet {
 
       if (wantSplit) {
         if (!node.children) {
+          splitsLeft--;
           const cx = node.x * 2;
           const cy = node.y * 2;
           node.children = [
@@ -1667,6 +1673,10 @@ export class ProceduralPlanet {
           }
         }
         if (node.mesh) node.mesh.visible = !allReady;
+        if (!allReady) {
+          leafCount++;
+          return;
+        }
 
         for (let i = 0; i < 4; i++) {
           visit(node.children[i]);
@@ -1686,6 +1696,8 @@ export class ProceduralPlanet {
       }
     };
 
+    // Prioritize the face beneath the pilot before spending the split budget.
+    this.roots.sort((a, b) => a.centerMeters.distanceToSquared(_relShip) - b.centerMeters.distanceToSquared(_relShip));
     for (let i = 0; i < this.roots.length; i++) {
       visit(this.roots[i]);
     }

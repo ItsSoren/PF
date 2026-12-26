@@ -925,7 +925,7 @@ void main() {
     } else {
       vec3 tanGrad = vec3(0.0);
       float reliefWeight = smoothstep(0.04, lowDetail > 0.5 ? 0.86 : 0.40, midDetail);
-      if (reliefWeight > 0.0 && (lowDetail < 0.5 || midDetail > 0.18)) {
+      if (lowDetail < 0.5 && reliefWeight > 0.0) {
         float eps = mix(0.0075, 0.0016, clamp(closeDetail * 0.7 + ultraDetail * 0.3, 0.0, 1.0));
         float detailMix = clamp(closeDetail * 0.65 + ultraDetail * 0.55, 0.0, 1.0);
         float h0 = evalReliefHeight(dir, warpedDir, seedOff, uBiome, massifMask, detailMix, lowDetail);
@@ -951,7 +951,7 @@ void main() {
       shadeN = normalize(N - tanGrad);
 
       // Directional star-aligned cast shadows for desert plateaus (gated by quality & distance)
-      if (uBiome > 2.5 && dot(N, L) > 0.02 && midDetail > 0.05 && quality > 0.42) {
+      if (uBiome > 2.5 && dot(N, L) > 0.02 && midDetail > 0.05 && lowDetail < 0.5) {
         vec3 lTang = normalize(L - N * dot(L, N) + vec3(1e-5));
         float s1 = evalDesertHeight(normalize(dir + lTang * 0.020), normalize(warpedDir + lTang * 0.020), seedOff);
         float occ = max(0.0, (s1 - desertHeight) - 0.025) * 4.0;

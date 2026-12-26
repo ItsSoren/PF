@@ -162,6 +162,28 @@ export function createHullTextures(seed: number, wear: number, maxAnisotropy: nu
 
 /** Generate clean deep-space textures: smooth Milky Way dome, circular star dot, star corona, soft plasma plume, basalt maps. */
 export function createSpaceTextures(seed: number, maxAnisotropy: number): SpaceTextureSet {
+  const gen = textureRows(seed, maxAnisotropy, 512);
+  for (;;) {
+    const row = gen.next();
+    if (row.done) return row.value;
+  }
+}
+
+export async function prepareSpaceTextures(seed: number, aniso: number, size: number, report: (p: number) => void) {
+  const gen = textureRows(seed, aniso, size);
+  let start = performance.now();
+  for (;;) {
+    const row = gen.next();
+    if (row.done === true) return row.value;
+    if (performance.now() - start > 7) {
+      report(row.value);
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+      start = performance.now();
+    }
+  }
+}
+
+function* textureRows(seed: number, maxAnisotropy: number, rSize: number): Generator<number, SpaceTextureSet, void> {
   // 1. Soft circular star point sprite (eliminates harsh square quads on WebGPU/Retina!)
   const ptSize = 64;
   const ptCanvas = document.createElement('canvas');
@@ -272,7 +294,6 @@ export function createSpaceTextures(seed: number, maxAnisotropy: number): SpaceT
   thrusterPlume.colorSpace = THREE.SRGBColorSpace;
 
   // 5. Realistic carbonaceous/silicate asteroid maps (stratified grain, fractures, layered impact craters)
-  const rSize = 512;
   const rAlbedoCanvas = document.createElement('canvas');
   rAlbedoCanvas.width = rSize;
   rAlbedoCanvas.height = rSize;
@@ -298,14 +319,27 @@ export function createSpaceTextures(seed: number, maxAnisotropy: number): SpaceT
       phase: rngCrater.range(0, Math.PI * 2),
     });
   }
-
+  // Bin once in UV space. Expand by half a tile on both axes to preserve seam pixels.
+  const bins = 32;
+  const tiles = Array.from({ length: bins * bins }, (_, i) => {
+    const u = (i % bins + 0.5) / bins;
+    const v = (Math.floor(i / bins) + 0.5) / bins;
+    return craters.filter(cr => {
+      const dx = Math.abs(u - cr.u), dy = Math.abs(v - cr.v);
+      const extent = cr.r * 1.38 + 0.5 / bins;
+      return Math.min(dx, 1 - dx) <= extent && Math.min(dy, 1 - dy) <= extent;
+    });
+  });
   for (let y = 0; y < rSize; y++) {
+    if ((y & 7) === 0) yield y / rSize;
     const vn = y / rSize;
+    const tileRow = Math.floor(vn * bins) * bins;
     const vAng = vn * Math.PI * 2;
     const cv = Math.cos(vAng);
     const sv = Math.sin(vAng);
     for (let x = 0; x < rSize; x++) {
       const un = x / rSize;
+      const nearby = tiles[tileRow + Math.floor(un * bins)];
       const uAng = un * Math.PI * 2;
       const sx = Math.cos(uAng) * 1.45;
       const sy = Math.sin(uAng) * 1.45;
@@ -324,15 +358,16 @@ export function createSpaceTextures(seed: number, maxAnisotropy: number): SpaceT
 
       let craterDip = 0;
       let craterRim = 0;
-      for (let c = 0; c < craters.length; c++) {
-        const cr = craters[c];
+      for (let c = 0; c < nearby.length; c++) {
+        const cr = nearby[c];
         let du = Math.abs(un - cr.u);
         if (du > 0.5) du = 1 - du;
         let dv = Math.abs(vn - cr.v);
         if (dv > 0.5) dv = 1 - dv;
-        const dist = Math.hypot(du, dv);
         const maxRange = cr.r * 1.38;
-        if (dist < maxRange) {
+        const d2 = du * du + dv * dv;
+        if (d2 < maxRange * maxRange) {
+          const dist = Math.sqrt(d2);
           const ang = Math.atan2(vn - cr.v, un - cr.u);
           const wobble = 1 + 0.08 * Math.sin(ang * 3 + cr.phase) + 0.05 * Math.cos(ang * 5 - cr.phase * 1.4);
           const d = (dist / cr.r) * wobble;

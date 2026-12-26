@@ -27,25 +27,35 @@
       html,body{margin:0;padding:0;position:fixed;inset:0;width:100%;height:100%;overflow:hidden;background:#03060c;color:#f0f9ff;overscroll-behavior:none;touch-action:none;}
       #boot-splash{position:fixed;inset:0;z-index:9999;display:flex;flex-direction:column;align-items:center;justify-content:center;background:radial-gradient(ellipse 75% 55% at 50% 45%,#081931 0%,#03060c 72%);font-family:"Chakra Petch","Plus Jakarta Sans",system-ui,sans-serif;transition:opacity .38s ease;pointer-events:auto;}
       #boot-splash.boot-fade{opacity:0;pointer-events:none;}
-      .boot-ring{position:relative;width:64px;height:64px;border-radius:9999px;border:1px solid rgba(125,211,252,.22);display:flex;align-items:center;justify-content:center;margin-bottom:18px;}
-      .boot-ring::before{content:"";position:absolute;inset:-4px;border-radius:9999px;border:1.5px solid transparent;border-top-color:#7dd3fc;border-right-color:rgba(125,211,252,.35);animation:pfSpin 1.15s linear infinite;}
-      .boot-core{width:10px;height:10px;border-radius:9999px;background:#bae6fd;box-shadow:0 0 18px rgba(56,189,248,.9);}
+      #boot-value{font:500 clamp(42px,10vw,76px)/1.2 ui-monospace,monospace;font-variant-numeric:tabular-nums;letter-spacing:-.06em;color:#e0f6ff;text-shadow:0 0 24px #2584af88;margin:0 0 18px}
+      #boot-value::after{content:"%";font-size:.51em;color:#67d3ff;margin-left:.15em}
       .boot-title{font-size:15px;font-weight:700;letter-spacing:.28em;color:#f0f9ff;text-transform:uppercase;text-shadow:0 0 18px rgba(56,189,248,.45);}
       .boot-sub{margin-top:8px;font-family:"IBM Plex Mono",ui-monospace,monospace;font-size:11px;letter-spacing:.08em;color:rgba(186,230,253,.72);}
-      .boot-track{margin-top:16px;width:184px;height:2px;background:rgba(125,211,252,.14);overflow:hidden;border-radius:2px;}
-      .boot-fill{height:100%;width:42%;background:linear-gradient(90deg,transparent,#38bdf8,#e0f2fe);animation:pfSlide 1.35s ease-in-out infinite;}
-      @keyframes pfSpin{to{transform:rotate(360deg);}}
-      @keyframes pfSlide{0%{transform:translateX(-110%);}100%{transform:translateX(280%);}}
     </style>
   </head>
   <body class="bg-[#03060C] text-[#F0F9FF] overflow-hidden select-none">
     <div id="boot-splash" role="status" aria-live="polite" aria-label="Chargement de AiSpaceSlop">
-      <div class="boot-ring"><div class="boot-core"></div></div>
+      <div id="boot-value" aria-hidden="true">0</div>
       <div class="boot-title">AiSpaceSlop</div>
       <div class="boot-sub" id="boot-splash-status">Initialisation du moteur orbital…</div>
-      <div class="boot-track"><div class="boot-fill"></div></div>
     </div>
     <div id="root"></div>
+    <script>
+      (() => {
+        const el = document.getElementById('boot-value');
+        const panel = document.getElementById('boot-splash');
+        let value = 0, last = performance.now();
+        const tick = now => {
+          if (panel.dataset.goal === '1000' || !panel.isConnected || panel.classList.contains('boot-fade')) return;
+          const goal = Number(panel.dataset.goal || 110);
+          value += (goal - value) * (1 - Math.exp(-Math.min(60, now - last) / 145));
+          el.textContent = Math.round(value);
+          last = now;
+          requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

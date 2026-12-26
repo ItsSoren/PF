@@ -137,17 +137,13 @@ function toLocalClamped(
 /**
  * Calm, deeply progressive right-stick steering curve:
  * - Comfortable 7% deadzone eliminates resting thumb jitter.
- * - Inner 50% travel maps gently (0..16% output, power 2.2) for surgical aiming & calm turns.
- * - Outer 50% travel smoothly climbs to full turn rate at the rim (power 1.85).
+ * - One continuous slope from fine aim to full turn, without a flat spot at mid-travel.
  */
 function shapeSteerAxis(v: number): number {
   const abs = Math.abs(v);
   if (abs <= STICK_DEADZONE) return 0;
-  const t = (abs - STICK_DEADZONE) / (1 - STICK_DEADZONE);
-  const mag =
-    t <= 0.5
-      ? 0.16 * Math.pow(t / 0.5, 2.2)
-      : 0.16 + 0.84 * Math.pow((t - 0.5) / 0.5, 1.85);
+  const t = Math.min(1, (abs - STICK_DEADZONE) / (1 - STICK_DEADZONE));
+  const mag = t * (0.25 + 0.75 * t * t);
   return Math.sign(v) * mag;
 }
 

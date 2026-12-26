@@ -50,6 +50,7 @@ class SharedPlanetWorkerPool implements PlanetWorkerPool {
   private queue: QueuedPatchJob[] = [];
   private maxInFlight: number;
   private inFlightCount = 0;
+  private fallbackScheduled = false;
   private disposed = false;
 
   constructor(isMobile: boolean) {
@@ -116,12 +117,16 @@ class SharedPlanetWorkerPool implements PlanetWorkerPool {
 
     // Fallback synchronous path if Web Workers are unavailable
     if (this.workers.length === 0) {
-      this.queue.sort((a, b) => a.priority - b.priority);
-      const batch = this.queue.splice(0, 2);
-      for (const job of batch) {
-        const data = buildPatchData(job.req);
-        job.onResult(data);
-      }
+      if (this.fallbackScheduled) return;
+      this.fallbackScheduled = true;
+      requestAnimationFrame(() => {
+        this.fallbackScheduled = false;
+        if (this.disposed) return;
+        this.queue.sort((a, b) => a.priority - b.priority);
+        const job = this.queue.shift();
+        if (job) job.onResult(buildPatchData(job.req));
+        this.pump();
+      });
       return;
     }
 
@@ -211,11 +216,10 @@ varying float vBright;
 
 void main() {
   vColor = color;
-  float phase = fract(dot(position.xyz, vec3(0.00017, 0.00031, 0.00023))) * 6.283185;
-  vTwinkle = 0.86 + 0.14 * sin(uTime * (1.2 + fract(phase) * 2.1) + phase);
+  vTwinkle = 1.0;
   vBright = smoothstep(3.1, 5.2, aSize);
   vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
-  gl_PointSize = clamp(aSize * uPixelRatio * (1.0 + vBright * 0.42), 1.4, 14.0);
+  gl_PointSize = clamp(aSize * uPixelRatio * (1.0 + vBright * 0.42), 2.8, 14.0);
   gl_Position = projectionMatrix * mvPosition;
   #include <logdepthbuf_vertex>
 }
@@ -236,8 +240,9 @@ void main() {
   float r2 = dot(uv, uv) * 4.0;
   if (r2 > 1.0) discard;
 
-  float halo = exp(-r2 * 5.2);
-  float core = exp(-r2 * 22.0);
+  // Broader footprint on small stars reduces subpixel flicker under motion.
+  float halo = exp(-r2 * mix(3.2, 5.2, vBright));
+  float core = exp(-r2 * mix(7.5, 22.0, vBright));
   float spikes = 0.0;
   if (uQuality > 0.42 && vBright > 0.08) {
     float spikeX = exp(-abs(uv.y) * 30.0) * exp(-abs(uv.x) * 5.2);
@@ -245,10 +250,10 @@ void main() {
     spikes = (spikeX + spikeY) * vBright * 0.36;
   }
 
-  float hdrBoost = 1.0 + vBright * 0.92;
+  float hdrBoost = mix(0.54, 1.92, vBright);
   vec3 col = (vColor * (halo * 0.62 + spikes * 0.85) + vec3(1.0) * core * 0.95) * hdrBoost;
   float alpha = clamp((halo * 0.72 + core * 0.58 + spikes * 0.65) * vTwinkle, 0.0, 1.0);
-  gl_FragColor = vec4(col * alpha, alpha);
+  gl_FragColor = vec4(col, alpha);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }
@@ -863,6 +868,7 @@ export class StarSystemManager {
     shipLocalPos: THREE.Vector3,
     elapsed: number,
     frustum?: THREE.Frustum,
+    flightSpeed = 0,
   ): SystemUpdateResult {
     // 1. Update host star position & real sunDirection vector for planetary + ship lighting
     if (this.hostStarGroup) {
@@ -939,7 +945,7 @@ export class StarSystemManager {
     // 3. Update every planet & moon (3-tier continuous transitions + real sunDir Fresnel atmosphere + frustum culling)
     for (let i = 0; i < this.planets.length; i++) {
       const p = this.planets[i];
-      const allowLod = p === closestSolidForLod;
+      const allowLod = p === closestSolidForLod && (flightSpeed < 200000 || closestSurfaceDist < 5000);
       p.update(origin, cameraLocalPos, shipLocalPos, elapsed, allowLod, _sunDir, frustum);
     }
 

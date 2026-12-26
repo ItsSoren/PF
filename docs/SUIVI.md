@@ -10,6 +10,8 @@
 | Orbites et chantier · livraison de ce commit | Fonds côtiers, fractures de glace, dépôts salins, œil de tempête par géante, crépuscule et relief à distance. Finitions de série par rôle. | Contrôler les transitions sol/orbite et les couleurs en Éco et Auto. |
 | Progression · même livraison | Le chantier fournit les coques préfabriquées. Le hangar conserve la classe, plafonne la taille et vérifie la compatibilité des baies. | Huit plafonds et correspondances de plans contrôlés. Rejouer une campagne et vérifier les anciennes sauvegardes. |
 | Caméra de poursuite | Distance divisée par deux, angle conservé. Cockpit, VR et mode photo inchangés. | Vérifier le cadrage des grandes coques en portrait. |
+| Démarrage et approche | Compteur 0–1 000 % par étapes. Calcul des textures par zones, subdivision du sol plafonnée, chargement différé des systèmes traversés à très grande vitesse. | Graine 42 en Auto PC, 107 200 comparaisons de cratères contre 11 010 048 initialement. Mesurer les temps sur appareil. |
+| Pilotage et lumière | Direction progressive à la souris et au tactile, halo réduit, éclairage indirect coloré, étoiles stabilisées, bouclier joueur élargi à 20 % d’opacité en vue extérieure. | Tester la visée, les impacts et les passages au-delà de 1 c sur appareil. |
 
 ## Du chasseur au croiseur
 

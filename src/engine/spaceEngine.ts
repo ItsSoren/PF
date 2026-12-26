@@ -40,7 +40,7 @@ import {
   StarSystemManager,
   type SelectableCelestialTarget,
 } from './starSystemManager';
-import { createSpaceTextures, type SpaceTextureSet } from './textures';
+import { prepareSpaceTextures, type SpaceTextureSet } from './textures';
 import {
   CombatWorld,
   type CombatCallbacks,
@@ -460,6 +460,8 @@ export class SpaceEngine {
   private isSoftwareGl = false;
   private isMobile = false;
   private disposed = false;
+  private pendingCell = '';
+  private cellDwell = 0;
   private frameId = 0;
 
   private scene!: THREE.Scene;
@@ -801,6 +803,15 @@ export class SpaceEngine {
   }
 
   public async init(): Promise<void> {
+    const panel = document.getElementById('boot-splash');
+    const stage = async (goal: number, label: string) => {
+      if (panel) panel.dataset.goal = String(goal);
+      const status = document.getElementById('boot-splash-status');
+      if (status) status.textContent = label;
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+      return !this.disposed;
+    };
+    if (!await stage(180, 'Initialisation du rendu…')) return;
     this.isSoftwareGl = detectSoftwareGl();
     this.isMobile =
       this.isSoftwareGl ||
@@ -886,10 +897,11 @@ export class SpaceEngine {
     this.camera.add(this.vrVignette.mesh);
     void this.probeWebXrSupport();
 
-    try {
+    if (!await stage(260, 'Éclairage orbital…')) return;
+    if (!this.isSoftwareGl && this.qualityMode !== 'eco') try {
       const pmrem = new THREE.PMREMGenerator(renderer as unknown as THREE.WebGLRenderer);
       const roomEnv = new RoomEnvironment();
-      this.envTexture = pmrem.fromScene(roomEnv, 0.04).texture;
+      this.envTexture = pmrem.fromScene(roomEnv, 0.04, 0.1, 100, { size: this.isMobile ? 64 : 128 }).texture;
       this.scene.environment = this.envTexture;
       roomEnv.dispose();
       pmrem.dispose();
@@ -908,7 +920,13 @@ export class SpaceEngine {
     this.maxTextureSize = renderer.capabilities?.maxTextureSize ?? 4096;
 
     // 3. Build permanent starfield + Milky Way dome, star system manager, hyperspace tunnel, and ship
-    this.textures = createSpaceTextures(this.seedInt, maxAniso);
+    if (!await stage(320, 'Création des matériaux…')) return;
+    const rockSize = this.qualityMode === 'high' && !this.isSoftwareGl ? 512 : (this.isMobile || this.qualityMode === 'eco' ? 192 : 256);
+    this.textures = await prepareSpaceTextures(this.seedInt, maxAniso, rockSize, p => {
+      if (panel && !this.disposed) panel.dataset.goal = String(320 + Math.round(200 * p));
+    });
+    if (this.disposed) { this.textures.dispose(); return; }
+    if (!await stage(540, 'Cartographie du ciel…')) return;
     const startLowSky = this.isSoftwareGl || this.qualityMode === 'eco' || (this.qualityMode === 'auto' && this.isMobile);
     this.env = buildSpaceEnvironment(this.seedInt, this.textures, startLowSky);
     this.env.setLowQuality(startLowSky);
@@ -1048,6 +1066,7 @@ export class SpaceEngine {
     this.scene.add(this.bellyFill.target);
 
     // Existing spacecraft (preserved intact, batched static geometry & mobile-tuned lighting)
+    if (!await stage(620, 'Assemblage du vaisseau…')) return;
     this.ship = buildSpacecraft(
       DEFAULT_SHIP_CONFIG,
       this.seedInt,
@@ -1071,6 +1090,7 @@ export class SpaceEngine {
     this.hyperspaceFx = new HyperspaceEffect(this.seedInt, this.isMobile);
     this.scene.add(this.hyperspaceFx.group);
 
+    if (!await stage(700, 'Préparation de la flotte…')) return;
     // Space & atmospheric combat, mining asteroids, and derelict wrecks world
     this.shipStats = computeShipStats(this.shipUpgrades, this.shipMetrics);
     this.combatWorld = new CombatWorld(
@@ -1173,29 +1193,33 @@ export class SpaceEngine {
       colorFull: 0x38bdf8,
       colorMid: 0x38bdf8,
       colorLow: 0x38bdf8,
-      baseOpacity: 0,
+      baseOpacity: 0.20,
       hexScale: 8.8,
-      offsetFactor: 0.068,
-      maxOffset: 3.2,
+      offsetFactor: 0.11,
+      maxOffset: 12,
       localizedImpact: true,
       hideOnZero: true,
     });
     this.scene.add(this.playerShieldRig.mesh);
 
+    if (!await stage(790, 'Génération du système…')) return;
     // Load origin star system (Hélios-01, 7 planets + moons + reachable neighboring stars)
     this.loadOriginSystemAndSpawn(true);
+    if (!await stage(875, 'Calcul de la voûte céleste…')) return;
     if (renderer instanceof THREE.WebGLRenderer) {
       this.env.bakeIfNeeded(renderer);
     }
 
-    if (!this.isSoftwareGl && renderer.compile) {
+    if (!await stage(940, 'Préparation des shaders…')) return;
+    if (!this.isSoftwareGl && renderer instanceof THREE.WebGLRenderer && renderer.extensions.has('KHR_parallel_shader_compile')) {
       try {
-        renderer.compile(this.scene, this.camera);
+        await renderer.compileAsync(this.scene, this.camera);
       } catch {
         // Ignore non-fatal shader prewarm errors
       }
     }
 
+    if (this.disposed || !await stage(985, 'Premier rendu…')) return;
     // 4. Bind listeners & start render loop
     this.bindEvents();
     this.lastTime = performance.now();
@@ -3424,6 +3448,7 @@ export class SpaceEngine {
       this.shipLocalPos,
       this.elapsed,
       _camFrustum,
+      this.shipVel.length(),
     );
     this.currentSunDir.copy(res.sunDirection);
     this.closestBody = res.closestBody;
@@ -3679,7 +3704,10 @@ export class SpaceEngine {
     }
     this.hemiFill.intensity =
       0.34 + planetshineStrength * 0.30 + this.reentryHeatLevel * 0.42;
-    this.bellyFill.intensity = 0.42 + planetshineStrength * 0.24;
+    this.bellyFill.color.setHex(0x7394bd).lerp(_planetshineColor, planetshineStrength * 0.72)
+      .lerp(_reentryWarmColor, this.reentryHeatLevel * 0.65);
+    this.bellyFill.intensity = 0.27 + planetshineStrength * 0.40 + this.reentryHeatLevel * 0.20;
+    this.rimLight.color.copy(_rimSpectralColor).lerp(_planetshineColor, planetshineStrength * 0.25);
   }
 
   private stepHyperspace(dt: number): void {
@@ -4256,7 +4284,7 @@ export class SpaceEngine {
             ? 0.30
             : this.hyperspacePhase === 'charge'
               ? 0.22
-              : (0.14 + this.currentCruiseBlend * 0.04) * (0.76 + 0.24 * this.currentEclipseFactor) +
+              : (0.095 + this.currentCruiseBlend * 0.025) * (0.76 + 0.24 * this.currentEclipseFactor) +
                 this.reentryHeatLevel * 0.08;
         this.bloomPass.strength = THREE.MathUtils.damp(this.bloomPass.strength, targetStrength, 6, dt);
       }
@@ -4462,12 +4490,12 @@ export class SpaceEngine {
     let pYaw = 0;
     let pPitch = 0;
     if (this.pointerSteer && !this.isDragging) {
-      const dead = 0.08;
-      if (Math.abs(this.pointerNdcX) > dead) {
-        pYaw = -Math.sign(this.pointerNdcX) * Math.min(1, (Math.abs(this.pointerNdcX) - dead) / 0.72);
-      }
-      if (Math.abs(this.pointerNdcY) > dead) {
-        pPitch = -Math.sign(this.pointerNdcY) * Math.min(1, (Math.abs(this.pointerNdcY) - dead) / 0.72);
+      const radius = Math.hypot(this.pointerNdcX, this.pointerNdcY);
+      if (radius > 0.055) {
+        const t = Math.min(1, (radius - 0.055) / 0.745);
+        const gain = t * (0.52 + 0.48 * t * t) / radius;
+        pYaw = -this.pointerNdcX * gain;
+        pPitch = -this.pointerNdcY * gain;
       }
     }
 
@@ -4482,8 +4510,8 @@ export class SpaceEngine {
       -1.25,
       1.25,
     );
-    this.dragYawInput = THREE.MathUtils.damp(this.dragYawInput, 0, 15, dt);
-    this.dragPitchInput = THREE.MathUtils.damp(this.dragPitchInput, 0, 15, dt);
+    this.dragYawInput = THREE.MathUtils.damp(this.dragYawInput, 0, 19, dt);
+    this.dragPitchInput = THREE.MathUtils.damp(this.dragPitchInput, 0, 19, dt);
 
     const anyInput =
       Math.abs(fwd) > 0.02 ||
@@ -5337,12 +5365,25 @@ export class SpaceEngine {
       this.camLook.copy(this.camRelLook);
       this.originShifts += 1;
 
+    }
+    // Skip systems crossed in a few frames. Finish the last load even if braking stops recentering.
+    if (this.pendingCell || this.shipLocalPos.lengthSq() === 0) {
       const cellKey = systemCellKey(
         this.floatingOrigin.galaxy,
         this.floatingOrigin.sector,
         this.floatingOrigin.system,
       );
-      if (cellKey !== this.systemManager.currentSpec.key) {
+      if (cellKey === this.systemManager.currentSpec.key) {
+        this.pendingCell = '';
+      } else {
+        if (cellKey !== this.pendingCell) {
+          this.pendingCell = cellKey;
+          this.cellDwell = 0;
+        }
+        this.cellDwell += dt;
+      }
+      if (this.pendingCell && (this.cellDwell >= 0.42 || this.shipVel.lengthSq() < 1e22)) {
+        this.pendingCell = '';
         this.systemManager.loadSystem(
           this.floatingOrigin.galaxy,
           this.floatingOrigin.sector,
@@ -5428,7 +5469,7 @@ export class SpaceEngine {
           : this.currentCruiseBlend * 0.018;
     const cRatio = speed / 299_792_458;
     const relativisticFov = cRatio > 0.15 ? Math.min(20, Math.log10(1 + cRatio) * 4.4) : 0;
-    const superluminalRumble = cRatio > 0.8 ? Math.min(0.042, Math.log10(1 + cRatio) * 0.01) : 0;
+    const superluminalRumble = 0; // Keep the celestial background stable in sustained flight.
     const combatHitShake =
       this.lastCombatTelemetry && this.lastCombatTelemetry.damageFlash > 0.05
         ? this.lastCombatTelemetry.damageFlash * 0.22

@@ -200,7 +200,8 @@ void main() {
   float regenBand = 0.0;
   if (uRegenPulse > 0.01) {
     float scanZ = 1.2 - fract(uTime * 0.85) * 2.4;
-    float band = exp(-pow((normZ - scanZ) * 4.8, 2.0));
+    float delta = (normZ - scanZ) * 4.8;
+    float band = exp(-delta * delta);
     regenBand = band * uRegenPulse * (0.45 + hexLine * 1.05);
   }
 
@@ -246,6 +247,8 @@ void main() {
   float hitVis = alive * imp * (0.42 + hexLine * 1.48 + fresnel * 0.48 + hexCell * 0.24);
   float regenVis = uBaseOpacity > 0.001 ? regenBand * 0.38 : 0.0;
   float alpha = clamp(idleVis + hitVis * 0.88 + regenVis + shatterMask * 0.78 + contourVis, 0.0, 0.88);
+  // Player shell keeps a steady alpha. Impact and recharge change radiance only.
+  if (uLocalizedImpact > 0.5 && uBaseOpacity > 0.0 && uShieldRatio > 0.0) alpha = uBaseOpacity;
 
   if (alpha <= 0.004) discard;
 

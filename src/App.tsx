@@ -461,11 +461,14 @@ function AstraeaApp() {
     if (!sceneReady) return;
     const splash = document.getElementById('boot-splash');
     if (!splash) return;
-    splash.classList.add('boot-fade');
+    const counter = document.getElementById('boot-value');
+    splash.dataset.goal = '1000';
+    if (counter) counter.textContent = '1000';
+    const fadeTimer = window.setTimeout(() => splash.classList.add('boot-fade'), 160);
     const removeTimer = window.setTimeout(() => {
       splash.remove();
-    }, 420);
-    return () => window.clearTimeout(removeTimer);
+    }, 580);
+    return () => { window.clearTimeout(fadeTimer); window.clearTimeout(removeTimer); };
   }, [sceneReady]);
 
   // Initialize 3D engine
@@ -484,8 +487,9 @@ function AstraeaApp() {
       settled = true;
       setSceneReady(true);
     };
-    // Safety fallback so slow software WebGL never stalls on splash
-    const fallbackTimer = window.setTimeout(markReady, 4500);
+    const fallbackTimer = window.setTimeout(() => {
+      if (!settled && statusEl) statusEl.textContent = 'Préparation graphique en cours…';
+    }, 12000);
 
     const engine = new SpaceEngine(
       container,
@@ -605,6 +609,7 @@ function AstraeaApp() {
     engine.setPvpEnabled(coopPositionOnlyRef.current ? false : pvpEnabledRef.current);
 
     void engine.init().then(() => {
+      if (engineRef.current !== engine) return;
       const sEl = document.getElementById('boot-splash-status');
       if (sEl) {
         sEl.textContent = 'Synchronisation de la télémétrie…';
@@ -638,6 +643,11 @@ function AstraeaApp() {
           coordsLabel: t.coordsCompact,
         }),
       );
+    }).catch(error => {
+      if (engineRef.current !== engine) return;
+      console.error(error);
+      window.clearTimeout(fallbackTimer);
+      if (statusEl) statusEl.textContent = 'Démarrage interrompu. Recharge la page.';
     });
 
     engine.setPhotoZoomHandler((z) => {
