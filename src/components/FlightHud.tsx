@@ -390,7 +390,7 @@ function FlightHudInner({
   );
 
   return (
-    <div className="pointer-events-none absolute inset-0 z-20 overflow-hidden" data-flight-layout={viewportMode}>
+    <div className="pointer-events-none absolute inset-0 z-20 overflow-hidden" data-flight-layout={viewportMode} data-seat={telemetry.cameraMode}>
       {!hudHidden && !menuOpen && !helpOpen && !guideOpen && (
         <Bridge flight={telemetry} compact={isCompactHud}/>
       )}

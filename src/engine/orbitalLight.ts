@@ -113,7 +113,7 @@ void main() {
       base *= 1.0 + detail*grit*0.23*(1.0-sea);
     }
   }
-  vec3 color = base*(vec3(0.010,0.017,0.036) + uSunColor*(1.42*diffuse+0.045*day)*ringTransmission(n,l)) + lava;
+  // Recover the visible terrain gradient once from adjacent pixels.
   vec3 dx = dFdx(n), dy = dFdy(n);
   vec3 a = cross(dy,n), b = cross(n,dx);
   float det = dot(dx,a);
@@ -121,7 +121,7 @@ void main() {
   vec3 normal = normalize(n - slope*(0.016/(1.0+length(slope)*0.036))*smoothstep(0.02,0.24,facing));
   float day = smoothstep(-0.12,0.24,mu);
   float diffuse = max(0.0,dot(normal,l))*day;
-  vec3 color = base*(vec3(0.014,0.021,0.043) + uSunColor*(1.42*diffuse+0.045*day)) + lava;
+  vec3 color = base*(vec3(0.010,0.017,0.036) + uSunColor*(1.42*diffuse+0.045*day)*ringTransmission(n,l)) + lava;
   float glint = pow(max(0.0,dot(reflect(-l,n),v)),55.0);
   color += sea*day*(glint*vec3(1.0,0.86,0.64) + limb*limb*vec3(0.015,0.095,0.18));
   float dusk = exp2(-mu*mu*62.0);
