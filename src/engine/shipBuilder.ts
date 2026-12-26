@@ -68,8 +68,13 @@ function airframe(config:ShipConfig,mobile:boolean) {
   for(const s of [-1,1]){
     hull.block(s*.565,.01,3.703,.074,.526,.077,steel);
     hull.block(s*.422,-.36,3.517,.117,.13,.166,brass);
-    hull.spine(0,[[-2.935,.02,.459,.505,s*.331],[-1.222,.031,1.22,1.333,s*.45],
-      [-.318,.038,1.41,1.509,s*.416],[.216,.056,1.365,1.459,s*.359]],iron,.16);
+    // Flush trim on the outside of the glass. Its back face is culled from
+    // inside the cockpit, even when the camera rolls or moves under recoil.
+    const crown=[[.306,.495,-2.93],[.417,1.315,-1.23],[.386,1.495,-.32],[.36,1.415,.26]];
+    for(let i=1;i<crown.length;i++){
+      const rim=(j:number,w:number):[number,number,number]=>[s*crown[j][0]+w,crown[j][1],crown[j][2]];
+      hull.face(rim(i-1,-.017),rim(i,-.017),rim(i,.017),rim(i-1,.017),iron);
+    }
   }
   hull.block(0,.336,3.465,.91,.095,.15,steel);
   for(let i=0;i<7;i++){
@@ -186,6 +191,15 @@ export function buildSpacecraft(
     envMapIntensity:.74,bumpMap:isMobile?null:alloy.map,bumpScale:.0018,
   }),'Éole-X / monocoque');
   chassis.castShadow=chassis.receiveShadow=!isMobile;
+  // Soft sky bounce for low-end devices without the environment map.
+  chassis.material.onBeforeCompile=shader=>{
+    shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>',`
+      float edge=1.0-clamp(dot(normal,normalize(vViewPosition)),0.0,1.0);
+      outgoingLight+=diffuseColor.rgb*vec3(.033,.048,.075)
+        +vec3(.026,.049,.079)*edge*edge*edge;
+      #include <opaque_fragment>
+    `);
+  };
   const canopy=glass.mesh(new THREE.MeshStandardMaterial({
     vertexColors:true,metalness:.63,roughness:.105,envMapIntensity:1.75,emissive:0x03101d
   }),'Flight canopy');
