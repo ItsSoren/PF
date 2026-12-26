@@ -1,3 +1,4 @@
+import { initialCampaign, recordOrder, recordVictory, setMission, stages, type Campaign } from './engine/campaign';
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
@@ -100,6 +101,7 @@ import {
   type UpgradeKey,
 } from './engine/gameProgression';
 import {
+  GAME_STATE_STORAGE_KEY,
   loadGameState,
   makeSectorKey,
   recordSectorVisit,
@@ -113,7 +115,9 @@ import {
   encodeCloudShipCode,
   encodeShipCode,
   isValidFirestoreShipCode,
+  createDefaultBlueprint,
 } from './engine/shipBlueprint';
+import { productionName } from './engine/fleetDesigns';
 import { SpaceEngine } from './engine/spaceEngine';
 import type {
   FlightTelemetry,
@@ -330,6 +334,11 @@ function AstraeaApp() {
   const [hudOverlayOpen, setHudOverlayOpen] = useState(false);
   const [editingShipId, setEditingShipId] = useState<string | null>(null);
   const [pvpEnabled, setPvpEnabled] = useState(false);
+  const freshProfile = useRef<boolean | null>(null);
+  if (freshProfile.current == null) {
+    try { freshProfile.current = !localStorage.getItem(GAME_STATE_STORAGE_KEY); }
+    catch { freshProfile.current = false; }
+  }
   const [gameState, setGameState] = useState<GameState>(() => ensureRescueCorvette(loadGameState()).state);
   const progression = useMemo(() => toPlayerProgressionView(gameState), [gameState]);
   const manualTouchOverrideRef = useRef<boolean | null>(null);
@@ -371,16 +380,17 @@ function AstraeaApp() {
 
   const callsignRef = useRef(callsign);
   const colorIndexRef = useRef(colorIndex);
-  const shipCodeRef = useRef(encodeShipCode(shipBlueprint));
-  const cloudShipCodeRef = useRef(encodeCloudShipCode(shipBlueprint));
+  const codes = useMemo(()=>({ local:encodeShipCode(shipBlueprint), cloud:encodeCloudShipCode(shipBlueprint) }),[shipBlueprint]);
+  const shipCodeRef = useRef(codes.local);
+  const cloudShipCodeRef = useRef(codes.cloud);
   const gameStateRef = useRef(gameState);
   const pvpEnabledRef = useRef(pvpEnabled);
   const coopPositionOnlyRef = useRef(coopPositionOnly);
   const hangarOpenRef = useRef(hangarOpen);
   callsignRef.current = callsign;
   colorIndexRef.current = colorIndex;
-  shipCodeRef.current = encodeShipCode(shipBlueprint);
-  cloudShipCodeRef.current = encodeCloudShipCode(shipBlueprint);
+  shipCodeRef.current = codes.local;
+  cloudShipCodeRef.current = codes.cloud;
   gameStateRef.current = gameState;
   pvpEnabledRef.current = pvpEnabled;
   coopPositionOnlyRef.current = coopPositionOnly;
@@ -517,12 +527,12 @@ function AstraeaApp() {
           };
         });
       },
-      onEnemyDestroyed: () => {
+      onEnemyDestroyed: (_kind,arch) => {
         setGameState((prev) => {
           const deployedCaptainIds = prev.fleet.ships
             .filter((s) => s.assignment === 'deployed' && s.captainId)
             .map((s) => s.captainId as string);
-          return {
+          return recordVictory({
             ...prev,
             progression: {
               ...prev.progression,
@@ -530,14 +540,14 @@ function AstraeaApp() {
               captainXp: awardCaptainXp(prev.progression.captainXp, deployedCaptainIds, 35),
               enemyAlert: shiftEnemyAlert(prev.progression.enemyAlert ?? 0, 4),
             },
-          };
+          },arch);
         });
       },
       onWreckLooted: () => {
-        setGameState((prev) => ({
+        setGameState((prev) => recordOrder({
           ...prev,
           progression: { ...prev.progression, wrecksLooted: prev.progression.wrecksLooted + 1 },
-        }));
+        },'wreck'));
       },
       onAsteroidMined: () => {
         setGameState((prev) => ({
@@ -952,7 +962,9 @@ function AstraeaApp() {
             const cloudShipCode = loaded.shipCode;
             const localBp = getActiveFleetShip(gameStateRef.current.fleet).blueprint;
             const cloudBp = decodeShipCode(cloudShipCode);
-            if (localBp.mode !== 'custom' && fitsHull(getActiveFleetShip(gameStateRef.current.fleet).shipClass, cloudBp)) {
+            if (freshProfile.current && !localBp.modules?.length && encodeShipCode(localBp) === encodeShipCode(createDefaultBlueprint()) &&
+                fitsHull(getActiveFleetShip(gameStateRef.current.fleet).shipClass, cloudBp)) {
+              freshProfile.current = false;
               engineRef.current?.setShipBlueprint(cloudBp);
               setGameState((prev) => ({
                 ...prev,
@@ -1077,8 +1089,8 @@ function AstraeaApp() {
     const snap = eng.getMapSnapshot();
     if (!snap) return;
     eng.setSectorName(snap.systemName || telemetry.systemName || 'Secteur local');
-    setGameState((prev) =>
-      recordSectorVisit(prev, {
+    setGameState((prev) => {
+      const updated = recordSectorVisit(prev, {
         coords: {
           galaxy: snap.galaxyCoords,
           sector: snap.sectorCoords,
@@ -1089,8 +1101,11 @@ function AstraeaApp() {
         planetCount: telemetry.systemPlanetCount,
         coordsLabel: telemetry.coordsCompact,
         isJump: jumped,
-      }),
-    );
+      });
+      const changed = prev.sectors.current && updated.sectors.current &&
+        makeSectorKey(prev.sectors.current)!==makeSectorKey(updated.sectors.current);
+      return jumped && changed ? recordOrder(updated,'jump') : updated;
+    });
     if (jumped && user) {
       void handleSaveProfile(false);
     }
@@ -1248,12 +1263,15 @@ function AstraeaApp() {
       const isEditingActive = targetId === gameStateRef.current.fleet.activeId;
       const target = gameStateRef.current.fleet.ships.find(s => s.id === targetId);
       if (!target || !fitsHull(target.shipClass, bp)) return;
+      freshProfile.current = false;
+      const wasFactoryName = target.name === productionName(target.code);
+      const model = bp.modules?.length ? undefined : productionName(code);
       setGameState((prev) => ({
         ...prev,
         fleet: {
           ...prev.fleet,
           ships: prev.fleet.ships.map((s) =>
-            s.id === targetId ? { ...s, blueprint: bp, code } : s,
+            s.id === targetId ? { ...s, blueprint: bp, code, name: wasFactoryName ? (model ?? 'Prototype') : s.name } : s,
           ),
         },
       }));
@@ -1454,8 +1472,8 @@ function AstraeaApp() {
     setGameState((prev) => setFleetFormation(prev, formation, spacing));
   }, []);
 
-  const handleBuyFleetShip = useCallback((shipClass: ShipClassId) => {
-    const res = buyFleetShip(gameStateRef.current, shipClass);
+  const handleBuyFleetShip = useCallback((shipClass: ShipClassId, modelIndex: number) => {
+    const res = buyFleetShip(gameStateRef.current, shipClass, undefined, modelIndex);
     if (!res.ok) {
       if (res.error) setFleetFeedback({ tone: 'error', text: res.error });
       return;
@@ -1763,7 +1781,7 @@ function AstraeaApp() {
       if (res.error) setEconomyFeedback({ tone: 'error', text: res.error });
       return;
     }
-    setGameState(res.state);
+    setGameState(recordOrder(res.state,'extract'));
     if (res.notice) setEconomyFeedback({ tone: 'ok', text: res.notice });
   }, [currentSectorKey]);
   const handleRefine = useCallback((recipeId: string, batches: number) => {
@@ -1772,7 +1790,7 @@ function AstraeaApp() {
       if (res.error) setEconomyFeedback({ tone: 'error', text: res.error });
       return;
     }
-    setGameState(res.state);
+    setGameState(recordOrder(res.state,'refine'));
     if (res.notice) setEconomyFeedback({ tone: 'ok', text: res.notice });
   }, []);
   const handleBuyMarket = useCallback(
@@ -1794,7 +1812,7 @@ function AstraeaApp() {
         if (res.error) setEconomyFeedback({ tone: 'error', text: res.error });
         return;
       }
-      setGameState(res.state);
+      setGameState(recordOrder(res.state,'trade'));
       if (res.notice) setEconomyFeedback({ tone: 'ok', text: res.notice });
     },
     [currentSectorKey],
@@ -1928,6 +1946,45 @@ function AstraeaApp() {
 
   const onlineCount = relayStatus === 'connected' ? remotePilots.length + (relaySlot >= 0 ? 1 : 0) : 0;
 
+  const campaign = gameState.progression.campaign ?? initialCampaign;
+  const locateSignal = useCallback((c:Campaign) => {
+    const order=stages(c)[c.phase]?.[0];
+    if (!order) return false;
+    return engineRef.current?.beginOrder(order,c.index,c.phase,c.count,()=>{
+      setGameState(prev=>{
+        const current=prev.progression.campaign;
+        if (!current?.running || current.index!==c.index || current.phase!==c.phase || current.count!==c.count) return prev;
+        return recordOrder(prev,order);
+      });
+    });
+  },[]);
+  const order=stages(campaign)[campaign.phase]?.[0];
+  useEffect(()=>{
+    // Restore the active flight objective after a reload and chain spatial points.
+    if (!sceneReady || !campaign.running || (order!=='scan' && order!=='rescue')) return;
+    locateSignal(campaign);
+    return ()=>engineRef.current?.clearSignal();
+  },[sceneReady,campaign.running,campaign.index,campaign.phase,campaign.count,order,locateSignal]);
+
+  const handleMission=useCallback((running:boolean,alternate?:boolean)=>{
+    const current=gameStateRef.current;
+    const c=setMission(current,running,alternate).progression.campaign;
+    if (!c || !sceneReady) return 'Passerelle indisponible.';
+    const step=stages(c)[c.phase]?.[0];
+    if (!running) engineRef.current?.clearSignal();
+    else if (step==='jump') handleOpenMap();
+    else if (['extract','refine','trade'].includes(step)) handleOpenEconomy();
+    else {
+      if (step!=='scan' && step!=='rescue') {
+        const reserve=checkCombatReserve(current.resources);
+        if (!reserve.ok) return reserve.summary;
+      }
+      if (!locateSignal(c)) return 'Zone saturée ou trop proche du sol. Éloigne-toi ou termine le combat en cours.';
+    }
+    setGameState(prev=>setMission(prev,running,alternate));
+    return undefined;
+  },[sceneReady,locateSignal,handleOpenMap,handleOpenEconomy]);
+
   return (
     <main className="relative h-full w-full overflow-hidden bg-[#03060C]">
       {/* Isolated WebGPU / WebGL2 mount container */}
@@ -2001,6 +2058,8 @@ function AstraeaApp() {
       />
 
       <FlightHud
+        campaign={campaign}
+        onMission={handleMission}
         telemetry={telemetry}
         viewportMode={viewport.mode}
         zenMode={zenMode || photoMode || mapOpen || networkOpen || hangarOpen || workshopOpen || fleetOpen || systemsOpen || repairOpen || economyOpen || factionsTestOpen}

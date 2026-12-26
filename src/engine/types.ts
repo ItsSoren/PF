@@ -264,6 +264,7 @@ export interface CombatTelemetry {
 export interface FlightTelemetry {
   headingDeg?: number;
   pitchDeg?: number;
+  missionMarker?: { x:number; y:number; angle:number; onScreen:boolean; range:number; speed:number };
   speed: number;
   speedValue: string;
   speedUnit: string;

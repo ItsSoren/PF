@@ -222,7 +222,7 @@ export interface PlanetAtmosphereContext {
 
 export interface CombatCallbacks {
   onLootCollected: (gain: Partial<ResourceCargo>, source: 'asteroid' | 'wreck' | 'kill' | 'salvage') => void;
-  onEnemyDestroyed: (kind: 'space' | 'aerial' | 'corvette' | 'cruiser') => void;
+  onEnemyDestroyed: (kind: 'space' | 'aerial' | 'corvette' | 'cruiser', arch:EnemyArch) => void;
   onWreckLooted: () => void;
   onAsteroidMined: () => void;
   onPlayerDestroyed: () => { lost: ResourceCargo; summary: string };
@@ -2515,6 +2515,44 @@ export class CombatWorld {
   }
 
   /** Explicitly spawn a fresh pirate or aerial wave in front of the player (for action on demand). */
+  /** A directed sortie uses the normal AI, loot and damage paths. No duplicate
+   * capital and no growing waves when the player opens the orders repeatedly. */
+  public deploySortie(ships:EnemyArch[], beat:number, origin:THREE.Vector3, rotation:THREE.Quaternion,
+    planet:PlanetAtmosphereContext | undefined, clearance:number) {
+    const rng = new DetRng(hashInt(this.systemSeed ^ ++this.encounterCounter));
+    const forward = new THREE.Vector3(0,0,-1).applyQuaternion(rotation);
+    const flank = beat%2 ? -1 : 1;
+    this.activeFormation = AI_FORMATIONS[beat%AI_FORMATIONS.length];
+    const capital = (a:EnemyArch) => ['carrier','cruiser','destroyer','dreadnought'].includes(a);
+    const target = ships[0];
+    const active = this.enemies.find(e => e.arch === target && e.hp>0 && e.pos.distanceToSquared(origin)<2400**2);
+    if (active) {
+      this.setManualTarget(active.id);
+      return true;
+    }
+    let deployed = false;
+    for (let i=0; i<ships.length; i++) {
+      const arch=ships[i], heavy=capital(arch);
+      const near=this.enemies.filter(e => e.pos.distanceToSquared(origin)<2200**2 && e.hp>0);
+      if (near.length>=7 || this.enemies.length>=18 || (heavy && near.some(e=>e.isCapital))) break;
+      const lane = i===0 ? 0 : i===1 ? -1 : 1;
+      const point = new THREE.Vector3(flank*(lane*(beat%3===0 ? 130 : 94)+24),
+        lane*(beat%3===1 ? 80 : -24)+12, -(clearance+(heavy ? 425 : i===0 ? 255 : 195)+i*25))
+        .applyQuaternion(rotation).add(origin);
+      if (this.isInsidePlanet(point,planet,heavy?190:65)) continue;
+      const unit=this.spawnEnemy(point,arch,rng,forward);
+      unit.aggro=true;
+      unit.aiPhase='attack_pass';
+      unit.aiState='attack';
+      unit.phaseTimer=4.5+i*1.35;
+      unit.formationSlot=i;
+      if (!deployed) this.setManualTarget(unit.id);
+      deployed=true;
+    }
+    return deployed;
+  }
+
+
   public spawnCombatWave(
     playerPos: THREE.Vector3,
     planetCtx?: PlanetAtmosphereContext,
@@ -4111,6 +4149,7 @@ export class CombatWorld {
             : e.isAerial
               ? 'aerial'
               : 'space',
+        e.arch,
       );
 
       if (this.lockedTargetId === e.id) {

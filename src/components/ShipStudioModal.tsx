@@ -64,8 +64,6 @@ import {
   rollDeterministicSeed,
   SEED_MAX,
   SHIP_GRID,
-  type ShipPresetKey,
-  SHIP_PRESETS,
   SHIP_SCALE_MIN,
   SHIP_SCALE_STEP,
   type ShipViewAxis,
@@ -74,9 +72,9 @@ import {
   WEAPON_STYLE_LABELS,
   withBlueprintStyle,
 } from '../engine/shipBlueprint';
-import { buildSpacecraft, type SpacecraftAssembly } from '../engine/shipBuilder';
+import type { SpacecraftAssembly } from '../engine/shipBuilder';
 import { createSpaceTextures } from '../engine/textures';
-import { DEFAULT_SHIP_CONFIG } from '../engine/types';
+import { DESIGNS, productionName, productionShip } from '../engine/fleetDesigns';
 import { useViewportMode } from '../hooks/useViewportMode';
 import { tapProps } from '../utils/tap';
 
@@ -135,7 +133,6 @@ const QUICK_COLORS = [
   '#FDE047',
 ];
 
-const PRESET_ORDER: ShipPresetKey[] = ['eolex', 'catamaran', 'arrow', 'delta', 'corvette', 'monolith', 'carrier'];
 
 interface SilhouetteCanvasProps {
   axis: ShipViewAxis;
@@ -497,6 +494,7 @@ export function ShipStudioModal({
   onClose,
   onApply,
 }: ShipStudioModalProps) {
+  const customDraft = useRef<CustomShipBlueprint | null>(null);
   const [draft, setDraft] = useState<CustomShipBlueprint>(() => cloneBlueprint(initialBlueprint));
   const [historyState, setHistoryState] = useState<BlueprintHistoryState<CustomShipBlueprint>>(() =>
     createHistoryState<CustomShipBlueprint>(),
@@ -543,6 +541,7 @@ export function ShipStudioModal({
   // Only initialize draft when opening the hangar (never wipe active unsaved edits on parent re-renders)
   useEffect(() => {
     if (open && !wasOpenRef.current) {
+      customDraft.current = null;
       setGenClass(chassis);
       const cloned = cloneBlueprint(initialBlueprint);
       setDraft(cloned);
@@ -572,6 +571,7 @@ export function ShipStudioModal({
   };
   const shipCode = useMemo(() => encodeShipCode(draft), [draft]);
   const currentModulesKey = useMemo(() => serializeModulesKey(draft.modules), [draft.modules]);
+  const catalogName = draft.modules?.length ? undefined : productionName(shipCode);
   const hasUnsavedChanges = shipCode !== savedCode || currentModulesKey !== savedModulesKey;
 
   const handleApplyNow = useCallback(() => {
@@ -789,14 +789,32 @@ export function ShipStudioModal({
     });
   }, [activeAxis, pushHistory]);
 
-  const handleLoadPreset = useCallback(
-    (key: ShipPresetKey) => {
-      pushHistory();
-      setDraft(cloneBlueprint(SHIP_PRESETS[key]));
-    },
-    [pushHistory],
-  );
+  function selectModel(index: number) {
+    pushHistory();
+    if (!catalogName) customDraft.current = cloneBlueprint(draft);
+    setDraft(productionShip(chassis,index));
+    setSelectedModuleId(null);
+  }
 
+  function buildCustom() {
+    pushHistory();
+    const next = cloneBlueprint(customDraft.current ?? draft);
+    next.presetName = 'Prototype';
+    if (!customDraft.current) {
+      // Start with a connected keel visible on every drawing plane.
+      const n = getBlueprintGridSize(next);
+      next.top = next.top.map((_,i) => Math.abs(i%n-(n-1)/2) < 1.5 && Math.abs(Math.floor(i/n)-(n-1)/2) < n*.32);
+      next.side = next.side.map((_,i) => Math.abs(Math.floor(i/n)-(n-1)/2) < 1.5);
+      next.front = next.side.slice();
+      next.modules = [];
+      next.finStyle = next.antennaStyle = next.armorGreebles = 0;
+      next.thrusterDensity = 5;
+    }
+    setDraft(next);
+    setSelectedModuleId(next.modules?.[0]?.id ?? null);
+    setStudioTab('draw');
+    setActiveAxis('top');
+  }
   const handlePruneDetached = useCallback(() => {
     pushHistory();
     setDraft((prev) => pruneDetachedVoxels(prev));
@@ -809,12 +827,12 @@ export function ShipStudioModal({
         const sc = Number(value);
         const targetG = gridSizeForScale(sc);
         const resized = resizeBlueprintGrid(next, targetG);
-        if (sc >= 12 && resized.isCarrier === undefined) resized.isCarrier = true;
+        if (!SHIP_CLASSES[chassis].isCarrier) resized.isCarrier = false;
         return resized;
       }
       return next;
     });
-  }, []);
+  }, [chassis]);
 
   // Isolated 3D Hangar Turntable with RoomEnvironment IBL + 3-point warm/cool studio lighting
   useEffect(() => {
@@ -1145,25 +1163,8 @@ export function ShipStudioModal({
       }
 
       try {
-        const asm =
-          draft.mode === 'default'
-            ? buildSpacecraft(
-                DEFAULT_SHIP_CONFIG,
-                3572294,
-                tex.thrusterPlume,
-                maxAnisoRef.current,
-                tex.nozzleGlow,
-                false,
-              )
-            : buildCustomSpacecraft(
-                draft,
-                3572294,
-                tex.thrusterPlume,
-                maxAnisoRef.current,
-                tex.nozzleGlow,
-                false,
-                false,
-              );
+        const asm = buildCustomSpacecraft(draft, 3572294, tex.thrusterPlume,
+          maxAnisoRef.current, tex.nozzleGlow, false, false);
         holder.add(asm.group);
         activeAssemblyRef.current = asm;
         const m = computeShipMetrics(draft);
@@ -1225,42 +1226,18 @@ export function ShipStudioModal({
 
       const group = new THREE.Group();
       group.name = 'editableModulesPreview';
-
-      for (const mod of modules) {
-        const isSelected = mod.id === selectedModuleId;
-        const geo = new THREE.BoxGeometry(mod.sx, mod.sy, mod.sz);
-        const mat = new THREE.MeshStandardMaterial({
-          color: new THREE.Color(mod.color),
-          metalness: 0.48,
-          roughness: 0.36,
-          emissive: isSelected ? new THREE.Color(mod.color) : new THREE.Color(0x000000),
-          emissiveIntensity: isSelected ? 0.35 : 0,
-        });
-        const positions =
-          mod.mirrorX && Math.abs(mod.x) > 0.05
-            ? [mod.x, -mod.x]
-            : [mod.x];
-
-        for (let i = 0; i < positions.length; i++) {
-          const mesh = new THREE.Mesh(geo, mat);
-          mesh.position.set(positions[i], mod.y, mod.z);
-          mesh.castShadow = true;
-          mesh.receiveShadow = true;
-          group.add(mesh);
-
-          if (isSelected) {
-            const edges = new THREE.EdgesGeometry(geo);
-            const line = new THREE.LineSegments(
-              edges,
-              new THREE.LineBasicMaterial({ color: 0x7dd3fc, transparent: true, opacity: 0.92 }),
-            );
-            line.position.copy(mesh.position);
-            line.scale.setScalar(1.035);
-            group.add(line);
-          }
-        }
+      const mod = modules.find(m => m.id === selectedModuleId);
+      if (!mod) return;
+      const geo = new THREE.BoxGeometry(mod.sx, mod.sy, mod.sz);
+      const positions = mod.mirrorX && Math.abs(mod.x) > .05 ? [mod.x,-mod.x] : [mod.x];
+      for (const x of positions) {
+        const line = new THREE.LineSegments(new THREE.EdgesGeometry(geo),
+          new THREE.LineBasicMaterial({ color:0x7dd3fc, transparent:true, opacity:.92 }));
+        line.position.set(x,mod.y,mod.z);
+        line.scale.setScalar(1.035);
+        group.add(line);
       }
-
+      geo.dispose();
       holder.add(group);
       modulesGroupRef.current = group;
     }, 24);
@@ -1703,7 +1680,7 @@ export function ShipStudioModal({
       />
       <DetailSlider
         label="Blindage, Tuyaux & Réservoirs"
-        hint="Plaques, tranchées de conduits arrière Éole-X, réservoirs cryo & treillis"
+        hint="Plaques, conduits arrière, réservoirs cryo et treillis"
         value={draft.armorGreebles}
         onChange={(v) => updateField('armorGreebles', v)}
       />
@@ -1748,7 +1725,8 @@ export function ShipStudioModal({
         </div>
         <button
           type="button"
-          onClick={() => updateField('isCarrier', !(draft.isCarrier || draft.scale >= 12))}
+          disabled={!SHIP_CLASSES[chassis].isCarrier}
+          onClick={() => updateField('isCarrier', !metrics.isCarrier)}
           className={`mt-2 flex w-full items-center justify-between rounded-[2px] border px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
             metrics.isCarrier
               ? 'border-amber-300/75 bg-amber-400/18 text-amber-50'
@@ -2157,9 +2135,7 @@ export function ShipStudioModal({
               </span>
             )}
             <span className="font-telemetry text-[10px] tabular-nums text-sky-300 sm:text-[11px]">
-              {draft.mode === 'default'
-                ? `Éole-X · ${metrics.blasterCount} blasters`
-                : `${metrics.widthMeters.toFixed(1)}×${metrics.heightMeters.toFixed(1)}×${metrics.lengthMeters.toFixed(1)}m · ${metrics.blasterCount} blasters`}
+              {`${metrics.widthMeters.toFixed(1)}×${metrics.heightMeters.toFixed(1)}×${metrics.lengthMeters.toFixed(1)}m · ${metrics.blasterCount} blasters`}
             </span>
           </div>
 
@@ -2230,9 +2206,7 @@ export function ShipStudioModal({
 
             <div className="holo-text pointer-events-none absolute bottom-1.5 left-2 right-2 flex items-center justify-between font-telemetry text-[9px] text-sky-200/75 sm:text-[10px]">
               <span>
-                {draft.mode === 'default'
-                  ? 'Éole-X'
-                  : `${metrics.voxels} vox · ${draft.scale.toFixed(2)}×`}
+                {catalogName ?? 'Sur mesure'} · {draft.scale.toFixed(2)}×
               </span>
               <span className="text-amber-300/90">
                 {metrics.blasterCount} blasters
@@ -2242,22 +2216,24 @@ export function ShipStudioModal({
 
           {/* Dedicated single-row preset strip below the canvas (never hides the ship) */}
           <div className="flex shrink-0 flex-nowrap items-center gap-1 overflow-x-auto border-t border-sky-300/14 bg-[#040914] px-1.5 py-1.5 no-scrollbar sm:gap-1.5 sm:px-2">
-            {PRESET_ORDER.map((key) => {
-              const active =
-                (key === 'eolex' && draft.mode === 'default') ||
-                (draft.mode === 'custom' && draft.presetName === SHIP_PRESETS[key].presetName);
+            <button type="button" {...tapProps(buildCustom)} className="shrink-0 rounded-sm border border-amber-300/50 bg-amber-400/10 px-2 py-1.5 text-[11px] text-amber-200">
+              {customDraft.current ? 'Reprendre ma création' : 'Construire sur mesure'}
+            </button>
+            {DESIGNS[chassis].map((model,index) => {
+              const active = catalogName === model.presetName;
               return (
                 <button
-                  key={key}
+                  key={model.presetName}
+                  aria-pressed={active}
                   type="button"
-                  {...tapProps(() => handleLoadPreset(key))}
+                  {...tapProps(() => selectModel(index))}
                   className={`shrink-0 touch-manipulation whitespace-nowrap rounded-[2px] border px-2 py-1 text-[10px] font-medium transition-colors sm:px-2.5 sm:text-[11px] ${
                     active
                       ? 'border-sky-300/75 bg-sky-400/18 text-sky-50 shadow-[inset_0_0_12px_rgba(56,189,248,0.2)]'
                       : 'hud-holo text-sky-200/80 hover:border-sky-300/50 hover:text-white'
                   }`}
                 >
-                  {SHIP_PRESETS[key].presetName}
+                  {model.presetName}
                 </button>
               );
             })}

@@ -17,6 +17,7 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
+import { DESIGNS } from '../engine/fleetDesigns';
 import { useEffect, useMemo, useState } from 'react';
 import { SHIP_CLASSES, type ShipClassId } from '../engine/enemyShipGenerator';
 import {
@@ -65,7 +66,7 @@ interface FleetManagementModalProps {
   onAssignCaptain: (shipId: string, captainId: string | null) => void;
   onSetFormation: (formation: FleetFormation, spacing?: FleetSpacing) => void;
   onRenameShip: (shipId: string, name: string) => void;
-  onBuyShip: (shipClass: ShipClassId) => void;
+  onBuyShip: (shipClass: ShipClassId, modelIndex: number) => void;
   onSellShip: (shipId: string) => void;
   onUnlockSlot: () => void;
   onEditInHangar: (shipId: string) => void;
@@ -215,6 +216,7 @@ export function FleetManagementModal({
   onSetEscortDistance,
 }: FleetManagementModalProps) {
   const [tab, setTab] = useState<'fleet' | 'shipyard'>('fleet');
+  const [choices,setChoices] = useState<Partial<Record<ShipClassId,number>>>({});
   const [selectedShipId, setSelectedShipId] = useState<string>(gameState.fleet.activeId);
   const [showCpBreakdown, setShowCpBreakdown] = useState(false);
   const [editingName, setEditingName] = useState(false);
@@ -1111,6 +1113,8 @@ export function FleetManagementModal({
 
             <div className="divide-y divide-sky-300/14 border border-sky-300/18 rounded-[2px] bg-[#040914]/70">
               {SHIPYARD_CATALOG.map((offer) => {
+                const selected = choices[offer.shipClass] ?? 0;
+                const models = DESIGNS[offer.shipClass];
                 const affordable = canAfford(cargo, offer.cost);
                 const hasSlot = fleet.ships.length < fleet.unlockedSlots;
                 const plan = requiredHullPlan(offer.shipClass);
@@ -1140,6 +1144,19 @@ export function FleetManagementModal({
                           </span>
                         )}
                       </div>
+                      <div className="flex flex-wrap gap-2">
+                        {models.map((model,i) => (
+                          <button key={model.presetName} type="button" aria-pressed={selected === i}
+                            onClick={() => setChoices(c => ({...c,[offer.shipClass]:i}))}
+                            className={`flex items-center gap-2 rounded-sm border px-2 py-1 text-xs ${selected === i ? 'border-sky-300 bg-sky-400/15 text-sky-50' : 'border-sky-300/20 text-sky-200/75'}`}>
+                            <svg viewBox="0 0 24 24" width="32" height="32" aria-hidden="true">
+                              <path fill={model.primaryColor} d={model.top.map((v,k) => v ? `M${k%24} ${Math.floor(k/24)}h1v1h-1Z` : '').join('')}/>
+                              <path fill={model.accentColor} d="M11 9h2v11h-2Z"/>
+                            </svg>
+                            {model.presetName}
+                          </button>
+                        ))}
+                      </div>
                       <p className="text-xs text-sky-200/75">{offer.roleSummary}</p>
                       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-telemetry text-[11px] tabular-nums text-sky-200/80">
                         <span>Coque {offer.profile.hull}</span>
@@ -1161,7 +1178,7 @@ export function FleetManagementModal({
                         <button
                           type="button"
                           disabled={!canBuy}
-                          onClick={() => onBuyShip(offer.shipClass)}
+                          onClick={() => onBuyShip(offer.shipClass,selected)}
                           className={`flex h-9 items-center gap-1.5 rounded-[2px] border px-3.5 text-xs font-medium transition-colors ${
                             canBuy
                               ? 'border-amber-300/70 bg-amber-400/18 text-amber-50 hover:bg-amber-400/28'
@@ -1169,7 +1186,7 @@ export function FleetManagementModal({
                           }`}
                         >
                           <ShoppingCart className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>Acheter</span>
+                          <span>Acheter · {models[selected].presetName}</span>
                         </button>
                       </div>
                     </div>

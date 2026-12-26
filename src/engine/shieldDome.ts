@@ -3,8 +3,7 @@
  *
  * Features:
  * - Builds a true hull-hugging 3D energy shell directly from any spacecraft's
- *   structural meshes (default Éole-X, custom 24×24 player sculptures, and every
- *   procedural enemy ship) — never a generic ellipsoid or capsule!
+ *   structural meshes, for both the player and enemy fleets.
  * - Position-welded area-weighted smooth push normals (`aSmoothNormal`) eliminate
  *   seam cracking along hard wing/bevel edges and drive smooth physical impact
  *   ripples & shape-preserving shatter bursts.
@@ -275,8 +274,6 @@ void main() {
 export interface HexShieldOptions {
   /** Spacecraft group whose solid 3D hull meshes define the exact conformal shield shape. */
   sourceGroup?: THREE.Object3D;
-  /** Fallback ellipsoid radii [rx, ry, rz] only if sourceGroup has no solid geometry. */
-  radii?: [number, number, number];
   /** Primary full-charge hex color (default cyan #38BDF8 for player). */
   colorFull?: number;
   /** Mid-charge warning color (default amber #F59E0B). */
@@ -334,37 +331,6 @@ function isStructuralShieldMesh(obj: THREE.Object3D): obj is THREE.Mesh {
   return true;
 }
 
-// A persistent shield needs exactly one front surface per pixel. Reusing the
-// hull triangles would accumulate additive light from every plate and nozzle.
-function buildPlayerEnvelope(source: THREE.Object3D | undefined, radii: [number, number, number]): ConformalHullData {
-  const box = new THREE.Box3();
-  if (source) {
-    source.updateMatrixWorld(true);
-    _invRoot.copy(source.matrixWorld).invert();
-    source.traverse(obj => {
-      if (!isStructuralShieldMesh(obj)) return;
-      const shape = obj instanceof THREE.InstancedMesh ? obj : obj.geometry;
-      if (!shape.boundingBox) shape.computeBoundingBox();
-      if (!shape.boundingBox) return;
-      _relMat.multiplyMatrices(_invRoot, obj.matrixWorld);
-      box.union(_bbox.copy(shape.boundingBox).applyMatrix4(_relMat));
-    });
-  }
-  const center = box.getCenter(new THREE.Vector3());
-  const half = box.isEmpty() ? new THREE.Vector3(...radii) : box.getSize(new THREE.Vector3()).multiplyScalar(0.5);
-  const radius = Math.max(2, half.x, half.y, half.z);
-  const geometry = new THREE.SphereGeometry(1, 48, 24);
-  const profile=source?.userData.shieldProfile;
-  if (profile) {
-    center.fromArray(profile.center);
-    geometry.scale(profile.radii[0],profile.radii[1],profile.radii[2]);
-  } else {
-    geometry.scale(Math.max(half.x * 1.08, radius * 0.21), Math.max(half.y * 1.22, radius * 0.27), Math.max(half.z * 1.08, radius * 0.21));
-  }
-  geometry.translate(center.x, center.y, center.z);
-  geometry.setAttribute('aSmoothNormal', geometry.getAttribute('normal'));
-  return { geometry, center, shipRadius: radius, extentZ: Math.max(1, half.z), isOwned: true };
-}
 
 /**
  * Extracts and merges every solid structural mesh of a spacecraft into a single
@@ -372,7 +338,7 @@ function buildPlayerEnvelope(source: THREE.Object3D | undefined, radii: [number,
  */
 function buildConformalHullData(
   sourceGroup: THREE.Object3D | undefined,
-  fallbackRadii: [number, number, number],
+  contact: boolean,
 ): ConformalHullData {
   const parts: THREE.BufferGeometry[] = [];
 
@@ -428,17 +394,13 @@ function buildConformalHullData(
   }
 
   if (!merged) {
-    // Graceful fallback if no solid geometry was available
-    const fallback = new THREE.SphereGeometry(1, 24, 18).toNonIndexed();
-    fallback.scale(fallbackRadii[0], fallbackRadii[1], fallbackRadii[2]);
-    for (const attrName of Object.keys(fallback.attributes)) {
-      if (attrName !== 'position' && attrName !== 'normal') {
-        fallback.deleteAttribute(attrName);
-      }
+    // An empty assembly has no surface to protect. Never draw a placeholder sphere.
+    merged = new THREE.BufferGeometry();
+    for (const attr of ['position','normal','aSmoothNormal']) {
+      merged.setAttribute(attr, new THREE.Float32BufferAttribute([],3));
     }
-    merged = fallback;
+    return { geometry:merged, center:new THREE.Vector3(), shipRadius:2, extentZ:1, isOwned:true };
   }
-
   merged.computeBoundingBox();
   const box = merged.boundingBox ?? _bbox.set(new THREE.Vector3(-4, -2, -5), new THREE.Vector3(4, 2, 5));
   const center = new THREE.Vector3();
@@ -447,7 +409,14 @@ function buildConformalHullData(
   const shipRadius = Math.max(2.0, 0.5 * Math.max(_bSize.x, _bSize.y, _bSize.z));
   const extentZ = Math.max(1.2, _bSize.z * 0.5);
 
-  // Compute position-welded area-weighted smooth normals so sharp bevels & wing edges inflate watertight
+  // A contact coating uses the surface normals as-is. Reuse the attribute
+  // on the GPU and skip the weld pass for player ships, including capitals.
+  if (contact) {
+    merged.setAttribute('aSmoothNormal', merged.attributes.normal);
+    merged.computeBoundingSphere();
+    return { geometry:merged, center, shipRadius, extentZ, isOwned:true };
+  }
+  // Distant contours expand enough to need welded edge normals.
   const posAttr = merged.attributes.position as THREE.BufferAttribute;
   const nrmAttr = merged.attributes.normal as THREE.BufferAttribute;
   const vCount = posAttr.count;
@@ -521,7 +490,6 @@ function buildConformalHullData(
 export class HexShieldRig {
   public readonly mesh: THREE.Mesh;
   private readonly material: THREE.ShaderMaterial;
-  private readonly fallbackRadii: [number, number, number];
   private readonly offsetFactor: number;
   private readonly maxOffset: number;
   private readonly minOffset: number;
@@ -538,16 +506,15 @@ export class HexShieldRig {
   private prevShieldRatio = 1;
 
   constructor(opts: HexShieldOptions) {
-    this.fallbackRadii = opts.radii ? [...opts.radii] : [5.2, 2.6, 7.2];
     this.offsetFactor = opts.offsetFactor ?? 0.026;
     this.maxOffset = opts.maxOffset ?? 0.36;
-    this.minOffset = opts.localizedImpact ? 0.24 : 0.08;
+    this.minOffset = opts.localizedImpact ? 0.003 : 0.08;
     this.baseOpacity = opts.baseOpacity ?? 0;
     this.distantOutline = opts.distantOutline ?? 0;
     this.localizedImpact = Boolean(opts.localizedImpact);
     this.hideOnZero = Boolean(opts.hideOnZero);
 
-    const hull = (this.localizedImpact ? buildPlayerEnvelope : buildConformalHullData)(opts.sourceGroup, this.fallbackRadii);
+    const hull = buildConformalHullData(opts.sourceGroup, this.localizedImpact);
     this.ownedGeometry = hull.isOwned ? hull.geometry : null;
 
     const shellOffset = Math.max(this.minOffset, Math.min(this.maxOffset, hull.shipRadius * this.offsetFactor));
@@ -600,7 +567,7 @@ export class HexShieldRig {
    * (e.g. after editing in the Hangar 3D or switching fleet ships).
    */
   public rebuildFromShip(sourceGroup: THREE.Object3D): void {
-    const nextHull = (this.localizedImpact ? buildPlayerEnvelope : buildConformalHullData)(sourceGroup, this.fallbackRadii);
+    const nextHull = buildConformalHullData(sourceGroup, this.localizedImpact);
     const prevGeo = this.ownedGeometry;
 
     this.mesh.geometry = nextHull.geometry;

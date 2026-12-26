@@ -3,6 +3,14 @@
 
 ## 26 décembre 2026
 
+### Les voix du Silence · [Plan de production](CAMPAGNE.md)
+
+- La touche 0 ouvre les ordres. Quarante opérations en huit actes, deux itinéraires possibles à chaque embranchement. Les objectifs utilisent les événements du jeu. Le compteur de vol actif est local au navigateur et exclut les menus. Le temps de jeu total reste à mesurer.
+- Au chantier, 17 modèles répartis en huit classes. Au hangar, retouche du modèle ou construction à partir d'une quille. Les modules et les grilles détaillées restent dans la sauvegarde locale. Le réseau conserve son format compact, sans les modules individuels.
+- Le bouclier épouse les surfaces solides. L'opacité du joueur reste à 20 % tant que le bouclier est alimenté. Les tirs et la lumière des moteurs sont exclus.
+- Contrôles effectués sur la logique de progression, la sérialisation des modèles, deux parcours simulés, les modules et la géométrie des boucliers. À valider en sessions réelles, sur mobile et en casque. Les escortes civiles et les intérieurs de croiseurs figurent encore au programme.
+
+
 | Version | Changements | Vérifications |
 | --- | --- | --- |
 | [dbb8073](https://github.com/ItsSoren/PF/commit/dbb8073) | Canon lourd à trajectoire annoncée, esquive légère, défense à basse vitesse. Cockpit WebXR avec deux manches et six boutons. | Commandes simulées et dégâts. Essai en casque à faire. |

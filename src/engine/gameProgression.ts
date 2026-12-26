@@ -351,24 +351,29 @@ export function createStarterUpgrades(): ShipUpgrades {
 
 export const DEFAULT_UPGRADES: ShipUpgrades = createStarterUpgrades();
 
+export function restoredShipName(name: unknown, bp: CustomShipBlueprint) {
+  const clean = String(name ?? '').trim();
+  return /^Éole-X(?: \(Standard\))?$/i.test(clean) || !clean ? bp.presetName : clean.slice(0,24);
+}
+
 export function createDefaultFleet(initialBp?: CustomShipBlueprint): FleetState {
-  const eoleBp = createDefaultBlueprint();
+  const starter = createDefaultBlueprint();
   const hasCustomInitial = Boolean(initialBp && initialBp.mode === 'custom');
-  const activeId = hasCustomInitial ? 'slot-custom-1' : 'slot-eolex';
+  const activeId = hasCustomInitial ? 'slot-custom-1' : 'slot-starter';
 
   const ships: FleetShipEntry[] = [
     {
-      id: 'slot-eolex',
-      name: 'Éole-X (Standard)',
-      blueprint: eoleBp,
-      code: '0',
+      id: 'slot-starter',
+      name: starter.presetName,
+      blueprint: starter,
+      code: encodeShipCode(starter),
       shipClass: 'fighter',
       status: 'operational',
       hullPct: 100,
       subsystems: createFullSubsystems(),
-      captainId: activeId === 'slot-eolex' ? null : 'cap-vey',
-      role: activeId === 'slot-eolex' ? 'flagship' : 'escort',
-      assignment: activeId === 'slot-eolex' ? 'flagship' : 'deployed',
+      captainId: activeId === 'slot-starter' ? null : 'cap-vey',
+      role: activeId === 'slot-starter' ? 'flagship' : 'escort',
+      assignment: activeId === 'slot-starter' ? 'flagship' : 'deployed',
     },
   ];
 
@@ -391,7 +396,7 @@ export function createDefaultFleet(initialBp?: CustomShipBlueprint): FleetState 
     const starterCustom = cloneBlueprint(SHIP_PRESETS.catamaran);
     ships.push({
       id: 'slot-custom-1',
-      name: 'Intercepteur Perso',
+      name: starterCustom.presetName,
       blueprint: starterCustom,
       code: encodeShipCode(starterCustom),
       shipClass: inferShipClassFromBlueprint(starterCustom),
@@ -672,13 +677,13 @@ export function loadLocalProgression(initialBp?: CustomShipBlueprint): PlayerPro
         const s = rawShips[i];
         if (!s || typeof s.id !== 'string' || typeof s.code !== 'string') continue;
         const bp = decodeShipCode(s.code);
-        const name = String(s.name || bp.presetName || `Vaisseau ${i + 1}`).slice(0, 24);
+        const name = restoredShipName(s.name,bp);
         bp.presetName = name;
         ships.push({
           id: s.id.slice(0, 32),
           name,
           blueprint: bp,
-          code: s.code,
+          code: encodeShipCode(bp),
           shipClass: inferShipClassFromBlueprint(bp),
           status: 'operational',
           hullPct: 100,

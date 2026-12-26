@@ -1,3 +1,5 @@
+import { CampaignBoard, type OrdersProps } from './CampaignBoard';
+import { MISSIONS, ORDERS, stages, reward } from '../engine/campaign';
 import { Bridge } from './Bridge';
 import {
   Aperture,
@@ -85,7 +87,7 @@ const DESKTOP_WEAPONS: Array<{
   },
 ];
 
-interface FlightHudProps {
+interface FlightHudProps extends OrdersProps {
   telemetry: FlightTelemetry;
   viewportMode?: ViewportLayoutMode;
   zenMode: boolean;
@@ -219,6 +221,7 @@ function FlightHudInner({
   onTriggerHyperspace,
   onGoToLowOrbit,
   onResetOrigin,
+  campaign, onMission,
   onOverlayOpenChange,
 }: FlightHudProps) {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -236,6 +239,61 @@ function FlightHudInner({
   const combat = telemetry.combat;
   const inHyperspace = telemetry.hyperspacePhase !== 'idle';
   const hudHidden = zenMode || inHyperspace;
+  const stage = stages(campaign)[campaign.phase];
+  const marker = telemetry.missionMarker;
+  const [flightSeconds] = useState(()=>{
+    try { return Math.max(0,Number(localStorage.getItem('astraea_campaign_seconds'))||0); }
+    catch { return 0; }
+  });
+  const activeClock = useRef(flightSeconds);
+  const flying = useRef(false);
+  flying.current = campaign.running && !menuOpen && !helpOpen && !guideOpen && !zenMode &&
+    !combat?.destroyedTimer && (telemetry.activeInput || !!combat?.inCombat || inHyperspace);
+  useEffect(()=>{
+    // A conservative playtest counter. No session or identity leaves the device.
+    let dirty=0;
+    const flush=()=>{
+      if (!dirty) return;
+      try { localStorage.setItem('astraea_campaign_seconds',String(activeClock.current)); }
+      catch { /* private browsing */ }
+      dirty=0;
+    };
+    const timer=window.setInterval(()=>{
+      if (!flying.current || document.hidden) { flush(); return; }
+      activeClock.current++;
+      if (++dirty>=30) flush();
+    },1000);
+    window.addEventListener('pagehide',flush);
+    return ()=>{window.clearInterval(timer);window.removeEventListener('pagehide',flush);flush();};
+  },[]);
+  const [paid,setPaid] = useState(0);
+  const previousMission=useRef(campaign.index);
+  useEffect(()=>{
+    if (campaign.index>previousMission.current) {
+      setPaid(reward(campaign.index-1));
+      previousMission.current=campaign.index;
+      const timer=window.setTimeout(()=>setPaid(0),4500);
+      return ()=>window.clearTimeout(timer);
+    }
+    previousMission.current=campaign.index;
+  },[campaign.index]);
+  const openOrders=()=>{
+    setMenuTab('options');
+    setMenuOpen(true);
+  };
+  useEffect(()=>{
+    if (hudHidden || guideOpen || helpOpen) return;
+    const toggle=(e:KeyboardEvent)=>{
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.repeat) return;
+      if (e.code==='Digit0' || e.code==='Numpad0') {
+        setMenuTab('options');
+        setMenuOpen(v=>!v);
+      }
+      if(e.code==='Escape') setMenuOpen(false);
+    };
+    window.addEventListener('keydown',toggle);
+    return ()=>window.removeEventListener('keydown',toggle);
+  },[hudHidden,guideOpen,helpOpen]);
   const uiMode = resolveUiHudMode({
     fighterBayCapacity: combat?.fighterBayCapacity,
     inCombat: combat?.inCombat,
@@ -466,7 +524,22 @@ function FlightHudInner({
         />
       )}
 
-      <section className="flight-notices" hidden={menuOpen || helpOpen || guideOpen} aria-label="Alertes de vol">
+      {marker && campaign.running && !hudHidden && !menuOpen && !helpOpen && !guideOpen &&
+        <div className="absolute z-20 -translate-x-1/2 -translate-y-1/2 text-center font-mono text-[11px] text-amber-200"
+          style={{left:Math.min(90,Math.max(10,marker.x))+'%',top:Math.min(89,Math.max(11,marker.y))+'%',textShadow:'0 1px 3px black'}}>
+          <div className="text-2xl" style={{transform:'rotate('+marker.angle+'deg)'}}>{marker.onScreen?'◇':'➤'}</div>
+          <div className="absolute left-1/2 -translate-x-1/2 whitespace-nowrap bg-black/70 px-1">
+            {marker.range} m {stage?.[0]==='rescue' && (marker.speed>=85?'· FREINER':'· CAPSULE')}
+          </div>
+        </div>}
+      <section className="flight-notices" hidden={hudHidden || menuOpen || helpOpen || guideOpen} aria-label="Alertes de vol">
+      {!telemetry.webXr?.active && <button type="button" onClick={openOrders}
+        className="pointer-events-auto max-w-full truncate rounded-sm border border-amber-200/35 bg-[#09111de6] px-3 py-1.5 font-mono text-[11px] text-amber-100 hover:border-amber-200"
+        title="Ouvrir le journal de campagne (0)">
+        {paid ? 'Opération réussie · +'+paid+' cr' : !stage ? 'Épilogue · 40 / 40' : campaign.running ?
+          ORDERS[stage[0]][0]+' · '+campaign.count+'/'+stage[1]+' ›' :
+          'Campagne · '+MISSIONS[campaign.index].name+' ›'}{!isCompactHud && '  [0]'}
+      </button>}
       {/* Temporary Tactical Alerts & Loot Feed (strictly away from center crosshair, top nav & corner joysticks) */}
       {showPriorityBanner && combat && (
         <div
@@ -2691,6 +2764,10 @@ function FlightHudInner({
             {/* TAB 1: OPTIONS */}
             {menuTab === 'options' && (
               <div className="astraea-scroll min-h-0 flex-1 overflow-y-auto p-5">
+                <p className="mb-2 flex justify-between text-[11px] uppercase tracking-widest text-sky-200/75">
+                  <span>Les voix du Silence</span><span>Vol actif · {Math.floor(activeClock.current/60)} min</span>
+                </p>
+                <CampaignBoard key={campaign.index} campaign={campaign} onMission={onMission} close={()=>setMenuOpen(false)}/>
                 <button type="button" {...tapProps(replayTutorial)}
                   className="mb-3 flex min-h-10 w-full items-center justify-center gap-2 rounded border border-sky-300/30 bg-sky-400/10 text-xs text-sky-100">
                   <HelpCircle size={15} /> Guide de pilotage

@@ -6,12 +6,12 @@
  *   turret/nacelle shapes, and livery paint composition (zero Math.random() anywhere).
  * - 3 independent 24-bit RGB colors (primaryColor, armorColor, accentColor) + 8 livery patterns.
  * - 6 fine 0..15 (0%..100%) detail density sliders where ~50% = former "Complet" and
- *   55%..100% unlocks Ultra Éole-X superstructures (wing branches, outboard nacelles,
+ *   55%..100% unlocks Ultra superstructures (wing branches, outboard nacelles,
  *   exposed conduit trenches, cryo tank banks, sensor turrets, heavy radiators).
  * - 8 cockpit styles, fine 0..15 PBR wear, 0..7 panel relief, finish, smooth, scale 0.5×–2.5×.
  *
  * Encodings:
- * - '0'               => default Éole-X hero model
+ * - '0'               => legacy starter alias
  * - '1' + 107 digits  => legacy v1 12×12 (auto-upscaled to 24×24)
  * - '2' + 371 digits  => legacy v2 24×24 (auto-migrated to 0..15 Ultra scale)
  * - '3' + 111 digits  => legacy v3 cloud relay (auto-migrated)
@@ -47,7 +47,7 @@ export const MAX_CARRIER_FIGHTERS = 6;
 export const MAX_SHIP_MISSILES = 12;
 
 export const THRUSTER_TINTS = [
-  '#F59E0B', // 0: Ambre fusion (Éole-X)
+  '#F59E0B', // 0: Ambre fusion
   '#38BDF8', // 1: Ion cyan
   '#34D399', // 2: Plasma émeraude
   '#A78BFA', // 3: Violet nébuleux
@@ -70,7 +70,7 @@ export const COCKPIT_LABELS = [
   'Course',
 ] as const;
 export const LIVERY_LABELS = [
-  'Éole-X',
+  'Bicolore',
   'Bandes',
   'Proue',
   'Tactique',
@@ -113,11 +113,11 @@ export function withBlueprintStyle(
 }
 
 export type ShipViewAxis = 'top' | 'side' | 'front';
-export type ShipPresetKey = 'eolex' | 'catamaran' | 'arrow' | 'delta' | 'corvette' | 'monolith' | 'carrier';
+export type ShipPresetKey = 'catamaran' | 'arrow' | 'delta' | 'corvette' | 'monolith' | 'carrier';
 
 export interface CustomShipBlueprint {
-  /** 'default' uses the hand-crafted Éole-X model; 'custom' sculpts the N×N 3-axis ship (24..36). */
-  mode: 'default' | 'custom';
+  /** Shared editable grid format for production and player designs. */
+  mode: 'custom';
   /** Display name (local only). */
   presetName: string;
   /** Optional dynamic grid dimension (24..36, gains +1 every 2 scale units). Defaults to sqrt(top.length) or 24. */
@@ -137,7 +137,7 @@ export interface CustomShipBlueprint {
   liveryPattern: number; // 0..7
   thrusterTintIndex: number; // 0..7
   scale: number;             // 0.5..25.0
-  /** 6 fine 0..15 (0%..100%) detail sliders (~7 = old "Complet", 8..15 = Ultra Éole-X). */
+  /** 6 fine 0..15 (0%..100%) detail sliders (~7 = old "Complet", 8..15 = Ultra). */
   thrusterDensity: number; // 0..15 (moteurs, nacelles externes, sous-réacteurs, RCS)
   finStyle: number;        // 0..15 (branches d'ailes, dérives V, fourches X, canards)
   antennaStyle: number;    // 0..15 (tourelles radar/capteurs, pitot, mâts, antennes)
@@ -203,8 +203,7 @@ export function getBlueprintGridSize(bp: Pick<CustomShipBlueprint, 'gridSize' | 
 
 /** Check whether a blueprint operates as a fighter-carrying capital ship. */
 export function getCarrierCapacity(bp: Pick<CustomShipBlueprint, 'mode' | 'scale' | 'isCarrier'>): number {
-  if (bp.mode !== 'custom') return 0;
-  if (!bp.isCarrier && bp.scale < 12) return 0;
+  if (!(bp.isCarrier ?? bp.scale >= 12)) return 0;
   if (bp.scale >= 20) return 6;
   if (bp.scale >= 14) return 4;
   if (bp.scale >= 8) return 2;
@@ -573,117 +572,10 @@ const CATAMARAN_FRONT = parseMask24([
   '........................',
 ]);
 
-// Faithful sleek low-profile 24×24 silhouette of the hero Éole-X catamaran
-const EOLEX_TOP = parseMask24([
-  '........................',
-  '........................',
-  '......#..........#......',
-  '.....###........###.....',
-  '.....###........###.....',
-  '.....###........###.....',
-  '.....###...##...###.....',
-  '.....###..####..###.....',
-  '.....###..####..###.....',
-  '.....###..####..###.....',
-  '.....##############.....',
-  '...##################...',
-  '..####################..',
-  '.######################.',
-  '.###.###..####..###.###.',
-  '.....###..####..###.....',
-  '.....###..####..###.....',
-  '.....###...##...###.....',
-  '.....###........###.....',
-  '......#..........#......',
-  '........................',
-  '........................',
-  '........................',
-  '........................',
-]);
-
-const EOLEX_SIDE = parseMask24([
-  '........................',
-  '........................',
-  '........................',
-  '........................',
-  '........................',
-  '........................',
-  '........................',
-  '........................',
-  '........................',
-  '........................',
-  '.........#######........',
-  '..##################....',
-  '..##################....',
-  '....###############.....',
-  '........######..........',
-  '........................',
-  '........................',
-  '........................',
-  '........................',
-  '........................',
-  '........................',
-  '........................',
-  '........................',
-  '........................',
-]);
-
-const EOLEX_FRONT = parseMask24([
-  '........................',
-  '........................',
-  '........................',
-  '........................',
-  '........................',
-  '........................',
-  '........................',
-  '........................',
-  '........................',
-  '..........####..........',
-  '.........######.........',
-  '.######################.',
-  '.######################.',
-  '...###..########..###...',
-  '.........######.........',
-  '........................',
-  '........................',
-  '........................',
-  '........................',
-  '........................',
-  '........................',
-  '........................',
-  '........................',
-  '........................',
-]);
-
 export const SHIP_PRESETS: Record<ShipPresetKey, CustomShipBlueprint> = {
-  eolex: {
-    mode: 'default',
-    presetName: 'Éole-X',
-    top: EOLEX_TOP.slice(),
-    side: EOLEX_SIDE.slice(),
-    front: EOLEX_FRONT.slice(),
-    detailSeed: 4096,
-    primaryColor: '#D8E0EA',
-    armorColor: '#5C687A',
-    accentColor: '#CF8426',
-    liveryPattern: 0,
-    thrusterTintIndex: 0,
-    scale: 1.0,
-    thrusterDensity: 13,
-    finStyle: 14,
-    antennaStyle: 13,
-    ventStyle: 12,
-    armorGreebles: 14,
-    hullLights: 13,
-    cockpitStyle: 2,
-    finish: 2,
-    textureWear: 4,
-    panelDetail: 6,
-    hullSmooth: 2,
-  },
   catamaran: {
     mode: 'custom',
-    presetName: 'Catamaran Ultra',
+    presetName: 'Gémeaux',
     top: CATAMARAN_TOP.slice(),
     side: CATAMARAN_SIDE.slice(),
     front: CATAMARAN_FRONT.slice(),
@@ -708,7 +600,7 @@ export const SHIP_PRESETS: Record<ShipPresetKey, CustomShipBlueprint> = {
   },
   arrow: {
     mode: 'custom',
-    presetName: 'Intercepteur',
+    presetName: 'Faucon',
     top: parseMask24([
       '...........##...........',
       '...........##...........',
@@ -1088,7 +980,7 @@ export const SHIP_PRESETS: Record<ShipPresetKey, CustomShipBlueprint> = {
 };
 
 export function createDefaultBlueprint(): CustomShipBlueprint {
-  return cloneBlueprint(SHIP_PRESETS.eolex);
+  return cloneBlueprint(SHIP_PRESETS.arrow);
 }
 
 export function countCarvedVoxels(bp: CustomShipBlueprint): number {
@@ -1111,7 +1003,8 @@ export function countCarvedVoxels(bp: CustomShipBlueprint): number {
 // v4/v5 HEADER PACKING (138 bits exact)
 // =========================================================================
 function pushHeaderBitsV4(bp: CustomShipBlueprint): bigint {
-  let bits = 0n;
+  // One spare high bit encodes exceptions to the old automatic bay threshold.
+  let bits = bp.isCarrier != null && bp.isCarrier !== (bp.scale >= 12) ? 1n : 0n;
   const push = (val: number, width: number) => {
     const mask = (1n << BigInt(width)) - 1n;
     bits = (bits << BigInt(width)) | (BigInt(Math.max(0, Math.trunc(val))) & mask);
@@ -1173,8 +1066,9 @@ function popHeaderBitsV4(bitsIn: bigint): Omit<CustomShipBlueprint, 'mode' | 'pr
     liveryPattern,
     thrusterTintIndex,
     scale,
-    gridSize: gridSizeForScale(scale),
-    isCarrier: scale >= 12,
+    // Both codecs unpack 24 columns, regardless of the scale of the source.
+    gridSize: SHIP_GRID,
+    isCarrier: (scale >= 12) !== Boolean(bits & 1n),
     thrusterDensity,
     finStyle,
     antennaStyle,
@@ -1239,11 +1133,9 @@ function popLegacyHeaderBitsV2(
 
 /**
  * Full-resolution 24×24 Ultra numeric encoder for local & Firestore cloud save:
- * - '0' for default Éole-X hero ship
  * - '4' + 389 decimal digits (1290 bits exact, fits Firestore maxLength 400)
  */
 export function encodeShipCode(bp: CustomShipBlueprint): string {
-  if (bp.mode !== 'custom') return '0';
   const G = getBlueprintGridSize(bp);
   const top24 = enforceSymmetry(resampleGrid(bp.top, G, SHIP_GRID), SHIP_GRID);
   const front24 = enforceSymmetry(resampleGrid(bp.front, G, SHIP_GRID), SHIP_GRID);
@@ -1270,11 +1162,9 @@ export function encodeShipCode(bp: CustomShipBlueprint): string {
 
 /**
  * Compact numeric encoder for live relay (130 chars => fits 256-digit cloud slot):
- * - '0' for default Éole-X
  * - '5' + 129 decimal digits (full 138-bit header + 12×12 silhouette = 426 bits)
  */
 export function encodeCloudShipCode(bp: CustomShipBlueprint): string {
-  if (bp.mode !== 'custom') return '0';
   const G = getBlueprintGridSize(bp);
   const top12 = resampleGrid(enforceSymmetry(bp.top, G), G, LEGACY_GRID);
   const front12 = resampleGrid(enforceSymmetry(bp.front, G), G, LEGACY_GRID);
@@ -1549,20 +1439,6 @@ export interface VoxelConnectivityReport {
 export function analyzeVoxelConnectivity(bp: CustomShipBlueprint): VoxelConnectivityReport {
   const G = getBlueprintGridSize(bp);
   const maskLen = G * G;
-  if (bp.mode !== 'custom') {
-    return {
-      isValid: true,
-      hasEmptyHull: false,
-      componentCount: 1,
-      voxelCount: 1080,
-      mainVoxelCount: 1080,
-      detachedVoxelCount: 0,
-      detachedTop: new Array<boolean>(maskLen).fill(false),
-      detachedSide: new Array<boolean>(maskLen).fill(false),
-      detachedFront: new Array<boolean>(maskLen).fill(false),
-    };
-  }
-
   const total = G * G * G;
   const occ = new Uint8Array(total);
   const compId = new Int32Array(total);
@@ -1698,7 +1574,6 @@ export function analyzeVoxelConnectivity(bp: CustomShipBlueprint): VoxelConnecti
 
 /** Keeps only the largest 6-connected hull component and removes floating pixels on all 3 masks. */
 export function pruneDetachedVoxels(bp: CustomShipBlueprint): CustomShipBlueprint {
-  if (bp.mode !== 'custom') return bp;
   const G = getBlueprintGridSize(bp);
   const total = G * G * G;
   const occ = new Uint8Array(total);
@@ -1804,39 +1679,6 @@ export interface CustomShipMetrics {
 }
 
 export function computeShipMetrics(bp: CustomShipBlueprint): CustomShipMetrics {
-  if (bp.mode !== 'custom') {
-    return {
-      scale: 1,
-      gridSize: SHIP_GRID,
-      camBack: 33.0,
-      camUp: 9.6,
-      camLookUp: 5.8,
-      cockpitY: 1.18,
-      boundingRadius: 7.5,
-      voxels: 1080,
-      fillRatio: 0.078,
-      blasterCount: 2,
-      maxBlasterCap: MAX_SHIP_BLASTERS,
-      blasterCapped: false,
-      blasterCaliber: 1.0,
-      turretCount: 0,
-      isCarrier: false,
-      fighterBayCapacity: 0,
-      missileSlots: 2,
-      widthMeters: 10.6,
-      heightMeters: 4.2,
-      lengthMeters: 13.8,
-      massTons: 62,
-      inertiaFactor: 1.0,
-      slenderness: 1.86,
-      topSpeedMult: 1.0,
-      accelMult: 1.0,
-      maneuverMult: 1.0,
-      hullArmorMult: 1.0,
-      shieldCapacityMult: 1.0,
-      dpsEstimate: 151,
-    };
-  }
 
   const s = Math.max(SHIP_SCALE_MIN, Math.min(SHIP_SCALE_MAX, bp.scale));
   const axis = getShipAxisScales(s);
@@ -2055,7 +1897,7 @@ export function parseShipBlueprintObject(
     mode: 'custom',
     presetName: String(parsed.presetName ?? 'Personnalisé').slice(0, 24),
     gridSize,
-    isCarrier: Boolean(parsed.isCarrier) || scale >= 12,
+    isCarrier: Boolean(parsed.isCarrier ?? (scale >= 12)),
     top: enforceSymmetry(hydrateMask(parsed.top, def.top, gridSize), gridSize),
     side: hydrateMask(parsed.side, def.side, gridSize),
     front: enforceSymmetry(hydrateMask(parsed.front, def.front, gridSize), gridSize),

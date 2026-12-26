@@ -1,3 +1,4 @@
+import { HullKit } from './hullKit';
 import * as THREE from 'three';
 import { acquireAlloy } from './alloy';
 import { engineOptics } from './engineOptics';
@@ -706,7 +707,7 @@ function buildSculptedAerospaceHull(
     if (ny < -0.52 || (nz > 0.68 && zRatio > 0.56)) {
       bucket = buckets.ceramic;
     } else if (livery === 0) {
-      // Éole-X: bold wingtip livery bars, prow tip trim, slate dorsal spine & flank armor
+      // Fusion: bold wingtip livery bars, prow tip trim, slate dorsal spine & flank armor
       if ((xRatio > 0.76 && zRatio > 0.28 && zRatio < 0.84 && Math.abs(ny) > 0.42) || (zRatio < 0.09 && xRatio < 0.34)) {
         bucket = buckets.accent;
       } else if ((xRatio < 0.22 && yRatio > 0.66 && zRatio > 0.32 && zRatio < 0.88) || (Math.abs(nx) > 0.72 && zRatio > 0.22 && zRatio < 0.86)) {
@@ -831,7 +832,7 @@ function mergeList(geos: THREE.BufferGeometry[]): THREE.BufferGeometry | null {
 
 export function buildCustomSpacecraft(
   bp: CustomShipBlueprint,
-  seed: number,
+  _seed: number,
   plumeTexture: THREE.Texture,
   maxAnisotropy: number,
   nozzleGlowTexture: THREE.Texture,
@@ -853,8 +854,8 @@ export function buildCustomSpacecraft(
   bodyRoot.scale.set(axisScale.sx, axisScale.sy, axisScale.sz);
   root.add(bodyRoot);
 
-  // Master procedural seed combining user's editable `detailSeed` with engine seed
-  const uSeed = ((Math.imul((bp.detailSeed ?? 4096) + 17, 2654435761) ^ seed) >>> 0);
+  // Geometry is a property of the saved design, independent of world and peer slot.
+  const uSeed = Math.imul((bp.detailSeed ?? 4096) + 17, 2654435761) >>> 0;
   const seedFloat = (salt: number) => detHash(salt, bp.detailSeed ?? 4096, 131, uSeed);
   const seedInt = (salt: number, count: number) => Math.min(count - 1, Math.floor(seedFloat(salt) * count));
   const seedRange = (salt: number, min: number, max: number) => min + seedFloat(salt) * (max - min);
@@ -873,7 +874,8 @@ export function buildCustomSpacecraft(
   const lightsOn = lightLvl > 0;
   const normalStrength = 0.16 + panelNorm * 0.98;
 
-  const pbr: ShipPbrSuite | null = lightweight
+  // Keep the expensive multi-map finish opt-in. Standard hulls share one alloy atlas.
+  const pbr: ShipPbrSuite | null = lightweight || isMobile || bp.panelDetail < 7
     ? null
     : createShipPbrSuite(uSeed & 0x7fffffff, wearNorm, maxAnisotropy, lightsOn);
 
@@ -1013,6 +1015,19 @@ export function buildCustomSpacecraft(
       envMapIntensity: 1.35,
     }),
   );
+  if (!pbr?.compositeHull.emissive) primaryMat.emissiveIntensity = 0;
+  canopyMat.onBeforeCompile = shader => {
+    shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>',`
+      float eyeCos=clamp(dot(normal,normalize(vViewPosition)),0.0,1.0);
+      vec3 worldReflection=normalize((vec4(reflect(-normalize(vViewPosition),normal),0.0)*viewMatrix).xyz);
+      float rim=pow(1.0-eyeCos,3.0);
+      float ribbon=exp2(-100.0*pow(abs(worldReflection.y-0.18),2.0));
+      outgoingLight=outgoingLight*.63+vec3(.034,.12,.19)*rim
+        +vec3(.14,.28,.36)*ribbon*(rim+.22);
+      #include <opaque_fragment>
+    `);
+  };
+
 
   const navPortMat = trackMat(
     new THREE.MeshBasicMaterial({
@@ -1076,6 +1091,21 @@ export function buildCustomSpacecraft(
     const aoMat = trackMat(baseMat.clone());
     aoMat.vertexColors = true;
     if (!aoMat.map) aoMat.map=alloy.map;
+    if (!pbr) {
+      aoMat.roughness = Math.min(.95, aoMat.roughness + wearNorm*.2);
+      if (!isMobile && !lightweight && panelNorm > 0) {
+        aoMat.bumpMap = alloy.map;
+        aoMat.bumpScale = .003*panelNorm;
+      }
+    }
+    aoMat.onBeforeCompile = shader => {
+      shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>',`
+        float edge=1.0-clamp(dot(normal,normalize(vViewPosition)),0.0,1.0);
+        outgoingLight+=diffuseColor.rgb*vec3(.033,.048,.075)
+          +vec3(.026,.049,.079)*edge*edge*edge;
+        #include <opaque_fragment>
+      `);
+    };
     const m = new THREE.Mesh(geo, aoMat);
     m.castShadow = true;
     m.receiveShadow = true;
@@ -1137,7 +1167,7 @@ export function buildCustomSpacecraft(
   // 4 Explicit Main Fusion Nacelle Profiles (0: Fusion, 1: Blindé, 2: Vectoriel, 3: Quad-Ion)
   const nacelleVariant = engineStyle;
   const nacelleProfilePts: THREE.Vector2[][] = [
-    // 0: Classic Éole-X multi-stage ribbed fusion barrel
+    // 0: Classic Fusion multi-stage ribbed fusion barrel
     [
       new THREE.Vector2(0.38, 0.0), new THREE.Vector2(0.49, 0.14), new THREE.Vector2(0.50, 0.48),
       new THREE.Vector2(0.44, 0.54), new THREE.Vector2(0.48, 0.60), new THREE.Vector2(0.46, 0.96),
@@ -2884,6 +2914,30 @@ export function buildCustomSpacecraft(
   attachMerged(buckets.tailBar, tailBarMat, 2);
   attachMerged(buckets.bayStrip, bayStripMat, 2);
 
+  // One hard-surface batch for all fitted modules. Coordinates are in metres
+  // on the root, never multiplied a second time by the ship's axis scales.
+  if (bp.modules?.length) {
+    const kit = new HullKit();
+    for (const m of bp.modules.slice(0,64)) {
+      for (const x of m.mirrorX && Math.abs(m.x) > .05 ? [m.x,-m.x] : [m.x]) {
+        const {y,z,sx:w,sy:h,sz:l} = m;
+        kit.spine(x,[[z-l*.5,w*.34,y-h*.28,y+h*.32],[z-l*.34,w*.5,y-h*.5,y+h*.5],
+          [z+l*.42,w*.5,y-h*.5,y+h*.5],[z+l*.5,w*.42,y-h*.37,y+h*.37]],m.color,.24,0x354352);
+        for (const f of [-.24,.24]) kit.block(x,y+h*.47,z+f*l,w*.85,h*.12,l*.075,0x8292a3);
+        if (m.kind === 'weapon' || m.kind === 'thruster') {
+          const s = m.kind === 'weapon' ? -1 : 1;
+          const radius = Math.min(w,h)*.28;
+          kit.lathe(x,y,[[z+s*.4*l,radius],[z+s*.62*l,radius*.92],[z+s*.62*l,radius*.63],
+            [z+s*.46*l,radius*.63]],[0x414c5b,0x9ca9ad,0x111823],12);
+        }
+      }
+    }
+    const parts = kit.mesh(trackMat(new THREE.MeshStandardMaterial({
+      vertexColors:true, map:alloy.map, metalness:.53, roughness:.42,
+    })), 'Modules');
+    mergedGeos.push(parts.geometry);
+    root.add(parts);
+  }
   protos.forEach((p) => p.dispose());
 
   return {

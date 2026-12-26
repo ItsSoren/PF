@@ -1,3 +1,4 @@
+import { encounter, type Order } from './campaign';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
@@ -33,7 +34,7 @@ import {
   type CustomShipMetrics,
   decodeShipCode,
 } from './shipBlueprint';
-import { buildSpacecraft, type SpacecraftAssembly } from './shipBuilder';
+import type { SpacecraftAssembly } from './shipBuilder';
 import { buildSpaceEnvironment, type SpaceEnvironment } from './spaceEnvironment';
 import { getSpectralTempK, systemCellKey } from './starSystemGenerator';
 import {
@@ -75,7 +76,6 @@ import {
   type ShipTransferState,
 } from './fleetOps';
 import {
-  DEFAULT_SHIP_CONFIG,
   type AllyScreenMarker,
   type CameraMode,
   type CombatTelemetry,
@@ -497,6 +497,12 @@ export class SpaceEngine {
   private battleFraming = 0;
   private cinemaEnabled = false;
   private cinemaBlend = 0;
+  private sortieUntil = 0;
+  private signal: THREE.Group | null = null;
+  private signalAction: (()=>void) | null = null;
+  private signalRescue = false;
+  private readonly signalPrev = new THREE.Vector3();
+  private readonly segment = new THREE.Line3();
   private lastShotTime = -10;
 
   public setCinemaEnabled(enabled: boolean): void {
@@ -1083,25 +1089,8 @@ export class SpaceEngine {
 
     // Existing spacecraft (preserved intact, batched static geometry & mobile-tuned lighting)
     if (!await stage(620, 'Assemblage du vaisseau…')) return;
-    this.ship =
-      this.shipBlueprint.mode === 'custom'
-        ? buildCustomSpacecraft(
-            this.shipBlueprint,
-            this.seedInt,
-            this.textures.thrusterPlume,
-            maxAniso,
-            this.textures.nozzleGlow,
-            this.isMobile,
-            false,
-          )
-        : buildSpacecraft(
-            DEFAULT_SHIP_CONFIG,
-            this.seedInt,
-            this.textures.thrusterPlume,
-            maxAniso,
-            this.textures.nozzleGlow,
-            this.isMobile,
-          );
+    this.ship = buildCustomSpacecraft(this.shipBlueprint, this.seedInt, this.textures.thrusterPlume,
+      maxAniso, this.textures.nozzleGlow, this.isMobile, false);
     this.scene.add(this.ship.group);
 
     // Pooled 3D multiplayer ally ships group (real 3D spacecraft, never blue cones)
@@ -1125,7 +1114,7 @@ export class SpaceEngine {
       this.audio,
       {
         onLootCollected: (gain, source) => this.combatCallbacks?.onLootCollected(gain, source),
-        onEnemyDestroyed: (kind) => this.combatCallbacks?.onEnemyDestroyed(kind),
+        onEnemyDestroyed: (kind,arch) => this.combatCallbacks?.onEnemyDestroyed(kind,arch),
         onWreckLooted: () => this.combatCallbacks?.onWreckLooted(),
         onAsteroidMined: () => this.combatCallbacks?.onAsteroidMined(),
         onPlayerShieldHit: (worldHitDir, shieldBroken) => {
@@ -1216,7 +1205,7 @@ export class SpaceEngine {
 
     this.applyAutoTier(true);
 
-    // Single transparent envelope with a bright rim and localized impacts.
+    // Thin energy coating follows the same solid surfaces as the active ship.
     this.playerShieldRig = new HexShieldRig({
       sourceGroup: this.ship.group,
       colorFull: 0x38bdf8,
@@ -1224,8 +1213,8 @@ export class SpaceEngine {
       colorLow: 0x38bdf8,
       baseOpacity: 0.20,
       hexScale: 8.8,
-      offsetFactor: 0.11,
-      maxOffset: 12,
+      offsetFactor: 0.0007,
+      maxOffset: 0.08,
       localizedImpact: true,
       hideOnZero: true,
     });
@@ -2746,6 +2735,82 @@ export class SpaceEngine {
     this.publishTelemetry(true);
   }
 
+  public clearSignal() {
+    this.signalAction = null;
+    if (this.signal) this.signal.visible = false;
+  }
+
+  public beginOrder(order:Order, index:number, phase:number, count:number, complete:()=>void):boolean {
+    if (!this.bootComplete || !this.combatWorld || this.hyperspacePhase!=='idle' || this.combatWorld.isDestroyed()) return false;
+    const beat = index*7+phase*3+count;
+    this.clearSignal();
+    if (order==='scan' || order==='rescue') {
+      if (!this.signal) {
+        const pod = new THREE.Group();
+        const casing = new THREE.Mesh(new THREE.CylinderGeometry(3,3.8,11,8),
+          new THREE.MeshStandardMaterial({color:0xc2c9ca,metalness:.48,roughness:.43}));
+        casing.rotation.z=.62;
+        pod.add(casing);
+        for (const sign of [-1,1]) {
+          const ring = new THREE.Mesh(new THREE.TorusGeometry(4,.28,5,20),
+            new THREE.MeshBasicMaterial({color:0xffbf55,toneMapped:false}));
+          ring.rotation.set(Math.PI/2,.62,0);
+          ring.position.set(-sign*2.35,sign*3.3,0);
+          pod.add(ring);
+        }
+        const beacon = new THREE.Sprite(new THREE.SpriteMaterial({map:this.textures.nozzleGlow,
+          color:0xffaa44,blending:THREE.AdditiveBlending,transparent:true,opacity:.76,depthWrite:false}));
+        beacon.scale.setScalar(34);
+        pod.add(beacon);
+        this.scene.add(pod);
+        this.signal=pod;
+      }
+      const pos=this.signal.position;
+      const travel = 740 + (beat%5)*170 + this.shipMetrics.boundingRadius*2;
+      pos.set((beat%2 ? -1 : 1)*travel*(beat === 0 ? .025 : .18+.05*(beat%4)),
+        travel*((beat%3)-1)*.095,-travel).applyQuaternion(this.shipQuat).add(this.shipLocalPos);
+      const planet=this.buildPlanetAtmoCtx();
+      if (planet.center && pos.distanceTo(planet.center)<planet.radiusMeters+260) {
+        pos.sub(planet.center).normalize().multiplyScalar(planet.radiusMeters+260).add(planet.center);
+      }
+      this.signal.visible=true;
+      this.signalPrev.copy(this.shipLocalPos);
+      this.signalAction=complete;
+      this.signalRescue=order==='rescue';
+    } else {
+      const ships=encounter(order,index);
+      if (!ships.length || !this.combatWorld.deploySortie(ships,beat,this.shipLocalPos,this.shipQuat,
+        this.buildPlanetAtmoCtx(),this.shipMetrics.boundingRadius)) return false;
+    }
+    this.sortieUntil=this.elapsed+2.6;
+    this.markActive();
+    return true;
+  }
+
+  private advanceSignal(dt:number) {
+    if (!this.signalAction || !this.signal) return;
+    if (this.hyperspacePhase!=='idle' || this.combatWorld?.isDestroyed()) { this.clearSignal(); return; }
+    this.signal.rotation.y+=.36*dt;
+    this.segment.set(this.signalPrev,this.shipLocalPos);
+    this.signalPrev.copy(this.shipLocalPos);
+    const p=this.signal.position;
+    const reached=this.signalRescue ? p.distanceToSquared(this.shipLocalPos)<=115**2 && this.shipVel.lengthSq()<85**2 :
+      this.segment.closestPointToPoint(p,true,_camOffset).distanceToSquared(p)<=160**2;
+    if (reached) {
+      const done=this.signalAction;
+      this.clearSignal();
+      done();
+    }
+  }
+
+  private signalMarker() {
+    if (!this.signal?.visible) return undefined;
+    const pos=this.signal.position;
+    const p=this.projectTargetWithEdge(pos);
+    return { x:p.edgeX, y:p.edgeY, angle:p.angleDeg, onScreen:p.onScreen,
+      range:Math.round(pos.distanceTo(this.shipLocalPos)), speed:Math.ceil(this.shipVel.length()) };
+  }
+
   public spawnCombatWave(): void {
     if (!this.combatWorld) return;
     // Stage battles cinematically in low orbit above the nearest sunlit planet limb when far out in deep space
@@ -3051,7 +3116,7 @@ export class SpaceEngine {
     this.selectTargetById(`ally:${slot}`);
   }
 
-  /** Applies a new custom 3-axis ship blueprint (or default Éole-X) live in flight. */
+    /** Rebuilds the selected fleet design live in flight. */
   public setShipBlueprint(bp: CustomShipBlueprint): void {
     this.shipBlueprint = bp;
     this.shipMetrics = computeShipMetrics(bp);
@@ -3063,25 +3128,8 @@ export class SpaceEngine {
     const prevPos = oldShip ? oldShip.group.position.clone() : this.shipLocalPos.clone();
     const prevQuat = oldShip ? oldShip.group.quaternion.clone() : this.shipQuat.clone();
 
-    const nextShip =
-      bp.mode === 'custom'
-        ? buildCustomSpacecraft(
-            bp,
-            this.seedInt,
-            this.textures.thrusterPlume,
-            this.maxAnisotropy,
-            this.textures.nozzleGlow,
-            this.isMobile,
-            false,
-          )
-        : buildSpacecraft(
-            DEFAULT_SHIP_CONFIG,
-            this.seedInt,
-            this.textures.thrusterPlume,
-            this.maxAnisotropy,
-            this.textures.nozzleGlow,
-            this.isMobile,
-          );
+    const nextShip = buildCustomSpacecraft(bp, this.seedInt, this.textures.thrusterPlume,
+      this.maxAnisotropy, this.textures.nozzleGlow, this.isMobile, false);
 
     nextShip.group.position.copy(prevPos);
     nextShip.group.quaternion.copy(prevQuat);
@@ -3486,6 +3534,7 @@ export class SpaceEngine {
     }
     if (!dest) return;
 
+    this.clearSignal();
     this.placeShipAtPlanet(dest, 'low-orbit', 62);
     this.throttleLimit = 0.85;
     this.originShifts += 1;
@@ -3496,6 +3545,7 @@ export class SpaceEngine {
   }
 
   public resetToOrigin(): void {
+    this.clearSignal();
     if (this.hyperspacePhase !== 'idle') return;
     this.sectorJumpCount = 0;
     this.throttleLimit = 1.0;
@@ -4352,6 +4402,7 @@ export class SpaceEngine {
       this.stepPhysics(simDt);
     }
 
+    this.advanceSignal(simDt);
     this.updateCamera(dt);
     // CRITICAL: Refresh camera world/inverse matrices IMMEDIATELY so stepCombat AND emitReticleFrame project with exact same-frame matrices!
     this.camera.updateMatrixWorld();
@@ -5476,6 +5527,10 @@ export class SpaceEngine {
       addMetersInPlace(this.floatingOrigin, ox, oy, oz);
       this.shipLocalPos.set(0, 0, 0);
       this.combatWorld?.shiftOrigin(ox, oy, oz);
+      if (this.signal?.visible) {
+        this.signal.position.sub(_camOffset.set(ox,oy,oz));
+        this.signalPrev.sub(_camOffset);
+      }
       this.fleetEscorts?.shiftOrigin(ox, oy, oz);
       for (const vis of this.allyVisuals.values()) {
         if (vis.initialized) {
@@ -5614,7 +5669,7 @@ export class SpaceEngine {
 
     if (this.cameraMode === 'cockpit') {
       this.cinemaBlend = 0;
-      // Adaptive cockpit height framing across default Éole-X and custom 0.5×–2.5× ships
+      // Frame the cockpit according to the active hull.
       targetFov += 10;
       _camOffset
         .set(shakeX * 0.25, this.shipMetrics.cockpitY + shakeY * 0.25, -0.45 * this.shipMetrics.scale)
@@ -5683,9 +5738,12 @@ export class SpaceEngine {
       // rotating the flight vector. Abort the orbit for combat or manual aim.
       const aiming = this.mouseFireLaser || this.keys.has('KeyG') || this.touchInput.fireLaser ||
         this.queuedMissileFire || this.elapsed - this.lastShotTime < 1.65;
-      const canOrbit = this.cinemaEnabled && !this.prefersReducedMotion && !this.xrSessionActive &&
+      if (aiming || this.hyperspacePhase !== 'idle' || this.lastCombatTelemetry?.inCombat) this.sortieUntil=0;
+      const intro = Math.max(0,this.sortieUntil-this.elapsed);
+      const canOrbit = (this.cinemaEnabled || intro>0) && !this.prefersReducedMotion && !this.xrSessionActive &&
         !this.lastCombatTelemetry?.inCombat && !aiming && this.hyperspacePhase === 'idle';
-      const orbitTarget = canOrbit ? THREE.MathUtils.smoothstep(aspect, 0.8, 1.5) : 0;
+      const orbitTarget = canOrbit ? THREE.MathUtils.smoothstep(aspect, 0.8, 1.5) *
+        (this.cinemaEnabled ? 1 : .48*Math.sin(Math.PI*intro/2.6)) : 0;
       this.cinemaBlend = THREE.MathUtils.damp(this.cinemaBlend, orbitTarget, aiming ? 12 : canOrbit ? 1.65 : 5.2, dt);
       const orbit = this.cinemaBlend;
       const arc = orbit * (0.89 + 0.12 * Math.sin(this.elapsed * 0.16));
@@ -6029,6 +6087,7 @@ export class SpaceEngine {
       coordsCompact: formatCoordsCompact(shipAbsCoords),
       localOffset: formatLocalOffset(shipAbsCoords),
       sectorJumpCount: this.sectorJumpCount,
+      missionMarker: this.signalMarker(),
       originShifts: this.originShifts,
       audioEnabled: this.audio.isEnabled(),
       musicVolume: this.audio.getMusicVolume(),
@@ -6372,7 +6431,6 @@ export class SpaceEngine {
         this.allyVisuals.set(peer.slot, vis);
       }
 
-      // ALWAYS render remote players as real 3D spacecraft (custom sculpted ship OR real Éole-X) — never blue cones!
       const desiredCode =
         typeof peer.shipCode === 'string' &&
         (/^5\d{129}$/.test(peer.shipCode) ||
@@ -6389,31 +6447,9 @@ export class SpaceEngine {
           vis.assembly = null;
         }
         vis.shipCode = desiredCode;
-        if (desiredCode !== '0') {
-          const decoded = decodeShipCode(desiredCode);
-          vis.assembly = buildCustomSpacecraft(
-            decoded,
-            this.seedInt + peer.slot * 97,
-            this.textures.thrusterPlume,
-            this.maxAnisotropy,
-            this.textures.nozzleGlow,
-            true,
-            true, // lightweight mode: zero extra PBR canvas textures per ally
-          );
-        } else {
-          vis.assembly = buildSpacecraft(
-            {
-              ...DEFAULT_SHIP_CONFIG,
-              accentColor: peer.colorHex,
-              cruiseThrusterColor: peer.colorHex,
-            },
-            this.seedInt + peer.slot * 97,
-            this.textures.thrusterPlume,
-            this.maxAnisotropy,
-            this.textures.nozzleGlow,
-            true,
-          );
-        }
+        vis.assembly = buildCustomSpacecraft(decodeShipCode(desiredCode),
+          this.seedInt + peer.slot * 97, this.textures.thrusterPlume, this.maxAnisotropy,
+          this.textures.nozzleGlow, true, true);
         vis.group.add(vis.assembly.group);
       }
 
@@ -6569,6 +6605,15 @@ export class SpaceEngine {
     this.audio.dispose();
     this.playerShieldRig?.dispose();
     this.fleetEscorts?.dispose();
+    this.clearSignal();
+    this.signal?.traverse(obj => {
+      if (obj instanceof THREE.Mesh || obj instanceof THREE.Sprite) {
+        if (obj instanceof THREE.Mesh) obj.geometry.dispose();
+        obj.material.dispose();
+      }
+    });
+    this.signal?.removeFromParent();
+    this.signal=null;
     this.combatWorld?.dispose();
     this.hyperspaceFx?.dispose();
     this.systemManager?.dispose();

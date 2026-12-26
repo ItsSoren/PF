@@ -17,12 +17,15 @@
  */
 
 import type { IntVec3 } from './coordinates';
+import { readCampaign, type Campaign } from './campaign';
+import { clampModule, SHIP_MODULE_ORDER, type ShipModule } from './shipModules';
 import type { ShipClassId } from './enemyShipGenerator';
 import type { SectorControlState } from './starSystemGenerator';
 import {
   createDefaultFleet,
   createStarterCargo,
   createStarterUpgrades,
+  restoredShipName,
   inferShipClassFromBlueprint,
   LOCAL_PROGRESSION_KEY,
   MAX_FLEET_SLOTS,
@@ -121,6 +124,7 @@ export interface ProgressionState {
   wrecksLooted: number;
   asteroidsMined: number;
   discoveredSystems: number;
+  campaign?: Campaign;
   unlockedPlans?: string[];
   captainXp?: Record<string, number>;
   enemyAlert?: number;
@@ -139,6 +143,8 @@ export interface GameState {
 export interface SerializedFleetShip {
   id: string;
   name: string;
+  modules?: ShipModule[];
+  masks?: string[];
   code: string;
   shipClass: ShipClassId;
   status: FleetShipStatus;
@@ -405,13 +411,36 @@ function sanitizeFleet(
     let normalizedCode = entry.code;
     try {
       bp = decodeShipCode(entry.code);
-      normalizedCode = entry.code === '0' ? '0' : encodeShipCode(bp);
+      normalizedCode = encodeShipCode(bp);
     } catch {
       warnings.push(`Plan de vaisseau réparé (${cleanId})`);
       bp = decodeShipCode('0');
-      normalizedCode = '0';
+      normalizedCode = encodeShipCode(bp);
     }
-    const name = sanitizeString(entry.name, 24, bp.presetName || `Vaisseau ${ships.length + 1}`);
+    const source = isRecord(entry.blueprint) ? entry.blueprint : entry;
+    const modules = source.modules;
+    if (Array.isArray(modules)) {
+      bp.modules = modules.slice(0,64).flatMap(m => {
+        if (!isRecord(m) || !SHIP_MODULE_ORDER.includes(m.kind as ShipModule['kind'])) return [];
+        return [clampModule({
+          id: sanitizeString(m.id,64,'mod'), kind:m.kind as ShipModule['kind'],
+          label:sanitizeString(m.label,48,'Module'), mirrorX:m.mirrorX === true,
+          color:typeof m.color === 'string' && /^#[0-9a-f]{6}$/i.test(m.color) ? m.color : '#8192aa',
+          x:Number(m.x), y:Number(m.y), z:Number(m.z), sx:Number(m.sx), sy:Number(m.sy), sz:Number(m.sz),
+        })];
+      });
+    }
+    // Local saves preserve the exact editable grid. Relay packets stay 24/12 wide.
+    const masks = Array.isArray(entry.masks) ? entry.masks : [source.top,source.side,source.front];
+    const side = Math.sqrt(masks[0]?.length ?? 0);
+    if (masks.length === 3 && Number.isInteger(side) && side >= 24 && side <= 36 &&
+        masks.every(m => m?.length === side*side && (Array.isArray(m) ||
+          (typeof m === 'string' && /^[01]+$/.test(m))))) {
+      const exact = { ...bp, gridSize:side };
+      [exact.top,exact.side,exact.front] = masks.map(m => Array.from(m as unknown[], v => v === true || v === '1'));
+      if (encodeShipCode(exact) === normalizedCode) bp = exact;
+    }
+    const name = restoredShipName(sanitizeString(entry.name, 24, bp.presetName), bp);
     bp.presetName = name;
 
     const shipClass: ShipClassId =
@@ -674,6 +703,7 @@ function sanitizeProgression(raw: unknown, sectors: SectorsState): ProgressionSt
     raw.enemyAlert !== undefined ? clampInt(raw.enemyAlert, 0, 100, 0) : undefined;
   return {
     upgrades: sanitizeUpgrades(raw.upgrades),
+    campaign: readCampaign(raw.campaign),
     kills: clampInt(raw.kills, 0, MAX_STAT_COUNT, 0),
     wrecksLooted: clampInt(raw.wrecksLooted, 0, MAX_STAT_COUNT, 0),
     asteroidsMined: clampInt(raw.asteroidsMined, 0, MAX_STAT_COUNT, 0),
@@ -894,6 +924,8 @@ export function serializeGameState(state: GameState, now?: number): SerializedGa
         id: s.id.slice(0, 32),
         name: s.name.slice(0, 24),
         code: s.code,
+        modules: s.blueprint.modules,
+        masks: [s.blueprint.top,s.blueprint.side,s.blueprint.front].map(g => g.map(v => v ? '1' : '0').join('')),
         shipClass: s.shipClass,
         status: s.status,
         hullPct: clampInt(s.hullPct, 0, 100, 100),

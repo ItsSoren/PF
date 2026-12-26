@@ -10,7 +10,6 @@
 import {
   computeFactionShipCombatProfile,
   ENEMY_FACTIONS,
-  generateFactionShipSpec,
   SHIP_CLASSES,
   SHIP_CLASS_ORDER,
   type GeneratedShipCombatProfile,
@@ -32,6 +31,7 @@ import {
 import type { GameState } from './gameState';
 import { hashInt, hashString } from './hash';
 import { encodeShipCode } from './shipBlueprint';
+import { productionShip } from './fleetDesigns';
 import { createFullSubsystems } from './shipSubsystems';
 
 export interface FleetCaptain {
@@ -778,15 +778,15 @@ export function hullLimit(id: ShipClassId) {
 }
 
 export function fitsHull(id: ShipClassId, bp: FleetShipEntry['blueprint']) {
-  return Number.isFinite(bp.scale) && bp.scale <= hullLimit(id) &&
-    (!bp.isCarrier || SHIP_CLASSES[id].isCarrier) &&
-    (bp.mode === 'custom' || id === 'fighter');
+  return Number.isFinite(bp.scale) && bp.scale >= 0.5 && bp.scale <= hullLimit(id) &&
+    (!bp.isCarrier || SHIP_CLASSES[id].isCarrier);
 }
 
 export function buyFleetShip(
   state: GameState,
   shipClass: ShipClassId,
   customSeed?: number,
+  modelIndex = 0,
 ): FleetActionResult {
   const plan = requiredHullPlan(shipClass);
   if (plan && !state.progression.unlockedPlans?.includes(plan)) {
@@ -820,24 +820,16 @@ export function buyFleetShip(
       ? hashInt(customSeed)
       : hashInt(universeHash ^ (nextCounter * 2654435761) ^ (classIndex * 40503));
 
-  const spec = generateFactionShipSpec('rebels', shipClass, seed);
+  const blueprint = productionShip(shipClass, modelIndex);
   const id = `reb-${shipClass}-${nextCounter}-${(seed & 0xffff).toString(16)}`;
   const existingNames = new Set(state.fleet.ships.map((s) => s.name));
   const shipName = (
-    existingNames.has(spec.displayName)
-      ? `${spec.displayName} ${nextCounter}`
-      : spec.displayName
+    existingNames.has(blueprint.presetName)
+      ? `${blueprint.presetName} ${nextCounter}`
+      : blueprint.presetName
   ).slice(0, 24);
 
-  // Factory finishes keep combat roles readable at a distance.
-  const finish = shipClass === 'cruiser'
-    ? { primaryColor: '#253448', armorColor: '#acbbc4', accentColor: '#ffac50', liveryPattern: 2, hullLights: 15, finStyle: 5, finish: 2 }
-    : shipClass === 'fighter'
-    ? { primaryColor: '#dce4ec', armorColor: '#293951', accentColor: '#11cce8', liveryPattern: 4, finish: 1 }
-    : spec.classSpec.isCapital
-    ? { primaryColor: '#202937', armorColor: '#586677', accentColor: '#ff5b42', liveryPattern: 3, hullLights: 14, finish: 2 }
-    : { primaryColor: '#566e82', armorColor: '#ced6d8', accentColor: '#f68b39', liveryPattern: 1 };
-  const blueprint = { ...spec.blueprint, ...finish, presetName: shipName };
+  blueprint.presetName = shipName;
   const code = encodeShipCode(blueprint);
 
   const cp = computeCommandPoints(state);

@@ -185,7 +185,10 @@ import {
   tickCruiserCall,
   tickShipTransfer,
 } from './fleetOps';
+import { MISSIONS, stages, setMission, recordOrder, recordVictory, reward, encounter } from './campaign';
+import { DESIGNS } from './fleetDesigns';
 import {
+  analyzeVoxelConnectivity, decodeShipCode, encodeCloudShipCode,
   cloneBlueprint,
   computeShipMetrics,
   encodeShipCode,
@@ -252,7 +255,7 @@ test('crée un état de jeu par défaut en version 5 avec flotte, ressources, se
   assertEqual(state.savedAt, 1_700_000_000_000, 'horodatage initial');
   assertEqual(state.fleet.unlockedSlots, 2, 'emplacements initiaux');
   assertEqual(state.fleet.ships.length, 2, 'vaisseaux de départ');
-  assertEqual(state.fleet.activeId, 'slot-eolex', 'vaisseau actif par défaut');
+  assertEqual(state.fleet.activeId, 'slot-starter', 'vaisseau actif par défaut');
   assertEqual(state.fleet.formation, 'wedge', 'formation par défaut');
   assertEqual(state.fleet.spacing, 'medium', 'distance de formation par défaut');
   assertEqual(state.resources.credits, 180, 'crédits initiaux');
@@ -265,6 +268,68 @@ test('crée un état de jeu par défaut en version 5 avec flotte, ressources, se
   assertEqual(view.cargo, state.resources, 'vue progression -> ressources');
   assertEqual(view.fleet, state.fleet, 'vue progression -> flotte');
 });
+
+test('chaque modèle de série est éditable, connexe et stable après sauvegarde', () => {
+  const layouts = new Set<string>();
+  for (const list of Object.values(DESIGNS)) for (const ship of list) {
+    const code = encodeShipCode(ship);
+    const reloaded = decodeShipCode(code);
+    assert(analyzeVoxelConnectivity(ship).isValid, ship.presetName);
+    assertEqual(encodeShipCode(reloaded),code,'restauration du plan');
+    assertEqual(computeShipMetrics(reloaded).voxels,computeShipMetrics(ship).voxels,'volume');
+    assertEqual(computeShipMetrics(reloaded).isCarrier,computeShipMetrics(ship).isCarrier,'baies');
+    assertEqual(encodeCloudShipCode(ship).length,130,'relais');
+    layouts.add(JSON.stringify(ship.top));
+  }
+  assertEqual(layouts.size,17,'silhouettes distinctes');
+  assertEqual(encodeShipCode(decodeShipCode('0')),encodeShipCode(DESIGNS.fighter[0]),'ancien code');
+});
+
+test('deux itinéraires de campagne avec reprise, contrôle des cibles et prime unique', () => {
+  const storage=new MemoryStorage();
+  assertEqual(MISSIONS.length,40,'opérations');
+  for (const alternate of [false,true]) {
+    let state=createDefaultGameState(undefined,1000);
+    for(let i=0;i<MISSIONS.length;i++) {
+      const credits=state.resources.credits;
+      state=setMission(state,true,alternate);
+      const c=state.progression.campaign!;
+      assertEqual(c.index,i,'ordre');
+      for(const [kind,n] of stages(c)) {
+        const patrol=encounter(kind,i);
+        assertEqual(recordOrder(state,kind==='jump'?'scan':'jump'),state,'ignorer action hors objectif');
+        if (kind==='carrier') assertEqual(recordVictory(state,'cruiser'),state,'mauvaise classe');
+        for(let j=0;j<n;j++){
+          state=patrol.length && kind!=='wreck' ? recordVictory(state,patrol[0]) : recordOrder(state,kind);
+        }
+        const checkpoint=state.progression.campaign;
+        assert(saveGameState(state,storage,1001),'sauvegarde');
+        state=loadGameState(storage);
+        assert(checkpoint && state.progression.campaign,'état de campagne sauvegardé');
+        for (const key of Object.keys(checkpoint) as Array<keyof typeof checkpoint>) {
+          assertEqual(state.progression.campaign[key],checkpoint[key],'reprise '+key);
+        }
+      }
+      assertEqual(state.resources.credits,credits+reward(i),'prime');
+      assertEqual(recordOrder(state,'jump'),state,'pas de double récompense');
+    }
+    assertEqual(state.progression.campaign?.choices,alternate?255:0,'choix mémorisés');
+    assertEqual(setMission(state,true),state,'fin de campagne');
+  }
+});
+test('les modules personnalisés survivent à la sauvegarde locale',()=>{
+  const storage = new MemoryStorage();
+  const state=createDefaultGameState(undefined,123);
+  const bp=state.fleet.ships[0].blueprint;
+  bp.modules=[createShipModule('armor',1,{mirrorX:true,color:'#123456'})];
+  assert(saveGameState(state,storage),'enregistrement');
+  const saved=loadGameState(storage).fleet.ships[0].blueprint.modules;
+  assert(saved?.length===1,'module restauré');
+  for(const key of Object.keys(bp.modules[0]) as Array<keyof typeof saved[0]>) {
+    assertEqual(saved[0][key],bp.modules[0][key],'module '+key);
+  }
+});
+
 
 // 2. Round-trip save & load
 test('sauvegarde et recharge fidèlement la flotte, les ressources, les secteurs et la progression', () => {
@@ -761,7 +826,7 @@ test('calcule les points de commandement selon la progression et gère achat, ve
   );
 
   // Refuses selling the last remaining ship
-  const sellSecond = sellFleetShip(reloaded, 'slot-eolex');
+  const sellSecond = sellFleetShip(reloaded, 'slot-starter');
   assert(sellSecond.ok, 'vente avant-dernier vaisseau OK');
   const sellLast = sellFleetShip(sellSecond.state, frig.id);
   assert(!sellLast.ok, 'interdiction de vendre le dernier vaisseau');
