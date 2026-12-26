@@ -5,7 +5,7 @@
  * - Renders the 20-second quantum beacon ring during cruiser call charge
  * - Renders the dramatic hyperspace exit flash, expanding shockwave torus & warp streaks
  *
- * Reuses existing ship builders (`buildCustomSpacecraft` / `buildSpacecraft`).
+ * Renders the fleet from the same editable plans as the studio.
  * Zero Math.random() anywhere (per REGLES.md).
  */
 
@@ -18,9 +18,8 @@ import {
   stepEscortKinematics,
 } from './fleetOps';
 import type { CustomShipBlueprint } from './shipBlueprint';
-import { buildSpacecraft, type SpacecraftAssembly } from './shipBuilder';
+import type { SpacecraftAssembly } from './shipBuilder';
 import type { SpaceTextureSet } from './textures';
-import { DEFAULT_SHIP_CONFIG } from './types';
 
 export interface EscortShipDescriptor {
   shipId: string;
@@ -60,7 +59,7 @@ const _worldUp = new THREE.Vector3(0, 1, 0);
 const _dirScratch = new THREE.Vector3();
 
 function blueprintSignature(bp: CustomShipBlueprint): string {
-  return `${bp.mode}:${bp.presetName}:${bp.gridSize}:${bp.primaryColor}:${bp.scale}:${bp.detailSeed}`;
+  return JSON.stringify(bp);
 }
 
 export class FleetEscortVisuals {
@@ -282,25 +281,8 @@ export class FleetEscortVisuals {
   }
 
   private buildAssembly(bp: CustomShipBlueprint, salt: number): SpacecraftAssembly {
-    if (bp.mode === 'custom') {
-      return buildCustomSpacecraft(
-        bp,
-        (this.seedInt ^ salt) >>> 0,
-        this.textures.thrusterPlume,
-        this.maxAnisotropy,
-        this.textures.nozzleGlow,
-        this.isMobile,
-        false,
-      );
-    }
-    return buildSpacecraft(
-      DEFAULT_SHIP_CONFIG,
-      (this.seedInt ^ salt) >>> 0,
-      this.textures.thrusterPlume,
-      this.maxAnisotropy,
-      this.textures.nozzleGlow,
-      this.isMobile,
-    );
+    return buildCustomSpacecraft(bp, (this.seedInt ^ salt) >>> 0, this.textures.thrusterPlume,
+      this.maxAnisotropy, this.textures.nozzleGlow, this.isMobile, true);
   }
 
   /**

@@ -558,7 +558,11 @@ export function ShipStudioModal({
     wasOpenRef.current = open;
   }, [open, initialBlueprint, chassis]);
 
-  const metrics = useMemo(() => computeShipMetrics(draft), [draft]);
+  const [hardware,setHardware] = useState<{draft:CustomShipBlueprint; blasterCount:number; turretCount:number} | null>(null);
+  const metrics = useMemo(() => {
+    const m=computeShipMetrics(draft);
+    return hardware?.draft===draft ? {...m,blasterCount:hardware.blasterCount,turretCount:hardware.turretCount} : m;
+  }, [draft,hardware]);
   const buildStats = useMemo(
     () => computeShipBuildStats(draft, metrics, draft.modules),
     [draft, metrics],
@@ -1167,6 +1171,7 @@ export function ShipStudioModal({
           maxAnisoRef.current, tex.nozzleGlow, false, false);
         holder.add(asm.group);
         activeAssemblyRef.current = asm;
+        setHardware({draft,blasterCount:asm.weaponHardpoints?.length ?? 0,turretCount:asm.turretGroups?.length ?? 0});
         const m = computeShipMetrics(draft);
         const diag = Math.hypot(m.widthMeters, m.heightMeters, m.lengthMeters);
         orbitRef.current.dist = Math.max(10, Math.min(1100, Math.max(15.5, diag * 1.18)));

@@ -3,7 +3,7 @@
 
 ## 26 décembre 2026
 
-### Les voix du Silence · [Plan de production](CAMPAGNE.md)
+### [924d944](https://github.com/ItsSoren/PF/commit/924d944) · Les voix du Silence · [Plan de production](CAMPAGNE.md)
 
 - La touche 0 ouvre les ordres. Quarante opérations en huit actes, deux itinéraires possibles à chaque embranchement. Les objectifs utilisent les événements du jeu. Le compteur de vol actif est local au navigateur et exclut les menus. Le temps de jeu total reste à mesurer.
 - Au chantier, 17 modèles répartis en huit classes. Au hangar, retouche du modèle ou construction à partir d'une quille. Les modules et les grilles détaillées restent dans la sauvegarde locale. Le réseau conserve son format compact, sans les modules individuels.
