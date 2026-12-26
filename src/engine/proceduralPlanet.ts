@@ -274,9 +274,10 @@ void main() {
 
   float sunDot = dot(N, L);
   float day = smoothstep(-0.22, 0.36, sunDot);
-  float twilight = exp(-pow((sunDot + 0.03) * 4.5, 2.0));
+  float dusk = (sunDot + 0.03) * 4.5;
+  float twilight = exp(-dusk * dusk);
 
-  vec3 col = mix(uColor, uSunsetColor, clamp(twilight * 0.46 + mieGlare * 0.28, 0.0, 1.0));
+  vec3 col = mix(uColor, uSunsetColor, clamp(twilight * 0.76 + mieGlare * 0.28, 0.0, 1.0));
   float alpha = rayleigh * (0.012 + 0.988 * day + mieGlare * 0.22) * uIntensity;
   // Subtle dither removes 8-bit gradient banding along thin atmospheric horizon
   float dither = (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) * (0.5 / 255.0);
@@ -304,7 +305,8 @@ void main() {
 
   float sunDot = dot(N, normalize(uSunDir));
   float day = smoothstep(-0.20, 0.40, sunDot);
-  float twilight = exp(-pow((sunDot + 0.02) * 4.6, 2.0));
+  float dusk = (sunDot + 0.02) * 4.6;
+  float twilight = exp(-dusk * dusk);
 
   vec3 col = mix(uColor, uSunsetColor, twilight * 0.38);
   float alpha = fresnel * (0.015 + 0.985 * day) * uIntensity;

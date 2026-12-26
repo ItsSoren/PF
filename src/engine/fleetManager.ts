@@ -768,11 +768,30 @@ export function renameFleetShip(state: GameState, shipId: string, rawName: strin
  * Purchases a deterministic Rebel ship from the shipyard, spending resources
  * and placing it into an open hangar bay.
  */
+export function requiredHullPlan(id: ShipClassId): string | null {
+  if (id === 'fighter') return null;
+  return id === 'destroyer' ? 'plan_cruiser' : 'plan_' + id;
+}
+
+export function hullLimit(id: ShipClassId) {
+  return SHIP_CLASSES[id].scaleRange[1];
+}
+
+export function fitsHull(id: ShipClassId, bp: FleetShipEntry['blueprint']) {
+  return Number.isFinite(bp.scale) && bp.scale <= hullLimit(id) &&
+    (!bp.isCarrier || SHIP_CLASSES[id].isCarrier) &&
+    (bp.mode === 'custom' || id === 'fighter');
+}
+
 export function buyFleetShip(
   state: GameState,
   shipClass: ShipClassId,
   customSeed?: number,
 ): FleetActionResult {
+  const plan = requiredHullPlan(shipClass);
+  if (plan && !state.progression.unlockedPlans?.includes(plan)) {
+    return { state, ok: false, error: 'Débloquez le plan dans l’atelier avant la construction.' };
+  }
   if (state.fleet.ships.length >= state.fleet.unlockedSlots) {
     const canUnlockMore = state.fleet.unlockedSlots < MAX_FLEET_SLOTS;
     return {
@@ -810,7 +829,15 @@ export function buyFleetShip(
       : spec.displayName
   ).slice(0, 24);
 
-  const blueprint = { ...spec.blueprint, presetName: shipName };
+  // Factory finishes keep combat roles readable at a distance.
+  const finish = shipClass === 'cruiser'
+    ? { primaryColor: '#253448', armorColor: '#acbbc4', accentColor: '#ffac50', liveryPattern: 2, hullLights: 15, finStyle: 5, finish: 2 }
+    : shipClass === 'fighter'
+    ? { primaryColor: '#dce4ec', armorColor: '#293951', accentColor: '#11cce8', liveryPattern: 4, finish: 1 }
+    : spec.classSpec.isCapital
+    ? { primaryColor: '#202937', armorColor: '#586677', accentColor: '#ff5b42', liveryPattern: 3, hullLights: 14, finish: 2 }
+    : { primaryColor: '#566e82', armorColor: '#ced6d8', accentColor: '#f68b39', liveryPattern: 1 };
+  const blueprint = { ...spec.blueprint, ...finish, presetName: shipName };
   const code = encodeShipCode(blueprint);
 
   const cp = computeCommandPoints(state);

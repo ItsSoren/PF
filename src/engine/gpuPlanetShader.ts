@@ -556,14 +556,21 @@ void main() {
       emissiveLava = vec3(1.10, 0.34, 0.08) * hotJet * mix(0.16, 0.62, smoothstep(0.12, -0.35, dot(N, L)));
     }
 
-    float stormD = length(vec3((dir.x - 0.62) * 1.15, (dir.y + 0.22) * 2.35, (dir.z - 0.74) * 1.15));
-    float stormMask = smoothstep(0.32, 0.05, stormD + s2 * 0.05);
+    // A stable latitude and longitude per giant. Reuse the jet noise for the eye wall.
+    vec3 pole = normalize(vec3(fract(seedOff.x) - 0.5, 0.12 + fract(seedOff.y) * 0.14, fract(seedOff.z) - 0.5));
+    pole.y *= fract(seedOff.x * 2.3) < 0.5 ? -1.0 : 1.0;
+    float stormD = length((dir - pole) * vec3(1.05, 2.15, 1.05));
+    float arc = stormD + (s2 - 0.5) * 0.046 + eddy * 0.014;
+    float stormMask = 1.0 - smoothstep(0.19, 0.32, arc);
     vec3 stormCol = (uPaletteVariant > 0.5 && uPaletteVariant < 1.5) ? vec3(0.74, 0.88, 0.96)
                   : (uPaletteVariant > 2.5 && uPaletteVariant < 3.5) ? vec3(0.12, 0.34, 0.62)
                   : (uPaletteVariant > 3.5 && uPaletteVariant < 4.5) ? vec3(0.86, 0.68, 0.44)
                   : (uPaletteVariant > 4.5) ? vec3(0.96, 0.48, 0.16)
                   : vec3(0.76, 0.24, 0.12);
-    albedo = mix(albedo, stormCol, stormMask * 0.82);
+    float eye = 1.0 - smoothstep(0.025, 0.085, arc);
+    float wall = smoothstep(0.04, 0.09, arc) * (1.0 - smoothstep(0.10, 0.16, arc));
+    stormCol = mix(stormCol, vec3(1.0, 0.91, 0.78), wall * 0.52);
+    albedo = mix(albedo, stormCol * (0.82 + 0.32 * b2 - 0.55 * eye), stormMask * 0.90);
     bumpStrength = 0.0;
   } else {
     // --- SOLID WORLD (progressive detail from far orbit to surface, natural non-oversharpened relief) ---
@@ -634,8 +641,11 @@ void main() {
         isOcean = 1.0;
         massifMask = 0.0;
         float depth = clamp(-raw * 5.2, 0.0, 1.0);
-        float shallow = smoothstep(0.18, 0.0, depth + midTex * 0.05) * 0.52;
-        float foam = smoothstep(0.014, 0.0, depth) * mix(0.22, 0.78, 0.5 + 0.5 * vnoise(dir * 190.0 - vec3(uTime * 0.16))) * 0.28;
+        float shallow = 1.0 - smoothstep(0.02, 0.34, depth + midTex * 0.045);
+        float foam = 0.0;
+        if (depth < 0.018 && midDetail > 0.01) {
+          foam = (1.0 - smoothstep(0.0, 0.018, depth)) * (0.13 + 0.09 * vnoise(dir * 190.0 - vec3(uTime * 0.16))) * midDetail;
+        }
         // Rich midnight-blue deep oceans with subtle cyan coastal shelves
         vec3 deepCol = uPaletteVariant < 0.5 ? vec3(0.006, 0.018, 0.068)
                      : uPaletteVariant < 1.5 ? vec3(0.006, 0.028, 0.074)
@@ -649,7 +659,8 @@ void main() {
                       : uPaletteVariant < 3.5 ? vec3(0.062, 0.065, 0.185)
                       : uPaletteVariant < 4.5 ? vec3(0.018, 0.145, 0.145)
                       : vec3(0.022, 0.115, 0.190);
-        albedo = mix(deepCol, shelfCol, shallow);
+        albedo = mix(deepCol, shelfCol, shallow * 0.84);
+        albedo = mix(albedo, shelfCol * vec3(1.45, 2.45, 1.62), (1.0 - smoothstep(0.0, 0.095, depth)) * 0.72);
         albedo = mix(albedo, vec3(0.54, 0.68, 0.76), foam);
         bumpStrength = 0.26;
       } else {
@@ -778,8 +789,8 @@ void main() {
     } else if (uBiome < 2.5) {
       // --- ICY WORLD: clean contrast, deep glacial sapphire fractures, slate-blue ice plains ---
       float crevMain = ridged3(warpedDir * 6.8 + seedOff * 1.5);
-      float deepCrev = smoothstep(0.28, 0.03, crevMain);
-      float subCrev = quality > 0.35 ? smoothstep(0.20, 0.02, ridged3(dir * 16.0 - seedOff * 1.2)) : 0.0;
+      float deepCrev = 1.0 - smoothstep(0.03, 0.28, crevMain);
+      float subCrev = quality > 0.35 ? 1.0 - smoothstep(0.02, 0.20, ridged3(dir * 16.0 - seedOff * 1.2)) : 0.0;
       float ridgesIce = smoothstep(0.52, 0.88, ridged3(dir * 14.5 + seedOff * 0.9));
       float darkExposure = smoothstep(0.54, 0.78, fbm2(warpedDir * 4.4 - seedOff * 1.3));
       massifMask = clamp(0.32 + deepCrev * 0.68 + ridgesIce * 0.42, 0.0, 1.0);
@@ -819,7 +830,9 @@ void main() {
       reliefAO = mix(0.75, 1.05, 1.0 - deepCrev * 0.50 - subCrev * 0.20);
       bumpStrength = 1.12;
       // Glacial subsurface scattering mask: strongest in pure ice, fractured crevasse rims & pressure ridges
-      float crevRim = smoothstep(0.02, 0.26, crevMain) * smoothstep(0.52, 0.18, crevMain);
+      float crevRim = smoothstep(0.12, 0.25, crevMain) * (1.0 - smoothstep(0.25, 0.40, crevMain));
+      albedo = mix(albedo, frostCrest, crevRim * 0.34);
+      albedo *= 1.0 - deepCrev * deepCrev * 0.32;
       iceSssMask = clamp((1.0 - darkExposure * 0.68) * (0.64 + ridgesIce * 0.26 + crevRim * 0.34), 0.18, 1.0);
       iceThinness = clamp(0.28 + ridgesIce * 0.48 + crevRim * 0.52 + subCrev * 0.25, 0.0, 1.0);
     } else {
@@ -841,7 +854,9 @@ void main() {
       albedo = mix(canyonFloor, dustLow, smoothstep(0.12, 0.38, desertHeight));
       albedo = mix(albedo, plateauCol, smoothstep(0.44, 0.64, desertHeight) * 0.85);
       albedo = mix(albedo, massifCol, smoothstep(0.68, 0.92, desertHeight) * 0.72);
-      albedo *= mix(0.91, 1.09, strata * (0.35 + 0.65 * massifMask));
+      float salt = smoothstep(0.21, 0.29, desertHeight) * (1.0 - smoothstep(0.30, 0.38, desertHeight));
+      albedo = mix(albedo, vec3(0.76, 0.55, 0.36), salt * smoothstep(0.24, 0.65, macroTex + 0.35) * 0.55);
+      albedo *= mix(0.85, 1.14, strata * (0.35 + 0.65 * massifMask));
       albedo = mix(albedo, vec3(0.70, 0.60, 0.54), polar * 0.36);
 
       if (closeDetail > 0.06) {
@@ -909,7 +924,8 @@ void main() {
       }
     } else {
       vec3 tanGrad = vec3(0.0);
-      if (quality > 0.15 || midDetail > 0.04) {
+      float reliefWeight = smoothstep(0.04, lowDetail > 0.5 ? 0.86 : 0.40, midDetail);
+      if (reliefWeight > 0.0 && (lowDetail < 0.5 || midDetail > 0.18)) {
         float eps = mix(0.0075, 0.0016, clamp(closeDetail * 0.7 + ultraDetail * 0.3, 0.0, 1.0));
         float detailMix = clamp(closeDetail * 0.65 + ultraDetail * 0.55, 0.0, 1.0);
         float h0 = evalReliefHeight(dir, warpedDir, seedOff, uBiome, massifMask, detailMix, lowDetail);
@@ -919,7 +935,7 @@ void main() {
 
         vec3 g3 = vec3(hx - h0, hy - h0, hz - h0) / eps;
         float slopeScale = (0.0072 + 0.0105 * midDetail + 0.0085 * closeDetail) * bumpStrength * orbitalRelief;
-        tanGrad = mRot * (g3 * slopeScale);
+        tanGrad = mRot * (g3 * slopeScale * reliefWeight);
       }
 
       // Add crisp world-meter analytical micro-relief normals (zero finite-difference overhead, sharp down to 16m!)
@@ -971,7 +987,8 @@ void main() {
   float diff = mix(wrapped * wrapped * 0.85, lambert, 0.68) * dayShadow * castShadow;
 
   float hasAtmo = clamp(uHasAtmo, 0.0, 1.0);
-  float twilight = exp(-pow((geomNdl + 0.01) * 4.6, 2.0)) * hasAtmo;
+  float dusk = (geomNdl + 0.01) * 4.6;
+  float twilight = exp(-dusk * dusk) * hasAtmo;
   vec3 sunsetTint = mix(vec3(0.95, 0.16, 0.025), vec3(1.0, 0.36, 0.07), smoothstep(-0.12, 0.12, geomNdl)) * twilight * 0.44;
 
   vec3 H = normalize(L + V);
@@ -1031,10 +1048,11 @@ void main() {
   float grazingHaze = smoothstep(0.0, 0.85, 1.0 - clamp(dot(N, V), 0.0, 1.0));
   float dayLitEnv = smoothstep(-0.18, 0.42, geomNdl);
   vec3 hazeTint = mix(uAtmoColor * 0.48 + vec3(0.014, 0.020, 0.032), uAtmoColor * 0.92 + sunsetTint * 0.38, dayLitEnv);
-  float aerialAmount = hasAtmo * clamp(grazingHaze * (0.20 + 0.24 * farHazeMask) + farHazeMask * 0.12, 0.0, 0.48) * dayLitEnv;
+  float aerialAmount = hasAtmo * (grazingHaze * grazingHaze * (0.19 + 0.19 * farHazeMask) + farHazeMask * 0.046) * dayLitEnv;
 
   // Atmospheric horizon veil strictly on planets that have an atmosphere
   vec3 limbHaze = uAtmoColor * (fresnel * 0.34 + softFresnel * 0.10 * farHazeMask) * smoothstep(-0.20, 0.42, geomNdl) * hasAtmo;
+  limbHaze += sunsetTint * softFresnel * 0.52 * castShadow;
 
   vec3 col = ambient + direct + skyReflect + iceSss + linLava;
   col = mix(col, hazeTint * (0.14 + 0.86 * dayLitEnv), aerialAmount) + limbHaze;
@@ -1173,7 +1191,8 @@ void main() {
 
   float sunDot = dot(N, L);
   float lit = smoothstep(-0.16, 0.34, sunDot);
-  float twilight = exp(-pow((sunDot + 0.01) * 4.6, 2.0));
+  float dusk = (sunDot + 0.01) * 4.6;
+  float twilight = exp(-dusk * dusk);
 
   // Physically-inspired Cloud Subsurface Scattering (Beer-Lambert transmittance + powder + dual-lobe HG)
   float opticalDepth = smoothstep(0.52, 0.84, density);

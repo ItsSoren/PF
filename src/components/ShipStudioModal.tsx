@@ -66,7 +66,6 @@ import {
   SHIP_GRID,
   type ShipPresetKey,
   SHIP_PRESETS,
-  SHIP_SCALE_MAX,
   SHIP_SCALE_MIN,
   SHIP_SCALE_STEP,
   type ShipViewAxis,
@@ -81,8 +80,11 @@ import { DEFAULT_SHIP_CONFIG } from '../engine/types';
 import { useViewportMode } from '../hooks/useViewportMode';
 import { tapProps } from '../utils/tap';
 
+import { fitsHull, hullLimit } from '../engine/fleetManager';
+import { SHIP_CLASSES } from '../engine/enemyShipGenerator';
 interface ShipStudioModalProps {
   open: boolean;
+  chassis: ShipClassId;
   initialBlueprint: CustomShipBlueprint;
   onClose: () => void;
   onApply: (blueprint: CustomShipBlueprint, shipCode: string) => void;
@@ -490,6 +492,7 @@ function ColorCard({ title, ariaLabel, value, onChange }: ColorCardProps) {
 
 export function ShipStudioModal({
   open,
+  chassis,
   initialBlueprint,
   onClose,
   onApply,
@@ -540,6 +543,7 @@ export function ShipStudioModal({
   // Only initialize draft when opening the hangar (never wipe active unsaved edits on parent re-renders)
   useEffect(() => {
     if (open && !wasOpenRef.current) {
+      setGenClass(chassis);
       const cloned = cloneBlueprint(initialBlueprint);
       setDraft(cloned);
       setHistoryState(createHistoryState<CustomShipBlueprint>());
@@ -553,7 +557,7 @@ export function ShipStudioModal({
       setConfirmCloseOpen(false);
     }
     wasOpenRef.current = open;
-  }, [open, initialBlueprint]);
+  }, [open, initialBlueprint, chassis]);
 
   const metrics = useMemo(() => computeShipMetrics(draft), [draft]);
   const buildStats = useMemo(
@@ -571,12 +575,12 @@ export function ShipStudioModal({
   const hasUnsavedChanges = shipCode !== savedCode || currentModulesKey !== savedModulesKey;
 
   const handleApplyNow = useCallback(() => {
-    if (!connectivity.isValid) return;
+    if (!connectivity.isValid || !fitsHull(chassis, draft)) return;
     setSavedCode(shipCode);
     setSavedModulesKey(currentModulesKey);
     setConfirmCloseOpen(false);
     onApply(draft, shipCode);
-  }, [connectivity.isValid, draft, shipCode, currentModulesKey, onApply]);
+  }, [chassis, connectivity.isValid, draft, shipCode, currentModulesKey, onApply]);
 
   const requestClose = useCallback(() => {
     if (hasUnsavedChanges) {
@@ -1328,13 +1332,18 @@ export function ShipStudioModal({
 
   if (!open) return null;
 
-  const canApply = connectivity.isValid;
+  const blocked = !fitsHull(chassis, draft);
+  const canApply = connectivity.isValid && !blocked;
   const speedMs = Math.round(260 * metrics.topSpeedMult);
   const turnDegS = Math.round(54 * metrics.maneuverMult);
   const hullHp = Math.round(140 * metrics.hullArmorMult);
   const shieldHp = Math.round(120 * metrics.shieldCapacityMult);
 
-  const connectivityBanner = !connectivity.isValid ? (
+  const connectivityBanner = blocked ? (
+    <div role="alert" className="text-xs text-amber-200 px-2 py-1">
+      {SHIP_CLASSES[chassis].label} · Max ×{hullLimit(chassis)}. {draft.isCarrier && !SHIP_CLASSES[chassis].isCarrier ? 'Hangar embarqué incompatible.' : ''} Autre châssis disponible au chantier.
+    </div>
+  ) : !connectivity.isValid ? (
     <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-[3px] border border-rose-400/60 bg-rose-950/55 px-2.5 py-1.5 text-[11px] text-rose-100">
       <span className="inline-flex items-center gap-1.5 font-medium">
         <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-rose-300" aria-hidden="true" />
@@ -1542,7 +1551,7 @@ export function ShipStudioModal({
         <input
           type="range"
           min={SHIP_SCALE_MIN}
-          max={SHIP_SCALE_MAX}
+          max={hullLimit(chassis)}
           step={draft.scale >= 3 ? 0.5 : SHIP_SCALE_STEP}
           value={draft.scale}
           onChange={(e) => updateField('scale', Number(e.target.value))}
@@ -1726,7 +1735,7 @@ export function ShipStudioModal({
         <input
           type="range"
           min={SHIP_SCALE_MIN}
-          max={SHIP_SCALE_MAX}
+          max={hullLimit(chassis)}
           step={draft.scale >= 3 ? 0.5 : SHIP_SCALE_STEP}
           value={draft.scale}
           onChange={(e) => updateField('scale', Number(e.target.value))}
@@ -2021,7 +2030,7 @@ export function ShipStudioModal({
           <input
             type="range"
             min={SHIP_SCALE_MIN}
-            max={SHIP_SCALE_MAX}
+            max={hullLimit(chassis)}
             step={draft.scale >= 3 ? 0.5 : SHIP_SCALE_STEP}
             value={draft.scale}
             onChange={(e) => updateField('scale', Number(e.target.value))}
@@ -2121,7 +2130,7 @@ export function ShipStudioModal({
               className="flex h-8 min-w-[84px] touch-manipulation items-center justify-center gap-1 rounded-[2px] border border-sky-300/75 bg-sky-400/22 px-3 text-[11.5px] font-semibold text-sky-50 hover:bg-sky-400/32 disabled:cursor-not-allowed disabled:border-rose-400/50 disabled:bg-rose-950/50 disabled:text-rose-200/80"
             >
               <Check className="h-3.5 w-3.5 text-sky-200" />
-              {canApply ? 'Appliquer' : 'Détaché'}
+              {canApply ? 'Appliquer' : blocked ? 'Châssis' : 'Détaché'}
             </button>
             <button
               type="button"
@@ -2407,7 +2416,7 @@ export function ShipStudioModal({
                   <Check className="h-4 w-4 text-sky-300" />
                   {canApply
                     ? 'Appliquer & Sauvegarder'
-                    : connectivity.hasEmptyHull
+                    : blocked ? 'Châssis incompatible' : connectivity.hasEmptyHull
                       ? 'Coque vide'
                       : `Bloqué (${connectivity.detachedVoxelCount} détachés)`}
                 </button>
@@ -2437,7 +2446,7 @@ export function ShipStudioModal({
                 </p>
                 {!canApply && (
                   <p className="mt-1.5 text-[11px] text-rose-300">
-                    {connectivity.hasEmptyHull
+                    {blocked ? 'Châssis incompatible. Vérifiez la taille et le hangar embarqué.' : connectivity.hasEmptyHull
                       ? 'Impossible d’appliquer : la coque est vide.'
                       : `Impossible d’appliquer : ${connectivity.detachedVoxelCount} bloc${connectivity.detachedVoxelCount > 1 ? 's' : ''} détaché${connectivity.detachedVoxelCount > 1 ? 's' : ''}.`}
                   </p>

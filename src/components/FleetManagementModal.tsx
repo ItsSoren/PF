@@ -45,6 +45,7 @@ import {
   type FleetSpacing,
   type ResourceCargo,
 } from '../engine/gameProgression';
+import { requiredHullPlan } from '../engine/fleetManager';
 import type { GameState } from '../engine/gameState';
 import { createFullSubsystems, type SubsystemId } from '../engine/shipSubsystems';
 import type { CombatTelemetry } from '../engine/types';
@@ -1112,7 +1113,9 @@ export function FleetManagementModal({
               {SHIPYARD_CATALOG.map((offer) => {
                 const affordable = canAfford(cargo, offer.cost);
                 const hasSlot = fleet.ships.length < fleet.unlockedSlots;
-                const canBuy = affordable && hasSlot;
+                const plan = requiredHullPlan(offer.shipClass);
+                const locked = plan && !gameState.progression.unlockedPlans?.includes(plan);
+                const canBuy = affordable && hasSlot && !locked;
                 const fitsPcNow = cp.used + offer.commandCost <= cp.max;
 
                 return (
@@ -1147,6 +1150,7 @@ export function FleetManagementModal({
                     </div>
 
                     <div className="flex flex-col sm:flex-row lg:flex-col items-start sm:items-center lg:items-end justify-between gap-2 shrink-0">
+                      {locked && <p className="text-xs text-amber-300">Atelier · Plan {offer.shipClass === 'destroyer' ? 'Croiseur' : offer.label} requis</p>}
                       <CostRow cost={offer.cost} cargo={cargo} />
                       <div className="flex items-center gap-2.5">
                         {!fitsPcNow && hasSlot && (

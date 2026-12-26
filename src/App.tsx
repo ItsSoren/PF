@@ -62,6 +62,7 @@ import {
 } from './engine/shipSubsystems';
 import {
   assignShipCaptain,
+  fitsHull,
   buyFleetShip,
   renameFleetShip as renameFleetShipInState,
   selectFlagship,
@@ -86,7 +87,6 @@ import {
   getActiveFleetShip,
   getFleetSlotUnlockCost,
   getRepairCost,
-  inferShipClassFromBlueprint,
   MAX_FLEET_SLOTS,
   MAX_UPGRADE_LEVEL,
   shiftEnemyAlert,
@@ -108,7 +108,6 @@ import {
   type GameState,
 } from './engine/gameState';
 import {
-  createDefaultBlueprint,
   type CustomShipBlueprint,
   decodeShipCode,
   encodeCloudShipCode,
@@ -926,8 +925,8 @@ function AstraeaApp() {
           if (loaded.shipCode && loaded.shipCode !== '0' && isValidFirestoreShipCode(loaded.shipCode)) {
             const cloudShipCode = loaded.shipCode;
             const localBp = getActiveFleetShip(gameStateRef.current.fleet).blueprint;
-            if (localBp.mode !== 'custom') {
-              const cloudBp = decodeShipCode(cloudShipCode);
+            const cloudBp = decodeShipCode(cloudShipCode);
+            if (localBp.mode !== 'custom' && fitsHull(getActiveFleetShip(gameStateRef.current.fleet).shipClass, cloudBp)) {
               engineRef.current?.setShipBlueprint(cloudBp);
               setGameState((prev) => ({
                 ...prev,
@@ -1220,13 +1219,14 @@ function AstraeaApp() {
     (bp: CustomShipBlueprint, code: string) => {
       const targetId = editingShipId ?? gameStateRef.current.fleet.activeId;
       const isEditingActive = targetId === gameStateRef.current.fleet.activeId;
-      const inferredClass = inferShipClassFromBlueprint(bp);
+      const target = gameStateRef.current.fleet.ships.find(s => s.id === targetId);
+      if (!target || !fitsHull(target.shipClass, bp)) return;
       setGameState((prev) => ({
         ...prev,
         fleet: {
           ...prev.fleet,
           ships: prev.fleet.ships.map((s) =>
-            s.id === targetId ? { ...s, blueprint: bp, code, shipClass: inferredClass } : s,
+            s.id === targetId ? { ...s, blueprint: bp, code } : s,
           ),
         },
       }));
@@ -1467,48 +1467,9 @@ function AstraeaApp() {
   }, []);
 
   const handleCreateFleetShip = useCallback(() => {
-    const curFleet = gameStateRef.current.fleet;
-    if (curFleet.ships.length >= curFleet.unlockedSlots) return;
-    const newId = `ship-${Date.now()}`;
-    const newName = `Vaisseau #${curFleet.ships.length + 1}`;
-    const freshBp = createDefaultBlueprint();
-    freshBp.mode = 'custom';
-    const freshCode = encodeShipCode(freshBp);
-    setGameState((prev) => ({
-      ...prev,
-      fleet: {
-        ...prev.fleet,
-        activeId: newId,
-        ships: [
-          ...prev.fleet.ships.map((s) =>
-            s.id === prev.fleet.activeId
-              ? { ...s, assignment: 'docked' as const, role: 'reserve' as const }
-              : s,
-          ),
-          {
-            id: newId,
-            name: newName,
-            blueprint: freshBp,
-            code: freshCode,
-            shipClass: inferShipClassFromBlueprint(freshBp),
-            status: 'operational',
-            hullPct: 100,
-            captainId: null,
-            role: 'flagship',
-            assignment: 'flagship',
-            subsystems: createFullSubsystems(),
-          },
-        ],
-      },
-    }));
-    engineRef.current?.setShipBlueprint(freshBp);
-    const freshClass = inferShipClassFromBlueprint(freshBp);
-    engineRef.current?.setActiveSubsystems(createFullSubsystems(), freshClass === 'cruiser');
-    engineRef.current?.setActiveShipClass(freshClass);
-    setEditingShipId(newId);
     setWorkshopOpen(false);
-    setFleetOpen(false);
-    setHangarOpen(true);
+    setFleetFeedback({ tone: 'ok', text: 'Choisis un châssis au chantier, puis personnalise-le au hangar.' });
+    setFleetOpen(true);
   }, []);
 
   const handleRenameFleetShip = useCallback((shipId: string, name: string) => {
@@ -2200,6 +2161,7 @@ function AstraeaApp() {
       <ShipStudioModal
         open={hangarOpen}
         initialBlueprint={editingBlueprint}
+        chassis={(gameState.fleet.ships.find(s => s.id === editingShipId) ?? activeFleetShip).shipClass}
         onClose={handleCloseHangar}
         onApply={handleApplyShip}
       />

@@ -1,0 +1,30 @@
+# ASTRAEA · Journal de bord
+[Jeu](https://itssoren.github.io/PF/) · [Historique de ce suivi](https://github.com/ItsSoren/PF/commits/main/docs/SUIVI.md) · [Déploiements](https://github.com/ItsSoren/PF/actions)
+
+## 26 décembre 2026
+
+| Version | Changements | Vérifications |
+| --- | --- | --- |
+| [dbb8073](https://github.com/ItsSoren/PF/commit/dbb8073) | Canon lourd à trajectoire annoncée, esquive légère, défense à basse vitesse. Cockpit WebXR avec deux manches et six boutons. | Commandes simulées et dégâts. Essai en casque à faire. |
+| [7c80b68](https://github.com/ItsSoren/PF/commit/7c80b68) et [92d402e](https://github.com/ItsSoren/PF/commit/92d402e) | Guide dans les options, alertes regroupées, cadrage adapté. Plafond de pixels, rendu allégé au repos et reprise WebGL hors VR. | 18 cas de résolution. Premier contrôle en portrait, paysage et PC. Refaire les captures après le recadrage. |
+| Orbites et chantier · livraison de ce commit | Fonds côtiers, fractures de glace, dépôts salins, œil de tempête par géante, crépuscule et relief à distance. Finitions de série par rôle. | Contrôler les transitions sol/orbite et les couleurs en Éco et Auto. |
+| Progression · même livraison | Le chantier fournit les coques préfabriquées. Le hangar conserve la classe, plafonne la taille et vérifie la compatibilité des baies. | Huit plafonds et correspondances de plans contrôlés. Rejouer une campagne et vérifier les anciennes sauvegardes. |
+
+## Du chasseur au croiseur
+
+1. Garder le chasseur de départ, gagner des combats, fouiller des épaves et explorer.
+2. Dans l’atelier, débloquer les plans. Le croiseur exige une flotte de niveau 4, 12 victoires, 3 épaves et 3 systèmes. Son plan coûte 180 alliages, 110 composants, 4 quantiques et 1 500 crédits.
+3. Construire au chantier avec les ressources de la coque et une baie libre. Le destroyer partage provisoirement le plan du croiseur. L’achat reste séparé.
+4. Modifier au hangar la silhouette, les modules et la livrée dans les limites du châssis. Les anciennes coques restent en sauvegarde. Un modèle hors limites doit être adapté avant une nouvelle application.
+
+## À venir
+
+| Priorité | Comment | Critère de validation |
+| --- | --- | --- |
+| 1 · Stabilité | Journaliser temps d’image, mémoire GPU estimée et pertes WebGL sur le même trajet avant et après combat. | Trois sessions de 20 min, changement de système et retour au hangar. Comparer les temps d’image et les ressources encore allouées. |
+| 2 · Plans de pont | Définir des points de montage par coque, avec masse, puissance et refroidissement. Afficher les conflits avant fabrication. | Un cube plein ne doit pas cumuler vitesse, blindage et armement maximal. Vérifier import, revente et sauvegarde. |
+| 3 · Croiseur explorable | Prototyper une coque de 600 m en coordonnées locales. Relier passerelle, ascenseur, hangar et réacteur. Charger uniquement les pièces voisines et ancrer le joueur au pont mobile. | Faire le trajet à pied pendant un virage, décoller en chasseur et revenir. Tester PC, tactile et casque. |
+| 4 · Sortie Nullship | Départ depuis le hangar industriel, escorte, pirates et récupération d’une épave. Donner aux factions des silhouettes reconnaissables. | Ramener du butin et financer une amélioration visible. |
+| 5 · Front local | Enchaîner bunker, garnison et bastion avant capture. Sauvegarder les territoires adjacents. | Recharger une partie et retrouver la ligne de front. |
+
+À chaque livraison, ajouter la date, la référence Git, les changements et les essais effectués. Déplacer une ligne du planning dans le journal une fois intégrée et garder tout contrôle restant visible. Suivi manuel.
