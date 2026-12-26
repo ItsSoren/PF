@@ -146,7 +146,7 @@ void main() {
   float bulgeWide = pow(max(0.0, gDir.z), 2.1) * bandMid;
 
   // Deep clean indigo-obsidian cosmic background (zero noise grain, zero banding)
-  vec3 col = vec3(0.0028, 0.0046, 0.0102);
+  vec3 col = vec3(0.022, 0.031, 0.057);
 
   // Soft layered Milky Way glow (smooth misty clouds, zero speckled noise)
   float cloudEnv = smoothstep(0.28, 0.86, macroCloud);
@@ -176,6 +176,18 @@ void main() {
   float veil3Env = exp(-(1.0 - max(veil3Dot, 0.0)) * 32.0) * smoothstep(0.80, 0.95, veil3Dot);
   float veil3Cloud = smoothstep(0.30, 0.88, macroCloud * 0.46 + softWisps * 0.54);
   col += mix(vec3(0.068, 0.036, 0.135), vec3(0.145, 0.068, 0.125), veil3Cloud) * veil3Env * (0.35 + 0.65 * veil3Cloud) * 0.54;
+
+  // Sample the fine dust just once when the sky atlas is baked. Direction-space
+  // coordinates keep the filaments continuous across the panorama seam.
+  float knots = vnoise(gDir*91.0 + warp*10.0 + uSeedOff);
+  float density = 0.38*midCloud + 0.27*softWisps + 0.28*macroCloud + 0.07*knots;
+  float spine = gDir.y + warp.x*1.35 + (dustNoise-0.46)*0.34;
+  float stream = exp(-spine*spine*38.0);
+  float filaments = smoothstep(0.39,0.68,density);
+  vec3 gas = mix(vec3(0.085,0.155,0.26),vec3(0.226,0.146,0.312),smoothstep(0.3,0.64,macroCloud));
+  col += gas*(0.24+stream*0.86+veil1Env*0.64+veil3Env*0.52)*filaments;
+  col += vec3(0.21,0.24,0.29)*stream*filaments*filaments;
+  col *= 1.0 - 0.68*stream*smoothstep(0.45,0.64,dustNoise+knots*0.065);
 
   // Distant spiral & edge-on galaxies (deep-field cosmic depth)
   col += evalDistantGalaxy(dir, normalize(vec3(0.42, 0.72, 0.55)), vec3(1.0, 0.0, 0.0), 0.056, 2.35, 0.48, vec3(0.95, 0.80, 0.58), vec3(0.42, 0.64, 0.96), midCloud);

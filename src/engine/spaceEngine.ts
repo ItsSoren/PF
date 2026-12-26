@@ -495,6 +495,13 @@ export class SpaceEngine {
   private continuousThrustSec = 0;
   private weaponShake = 0;
   private battleFraming = 0;
+  private cinemaEnabled = false;
+  private cinemaBlend = 0;
+  private lastShotTime = -10;
+
+  public setCinemaEnabled(enabled: boolean): void {
+    this.cinemaEnabled = enabled;
+  }
   private viewHeight = 720;
   private hitstopRemainingSec = 0;
   private prefersReducedMotion =
@@ -4460,12 +4467,14 @@ export class SpaceEngine {
   private stepCombat(dt: number): void {
     if (!this.combatWorld || !this.camera) return;
 
+    this.combatWorld.setSunDirection(this.currentSunDir);
     const fireLaser =
       this.keys.has('KeyG') ||
       this.mouseFireLaser ||
       Boolean(this.touchInput.fireLaser) ||
       (this.xrSessionActive && this.xrFlightInput.fireLaser);
     const fireMissile = this.queuedMissileFire || Boolean(this.touchInput.fireMissile);
+    if (fireLaser || fireMissile) this.lastShotTime = this.elapsed;
     this.queuedMissileFire = false;
 
     // Build PvP proxy list using pooled objects (zero per-frame Vector3 allocations)
@@ -5599,6 +5608,7 @@ export class SpaceEngine {
     else if (this.hyperspacePhase === 'exit') targetFov = 58;
 
     if (this.cameraMode === 'cockpit') {
+      this.cinemaBlend = 0;
       // Adaptive cockpit height framing across default Éole-X and custom 0.5×–2.5× ships
       targetFov += 10;
       _camOffset
@@ -5664,7 +5674,20 @@ export class SpaceEngine {
         : 1;
       backDist *= 1 + (1 - clearance) * 0.23;
       upDist *= clearance;
-      _camOffset.set(shakeX, upDist + shakeY, backDist).applyQuaternion(this.shipQuat);
+      // In HUD-free exploration, swing the camera around the ship without
+      // rotating the flight vector. Abort the orbit for combat or manual aim.
+      const aiming = this.mouseFireLaser || this.keys.has('KeyG') || this.touchInput.fireLaser ||
+        this.queuedMissileFire || this.elapsed - this.lastShotTime < 1.65;
+      const canOrbit = this.cinemaEnabled && !this.prefersReducedMotion && !this.xrSessionActive &&
+        !this.lastCombatTelemetry?.inCombat && !aiming && this.hyperspacePhase === 'idle';
+      const orbitTarget = canOrbit ? THREE.MathUtils.smoothstep(aspect, 0.8, 1.5) : 0;
+      this.cinemaBlend = THREE.MathUtils.damp(this.cinemaBlend, orbitTarget, aiming ? 12 : canOrbit ? 1.65 : 5.2, dt);
+      const orbit = this.cinemaBlend;
+      const arc = orbit * (0.89 + 0.12 * Math.sin(this.elapsed * 0.16));
+      const arm = backDist * (1.0 + orbit * 0.08);
+      _camOffset.set(shakeX - Math.sin(arc) * arm,
+        upDist + shakeY + orbit * backDist * (0.065 + 0.036 * Math.cos(this.elapsed * 0.21)),
+        Math.cos(arc) * arm).applyQuaternion(this.shipQuat);
       _vecRight.set(1, 0, 0).applyQuaternion(this.shipQuat);
       _camOffset.addScaledVector(_vecRight, -this.angVel.y * 1.05 * Math.min(4.0, speedPullScale));
 
@@ -5674,7 +5697,11 @@ export class SpaceEngine {
       // spacecraft always sits cleanly in the lower third and NEVER obscures the center aiming reticle.
       const lookForward = Math.max(65, m.lengthMeters * 3.5);
       const lookUp = (m.camLookUp + climbLift * 0.55) * clearance;
-      _camLookTarget.copy(_vecForward).multiplyScalar(lookForward).addScaledVector(_vecUp, lookUp);
+      // Blend reciprocal focus distances so the bow stays in frame throughout the pan.
+      const focus = 1 / ((1 - orbit) / lookForward + orbit / (backDist * 0.28));
+      const lift = THREE.MathUtils.lerp(lookUp, backDist * 0.074, orbit);
+      _camLookTarget.copy(_vecForward).multiplyScalar(focus).addScaledVector(_vecUp, lift);
+      targetFov -= 4.0 * orbit;
 
       // Scale both endpoints together to preserve the chase viewing angle.
       _camOffset.multiplyScalar(CHASE_DISTANCE_SCALE);

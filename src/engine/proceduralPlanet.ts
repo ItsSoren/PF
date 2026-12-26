@@ -271,7 +271,7 @@ void main() {
   float edge = clamp(-dot(N, V), 0.0, 1.0);
   float limb = clamp(edge / max(uLimbEdge, 1e-4), 0.0, 1.0);
   // Smooth exponential scale-height falloff (razor-thin seamless rim, zero banding!)
-  float rayleigh = pow(limb, 4.6) * (1.0 - smoothstep(0.96, 1.0, limb) * 0.15);
+  float rayleigh = pow(limb, 4.2);
   float mieGlare = pow(max(0.0, dot(-V, L)), 6.0) * 0.42;
 
   float sunDot = dot(N, L);
@@ -279,11 +279,13 @@ void main() {
   float dusk = (sunDot + 0.03) * 4.5;
   float twilight = exp(-dusk * dusk);
 
-  vec3 col = mix(uColor, uSunsetColor, clamp(twilight * 0.76 + mieGlare * 0.28, 0.0, 1.0));
-  float alpha = rayleigh * (0.012 + 0.988 * day + mieGlare * 0.22) * uIntensity;
+  vec3 air = mix(uColor, vec3(0.18,0.52,1.0), 0.32);
+  vec3 col = mix(air, uSunsetColor, clamp(twilight * 0.76 + mieGlare * 0.28, 0.0, 1.0));
+  col += vec3(0.38,0.57,0.68)*smoothstep(0.85,1.0,limb)*day;
+  float alpha = rayleigh * (0.018 + 0.982 * day + mieGlare * 0.22) * uIntensity;
   // Subtle dither removes 8-bit gradient banding along thin atmospheric horizon
   float dither = (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) * (0.5 / 255.0);
-  gl_FragColor = vec4(max(vec3(0.0), col * alpha + vec3(dither)), max(0.0, alpha));
+  gl_FragColor = vec4(max(vec3(0.0), col + vec3(dither)), max(0.0, alpha));
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }
@@ -313,7 +315,7 @@ void main() {
   vec3 col = mix(uColor, uSunsetColor, twilight * 0.38);
   float alpha = fresnel * (0.015 + 0.985 * day) * uIntensity;
   float dither = (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) * (0.45 / 255.0);
-  gl_FragColor = vec4(max(vec3(0.0), col * alpha + vec3(dither)), max(0.0, alpha));
+  gl_FragColor = vec4(max(vec3(0.0), col + vec3(dither)), max(0.0, alpha));
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }
@@ -709,10 +711,11 @@ export class ProceduralPlanet {
     this.materialsToDispose.push(this.terrainMat);
 
     // 2. Tier 2 Pure GPU 3D Procedural Orbital Sphere (zero CPU baking, zero VRAM bloat, infinite resolution)
+    // Shared angular grid keeps thin shells from cutting through the surface.
+    const slices = isMobile ? 40 : 64;
+    const stacks = isMobile ? 26 : 40;
     const simpGeo = new THREE.SphereGeometry(
-      params.radius,
-      isMobile ? 22 : 36,
-      isMobile ? 16 : 24,
+      params.radius, slices, stacks,
     );
     this.geometriesToDispose.push(simpGeo);
     this.orbitalMat = createOrbitalPlanetMaterial(params, sunColorHex, isMobile);
@@ -771,7 +774,7 @@ export class ProceduralPlanet {
 
     // 3. Night-side golden colony/outpost lights on oceanic habitable worlds
     if (params.biome === 'temperate-ocean') {
-      const nlGeo = new THREE.SphereGeometry(params.radius * 1.0014, isMobile ? 20 : 30, isMobile ? 14 : 20);
+      const nlGeo = new THREE.SphereGeometry(params.radius * 1.0014, slices, stacks);
       this.geometriesToDispose.push(nlGeo);
       this.nightLightsMat = new THREE.ShaderMaterial({
         vertexShader: NIGHT_LIGHTS_VERT,
@@ -827,8 +830,7 @@ export class ProceduralPlanet {
       const cloudRadius = params.radius + this.cloudAltitude;
       const cloudGeo = new THREE.SphereGeometry(
         cloudRadius,
-        isMobile ? 20 : 32,
-        isMobile ? 14 : 22,
+        slices, stacks,
       );
       this.geometriesToDispose.push(cloudGeo);
       this.cloudMat = createCloudShaderMaterial(params, sunColorHex, isMobile);
@@ -873,8 +875,7 @@ export class ProceduralPlanet {
 
       const outerGeo = new THREE.SphereGeometry(
         params.radius * outerScale,
-        isMobile ? 20 : 30,
-        isMobile ? 14 : 20,
+        slices, stacks,
       );
       this.geometriesToDispose.push(outerGeo);
 
@@ -900,8 +901,7 @@ export class ProceduralPlanet {
 
       const innerGeo = new THREE.SphereGeometry(
         params.radius * 1.0045,
-        isMobile ? 20 : 28,
-        isMobile ? 14 : 20,
+        slices, stacks,
       );
       this.geometriesToDispose.push(innerGeo);
 

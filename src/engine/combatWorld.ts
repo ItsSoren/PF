@@ -12,6 +12,7 @@
  */
 
 import * as THREE from 'three';
+import { BeltFragments } from './beltFragments';
 import { CombatTrails } from './combatTrails';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { SpaceAudio } from './audio';
@@ -670,6 +671,11 @@ class DetRng {
 
 export class CombatWorld {
   public readonly group = new THREE.Group();
+  private readonly fragments = new BeltFragments();
+
+  public setSunDirection(direction: THREE.Vector3): void {
+    this.fragments.sun.copy(direction);
+  }
 
   private audio: SpaceAudio;
   private callbacks: CombatCallbacks;
@@ -832,6 +838,7 @@ export class CombatWorld {
     this.dynamicQuality =
       mode === 'eco' ? 0.2 : mode === 'high' ? 1.0 : this.renderAssets.isMobile ? 0.55 : 0.85;
     const isEco = mode === 'eco';
+    this.fragments.budget(isEco, !!this.renderAssets.isMobile, this.dynamicQuality);
     if (this.beamHaloInst) this.beamHaloInst.visible = !isEco;
     if (this.swarmInst) this.swarmInst.visible = !isEco && this.swarmFade > 0.01;
     if (this.swarmTrailInst) this.swarmTrailInst.visible = !isEco && this.swarmFade > 0.01;
@@ -847,6 +854,7 @@ export class CombatWorld {
 
   public setDynamicQuality(level: number): void {
     this.dynamicQuality = THREE.MathUtils.clamp(level, 0, 1);
+    this.fragments.budget(this.qualityMode === 'eco', !!this.renderAssets.isMobile, this.dynamicQuality);
   }
 
   // World lifecycle, sector threat & aerial patrol tracking
@@ -941,6 +949,7 @@ export class CombatWorld {
     this.hull = stats.maxHull;
     this.missileAmmo = stats.missileMaxAmmo;
 
+    this.group.add(this.fragments.mesh);
     this.initPools();
   }
 
@@ -2286,6 +2295,11 @@ export class CombatWorld {
 
   /** Shift all world-local entities cleanly during floating-origin rebase. */
   public shiftOrigin(dx: number, dy: number, dz: number): void {
+    if (this.fragments.mesh.visible) {
+      this.fragments.mesh.position.x -= dx;
+      this.fragments.mesh.position.y -= dy;
+      this.fragments.mesh.position.z -= dz;
+    }
     this.worldAnchor.x -= dx;
     this.worldAnchor.y -= dy;
     this.worldAnchor.z -= dz;
@@ -2434,7 +2448,7 @@ export class CombatWorld {
     const up = new THREE.Vector3().crossVectors(right, fwd).normalize();
 
     // 1. Asteroids & 2. Derelict wrecks
-    this.populateScenicObstacles(playerPos, planetCtx, rng);
+    this.populateScenicObstacles(playerPos, planetCtx, rng, fwd);
 
     // 3. Threat-appropriate enemy presence — ALWAYS spawned in the forward arc (never ambushing behind!)
     if (planetCtx?.inAtmosphere && planetCtx.center) {
@@ -3168,6 +3182,7 @@ export class CombatWorld {
     playerPos: THREE.Vector3,
     planetCtx: PlanetAtmosphereContext | undefined,
     rng: DetRng,
+    heading: THREE.Vector3,
   ): void {
     // Never spawn floating asteroids in low planetary orbit, atmospheres, or gas giants
     // unless the ship is actually inside a visible planetary ring or an open deep-space field.
@@ -3177,6 +3192,11 @@ export class CombatWorld {
       (!planetCtx?.inLowOrbit || Boolean(planetCtx?.inRingZone));
 
     if (allowAsteroids) {
+      this.fragments.populate(playerPos, heading, this.systemSeed ^ this.encounterCounter, !!planetCtx?.inRingZone);
+      const lateral = new THREE.Vector3().crossVectors(heading, _upAxis);
+      if (lateral.lengthSq() < 0.001) lateral.set(1,0,0);
+      lateral.normalize();
+      const vertical = new THREE.Vector3().crossVectors(lateral,heading).normalize();
       const asteroidCount =
         this.qualityMode === 'eco' || this.dynamicQuality < 0.4
           ? 9
@@ -3217,6 +3237,14 @@ export class CombatWorld {
             centerY + vert,
             centerZ + axisZ * along + perpZ * across,
           );
+          // A few real, mineable outcrops flank the approach. Keep the centre line clear.
+          if (i < 5) {
+            const acrossView = (i%2 === 0 ? 1 : -1)*(0.26+Math.abs(across)*0.0011);
+            const depth = 380 + 0.38 * Math.abs(along);
+            pos.copy(playerPos).addScaledVector(heading,depth)
+              .addScaledVector(lateral,depth*acrossView)
+              .addScaledVector(vertical,depth*(0.62*vert/380 + acrossView*0.18));
+          }
           if (pos.distanceTo(playerPos) < 220) {
             pos.x += perpX * 260;
             pos.z += perpZ * 260;
@@ -3245,6 +3273,7 @@ export class CombatWorld {
   }
 
   private clearAsteroidsOnly(): void {
+    this.fragments.clear();
     const isAstId = (id: string | null) =>
       id !== null && this.asteroids.some((a) => a.id === id);
     if (isAstId(this.lockedTargetId)) {
@@ -3261,6 +3290,7 @@ export class CombatWorld {
   }
 
   private clearScenicObstacles(): void {
+    this.fragments.clear();
     const clearsId = (id: string | null) =>
       id !== null &&
       (this.asteroids.some((a) => a.id === id) || this.wrecks.some((w) => w.id === id));
@@ -4339,7 +4369,7 @@ export class CombatWorld {
       planetCtx.inAtmosphere ||
       planetCtx.inGasGiant ||
       (Boolean(planetCtx.inLowOrbit) && !planetCtx.inRingZone);
-    if (forbidAsteroidsHere && this.asteroids.length > 0) {
+    if (forbidAsteroidsHere && (this.asteroids.length > 0 || this.fragments.mesh.visible)) {
       this.clearAsteroidsOnly();
     }
 
@@ -4362,7 +4392,7 @@ export class CombatWorld {
           } else {
             const rng = new DetRng(hashInt(this.systemSeed ^ (this.encounterCounter * 7919)));
             this.encounterCounter += 1;
-            this.populateScenicObstacles(shipPos, planetCtx, rng);
+            this.populateScenicObstacles(shipPos, planetCtx, rng, _fwd);
           }
         }
       } else {
@@ -7191,6 +7221,7 @@ export class CombatWorld {
 
   public dispose(): void {
     this.clearDynamicEntities();
+    this.fragments.dispose();
     for (let i = 0; i < this.sharedGeos.length; i++) this.sharedGeos[i].dispose();
     for (let i = 0; i < this.sharedMats.length; i++) this.sharedMats[i].dispose();
     for (let i = 0; i < this.sharedTextures.length; i++) this.sharedTextures[i].dispose();

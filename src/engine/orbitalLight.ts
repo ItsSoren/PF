@@ -57,7 +57,9 @@ void main() {
     float arc = length((d-pole)*vec3(1.0,2.1,1.0)) + silk*0.028;
     float wall = smoothstep(0.032,0.095,arc)*(1.0-smoothstep(0.095,0.22,arc));
     base = mix(base,light,wall*0.70);
-    base += vec3(0.43,0.57,0.71)*smoothstep(0.30,0.68,silk)*0.45;
+    float strands = field(vec3(d.x*23.0,jet*208.0+silk*4.3,d.z*23.0)+seed);
+    base *= 1.0 + strands*0.23;
+    base += vec3(0.47,0.61,0.78)*smoothstep(0.24,0.68,silk+strands*0.21)*0.46;
   } else {
     vec3 p = d*3.1 + seed;
     float drift = terrain(p);
@@ -69,8 +71,9 @@ void main() {
     if (uBiome < 0.5) {
       float coast = h-0.155;
       sea = 1.0-smoothstep(-0.006,0.009,coast);
-      float shelf = smoothstep(-0.15,0.0,coast);
-      vec3 water = mix(vec3(0.002,0.018,0.063),vec3(0.018,0.34,0.38),shelf*shelf);
+      float shelf = smoothstep(-0.2,0.0,coast);
+      vec3 water = mix(vec3(0.002,0.026,0.087),vec3(0.012,0.30,0.34),shelf*shelf);
+      water += vec3(0.046,0.23,0.18)*smoothstep(-0.043,0.0,coast)*(0.72+0.28*grain);
       vec3 land = mix(vec3(0.025,0.095,0.054),vec3(0.34,0.22,0.115),smoothstep(-0.17,0.26,drift+lat*0.14));
       land = mix(land,vec3(0.59,0.46,0.25),1.0-smoothstep(0.0,0.027,coast));
       land *= 0.78+0.33*ridges+0.2*grain;
@@ -93,8 +96,13 @@ void main() {
       base = mix(vec3(0.52,0.72,0.84)+h*0.17,vec3(0.017,0.12,0.24),crack*0.88);
       h -= crack*0.055;
     } else {
-      float layer = sin(h*43.0+drift)*0.024;
-      base = mix(vec3(0.105,0.038,0.018),vec3(0.72,0.36,0.16),smoothstep(-0.36,0.5,h))+vec3(layer);
+      // Sedimentary terraces and wind-scoured basalt under the ochre dust.
+      float layer = sin(h*43.0+drift+grain*0.65);
+      float sand = smoothstep(-0.33,0.45,h+drift*0.26+grain*0.045);
+      base = mix(vec3(0.039,0.029,0.039),vec3(0.53,0.214,0.079),sand);
+      base = mix(base,vec3(0.75,0.47,0.26),smoothstep(0.18,0.58,h+grain*0.07));
+      base *= 0.74+0.29*ridges+0.21*grain+0.083*layer;
+      h += layer*0.006;
       float salt = (1.0-smoothstep(0.01,0.10,abs(h+0.09))) * smoothstep(0.01,0.38,drift);
       base = mix(base,vec3(0.72,0.51,0.31),0.42*salt);
     }
@@ -116,8 +124,11 @@ void main() {
   color += sea*day*(glint*vec3(1.0,0.86,0.64) + limb*limb*vec3(0.015,0.095,0.18));
   float dusk = exp2(-mu*mu*62.0);
   float rim = limb*limb;
-  float scatter = (0.055*rim+0.44*rim*rim+0.65*pow(limb,18.0))*smoothstep(-0.24,0.33,mu);
-  color += uHasAtmo * (mix(uAtmoColor,vec3(0.30,0.66,1.0),0.30)*scatter
+  float litLimb = smoothstep(-0.24,0.33,mu);
+  float scatter = (0.093*rim+0.56*rim*rim)*litLimb;
+  vec3 air = mix(uAtmoColor,vec3(0.16,0.51,1.0),0.45);
+  color += uHasAtmo * (air*scatter
+          + vec3(0.57,0.83,1.0)*pow(limb,18.0)*litLimb
           + vec3(1.0,0.26,0.055)*dusk*(0.024+0.30*rim*rim));
   gl_FragColor = vec4(max(color,vec3(0.0)),uBiome>3.5 ? uGasDiveFade : 1.0);
   #include <tonemapping_fragment>

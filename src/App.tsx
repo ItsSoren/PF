@@ -739,6 +739,10 @@ function AstraeaApp() {
   }, []);
 
   useEffect(() => {
+    engineRef.current?.setCinemaEnabled(zenMode);
+  }, [zenMode]);
+
+  useEffect(() => {
     engineRef.current?.setPhotoMode(photoMode);
   }, [photoMode]);
 

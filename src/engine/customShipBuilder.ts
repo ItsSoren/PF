@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { engineOptics } from './engineOptics';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
   computeShipMetrics,
@@ -103,9 +104,9 @@ void main() {
   float flicker = 0.95 + 0.05 * sin(uTime * 46.0 + vT * 5.0);
 
   vec3 baseHot = mix(uColor, vec3(0.92, 0.98, 1.0), coreMask * 0.62 + shockNodes * 0.38);
-  float energy = clamp(0.14 + uPower * 0.95 + uCruise * 0.72, 0.0, 2.22);
+  float energy = clamp(0.38 + uPower * 0.95 + uCruise * 0.72, 0.0, 2.22);
   float intensity = energy * (0.95 + shockNodes * 0.56) * flow * flicker;
-  float alpha = entryFade * tailFade * softEdge * (uIsCore > 0.5 ? 0.94 : 0.68) * clamp(0.18 + uPower * 0.58 + uCruise * 0.30, 0.0, 1.0);
+  float alpha = entryFade * tailFade * softEdge * (uIsCore > 0.5 ? 0.94 : 0.68) * clamp(0.34 + uPower * 0.56 + uCruise * 0.30, 0.0, 1.0);
 
   vec3 outCol = clamp(baseHot * intensity, vec3(0.0), vec3(2.35));
   gl_FragColor = vec4(outCol, clamp(alpha, 0.0, 0.95));
@@ -1743,6 +1744,9 @@ export function buildCustomSpacecraft(
     bodyRoot.add(pg);
     plumeGroups.push(pg);
   }
+  const optics = engineOptics(bodyRoot, mainEngineAnchors.map(eng => ({
+    x: eng.x, y: eng.y, z: eng.z + 1.22 * eng.radius, radius: 1.22 * eng.radius,
+  })), thrusterColor);
 
   // Secondary rear sub-thrusters (checked against AABB registry; throttled on capital hulls!)
   const rearSubMax = Math.floor(thrLvl * (isMobile || isCapitalOpt ? 0.50 : 1.0));
@@ -2843,6 +2847,7 @@ export function buildCustomSpacecraft(
     ) {
       const thrustT = Math.min(1, Math.max(0, throttle));
       const cruiseT = Math.min(1, Math.max(0, cruiseFactor));
+      optics.update(thrusterColor, thrustT + cruiseT);
       plumeOuterMat.uniforms.uTime.value = elapsed;
       plumeOuterMat.uniforms.uPower.value = thrustT;
       plumeOuterMat.uniforms.uCruise.value = cruiseT;
@@ -2871,6 +2876,7 @@ export function buildCustomSpacecraft(
       }
     },
     dispose() {
+      optics.dispose();
       hull.primary.dispose();
       hull.midArmor.dispose();
       hull.ceramic.dispose();

@@ -15,6 +15,8 @@
 | Combats · traînées et explosions | Tirs effilés à cœur blanc, échappement des missiles, flash horizontal, feu turbulent et gerbes de braises. Un seul rendu instancié pour les traînées. | Simulation CPU avec 480 tirs et 960 particules, retour à vide et limites de 128 traînées de braises en Haute et 12 en Éco. Rendu et FPS sur appareil à vérifier. |
 | Relance après le gel à 940 % | Retrait de la précompilation globale. En Auto et Éco, un volume de 64 000 octets partagé entre les planètes remplace le calcul détaillé des surfaces. Contre-jour atmosphérique, reflet solaire, filaments nuageux et relief. Haute conserve le shader détaillé. | Le bouton de secours après 15 s ouvre [?boot=eco](https://itssoren.github.io/PF/?boot=eco) sans changer le réglage sauvegardé. Vérifier les démarrages à froid et les approches sur chaque GPU. |
 | Bouclier et cadrage | Enveloppe unique du joueur pour éviter le cumul de lumière. Cadrage décentré à l’arrivée sur écran large. | Démarrage normal et bascule du HUD validés sur la version 9537ccf. Surexposition observée avant ce correctif. |
+| Vol cinématique · H | En poursuite sur écran large, H masque l’interface et passe progressivement en trois quarts. Retour dans l’axe au tir ou au combat. Le cockpit, le mode de mouvement réduit et la VR gardent leur cadrage. | Vérifier le retour au tir et le défilement sur plusieurs formats. |
+| Lumière et profondeur | Tuyères réactives groupées par coque, ciel précalculé, couches atmosphériques alignées, hauts-fonds et strates. Éclats décoratifs non minables en un seul rendu instancié, de 48 en Éco à 360 au maximum. | À mesurer sur GPU mobile en approche et en casque. |
 
 ## Du chasseur au croiseur
 

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { engineOptics } from './engineOptics';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createShipPbrSuite, type ShipPbrSuite } from './shipTextures';
 import type { RcsInput, ShipConfig } from './types';
@@ -78,7 +79,7 @@ void main() {
   #include <logdepthbuf_fragment>
   vec3 viewDir = normalize(-vViewPos);
   float rim = clamp(dot(normalize(vViewNormal), viewDir), 0.0, 1.0);
-  float softEdge = pow(rim, uIsCore > 0.5 ? 0.85 : 1.32);
+  float softEdge = pow(rim, uIsCore > 0.5 ? 0.66 : 1.06);
 
   float entryFade = smoothstep(0.0, 0.04, vT);
   float tailFade = pow(clamp(1.0 - vT, 0.0, 1.0), uIsCore > 0.5 ? 1.55 : 1.28);
@@ -97,9 +98,9 @@ void main() {
   float flicker = 0.95 + 0.05 * sin(uTime * 46.0 + vT * 5.0);
 
   vec3 baseHot = mix(uColor, vec3(0.92, 0.98, 1.0), coreMask * 0.62 + shockNodes * 0.38);
-  float energy = clamp(0.16 + uPower * 0.96 + uCruise * 0.72, 0.0, 2.25);
+  float energy = clamp(0.40 + uPower * 0.98 + uCruise * 0.72, 0.0, 2.25);
   float intensity = energy * (0.95 + shockNodes * 0.56) * flow * flicker;
-  float alpha = entryFade * tailFade * softEdge * (uIsCore > 0.5 ? 0.94 : 0.68) * clamp(0.18 + uPower * 0.62 + uCruise * 0.30, 0.0, 1.0);
+  float alpha = entryFade * tailFade * softEdge * (uIsCore > 0.5 ? 0.96 : 0.68) * clamp(0.37 + uPower * 0.52 + uCruise * 0.30, 0.0, 1.0);
 
   vec3 outCol = clamp(baseHot * intensity, vec3(0.0), vec3(2.4));
   gl_FragColor = vec4(outCol, clamp(alpha, 0.0, 0.95));
@@ -1293,21 +1294,10 @@ export function buildSpacecraft(
     }),
   );
 
-  const nozzleGlowSpriteMat = trackMat(
-    new THREE.SpriteMaterial({
-      map: glowTexture ?? plumeTexture,
-      color: new THREE.Color(config.thrusterColor).multiplyScalar(0.95),
-      transparent: true,
-      opacity: 0.42,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      toneMapped: true,
-    }),
-  );
 
   const plumesCore: THREE.Mesh[] = [];
   const plumesOuter: THREE.Mesh[] = [];
-  const nozzleSprites: THREE.Sprite[] = [];
+  const ports: Array<{ x: number; y: number; z: number; radius: number }> = [];
   const rcsPodGeo = trackGeo(new THREE.CylinderGeometry(0.068, 0.11, 0.16, 10));
 
   const createBoom = (side: -1 | 1) => {
@@ -1917,12 +1907,7 @@ export function buildSpacecraft(
     glowDisc.renderOrder = 2;
     propMod.add(glowDisc);
 
-    const nozzleSprite = new THREE.Sprite(nozzleGlowSpriteMat);
-    nozzleSprite.position.set(boomX, 0.06, 4.38);
-    nozzleSprite.scale.setScalar(1.08);
-    nozzleSprite.renderOrder = 4;
-    propMod.add(nozzleSprite);
-    nozzleSprites.push(nozzleSprite);
+    ports.push({ x: boomX, y: 0.06, z: 4.36, radius: 1.30 });
 
     const core = new THREE.Mesh(plumeCoreGeo, innerCoreMat);
     core.position.set(boomX, 0.06, 4.18);
@@ -2014,7 +1999,6 @@ export function buildSpacecraft(
   const dynamicMeshes = new Set<THREE.Object3D>([
     ...plumesCore,
     ...plumesOuter,
-    ...nozzleSprites,
     strobeSprite,
     rcsBrakeL.mesh,
     rcsBrakeR.mesh,
@@ -2149,6 +2133,7 @@ export function buildSpacecraft(
   }
 
   const baseThruster = new THREE.Color(config.thrusterColor);
+  const optics = engineOptics(bodyRoot, ports, baseThruster);
   const cruiseThruster = new THREE.Color(config.cruiseThrusterColor);
 
   const updateThrusters = (
@@ -2205,13 +2190,8 @@ export function buildSpacecraft(
 
     engineGlowMat.opacity = Math.min(0.96, 0.24 + power * 0.54 + cruiseT * 0.20);
 
-    nozzleGlowSpriteMat.color.copy(_tmpColor).multiplyScalar(0.75 + power * 0.95 + cruiseT * 0.55);
-    nozzleGlowSpriteMat.opacity = Math.min(0.90, 0.16 + power * 0.44 + cruiseT * 0.24) * flicker;
-    const spriteScale = (0.85 + power * 0.65 + cruiseT * 0.62) * flicker;
-    for (let i = 0; i < nozzleSprites.length; i++) {
-      nozzleSprites[i].scale.setScalar(spriteScale);
-    }
-    engineLight.intensity = 0.45 + power * 3.1 + cruiseT * 3.4;
+    optics.update(_tmpColor, power);
+    engineLight.intensity = 0.88 + power * 3.1 + cruiseT * 3.4;
 
     // Rhythmic aviation double-blink dorsal anti-collision strobe beacon
     if (config.lightsEnabled) {
@@ -2255,6 +2235,7 @@ export function buildSpacecraft(
     ],
     updateThrusters,
     dispose: () => {
+      optics.dispose();
       pbr.dispose();
       geometries.forEach((g) => g.dispose());
       materials.forEach((m) => m.dispose());
