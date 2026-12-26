@@ -9,6 +9,7 @@
 | [7c80b68](https://github.com/ItsSoren/PF/commit/7c80b68) et [92d402e](https://github.com/ItsSoren/PF/commit/92d402e) | Guide dans les options, alertes regroupées, cadrage adapté. Plafond de pixels, rendu allégé au repos et reprise WebGL hors VR. | 18 cas de résolution. Premier contrôle en portrait, paysage et PC. Refaire les captures après le recadrage. |
 | Orbites et chantier · livraison de ce commit | Fonds côtiers, fractures de glace, dépôts salins, œil de tempête par géante, crépuscule et relief à distance. Finitions de série par rôle. | Contrôler les transitions sol/orbite et les couleurs en Éco et Auto. |
 | Progression · même livraison | Le chantier fournit les coques préfabriquées. Le hangar conserve la classe, plafonne la taille et vérifie la compatibilité des baies. | Huit plafonds et correspondances de plans contrôlés. Rejouer une campagne et vérifier les anciennes sauvegardes. |
+| Caméra de poursuite | Distance divisée par deux, angle conservé. Cockpit, VR et mode photo inchangés. | Vérifier le cadrage des grandes coques en portrait. |
 
 ## Du chasseur au croiseur
 

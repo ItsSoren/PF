@@ -143,6 +143,7 @@ const _vecRight = new THREE.Vector3();
 const _vecUp = new THREE.Vector3();
 const _vecWish = new THREE.Vector3();
 const _camLookTarget = new THREE.Vector3();
+const CHASE_DISTANCE_SCALE = 0.5;
 const _camOffset = new THREE.Vector3();
 const _projVec = new THREE.Vector3();
 const _quatDelta = new THREE.Quaternion();
@@ -1331,8 +1332,8 @@ export class SpaceEngine {
     this.ship.group.quaternion.copy(this.shipQuat);
 
     const initLookFwd = Math.max(65, this.shipMetrics.lengthMeters * 3.5);
-    this.camRelPos.set(0, this.shipMetrics.camUp, this.shipMetrics.camBack).applyQuaternion(this.shipQuat);
-    this.camRelLook.set(0, this.shipMetrics.camLookUp, -initLookFwd).applyQuaternion(this.shipQuat);
+    this.camRelPos.set(0, this.shipMetrics.camUp, this.shipMetrics.camBack).multiplyScalar(CHASE_DISTANCE_SCALE).applyQuaternion(this.shipQuat);
+    this.camRelLook.set(0, this.shipMetrics.camLookUp, -initLookFwd).multiplyScalar(CHASE_DISTANCE_SCALE).applyQuaternion(this.shipQuat);
     this.camPos.copy(this.shipLocalPos).add(this.camRelPos);
     this.camLook.copy(this.shipLocalPos).add(this.camRelLook);
     this.camera.position.copy(this.camPos);
@@ -1381,8 +1382,8 @@ export class SpaceEngine {
     this.ship.group.quaternion.copy(this.shipQuat);
 
     const arrLookFwd = Math.max(65, this.shipMetrics.lengthMeters * 3.5);
-    this.camRelPos.set(0, this.shipMetrics.camUp, this.shipMetrics.camBack).applyQuaternion(this.shipQuat);
-    this.camRelLook.set(0, this.shipMetrics.camLookUp, -arrLookFwd).applyQuaternion(this.shipQuat);
+    this.camRelPos.set(0, this.shipMetrics.camUp, this.shipMetrics.camBack).multiplyScalar(CHASE_DISTANCE_SCALE).applyQuaternion(this.shipQuat);
+    this.camRelLook.set(0, this.shipMetrics.camLookUp, -arrLookFwd).multiplyScalar(CHASE_DISTANCE_SCALE).applyQuaternion(this.shipQuat);
     this.camPos.copy(this.shipLocalPos).add(this.camRelPos);
     this.camLook.copy(this.shipLocalPos).add(this.camRelLook);
     this.camera.position.copy(this.camPos);
@@ -2967,8 +2968,8 @@ export class SpaceEngine {
     // Re-frame chase camera immediately to match new ship dimensions so large hulls never clip the camera
     if (this.cameraMode === 'chase') {
       const lookFwd = Math.max(65, this.shipMetrics.lengthMeters * 3.5);
-      this.camRelPos.set(0, this.shipMetrics.camUp, this.shipMetrics.camBack).applyQuaternion(this.shipQuat);
-      this.camRelLook.set(0, this.shipMetrics.camLookUp, -lookFwd).applyQuaternion(this.shipQuat);
+      this.camRelPos.set(0, this.shipMetrics.camUp, this.shipMetrics.camBack).multiplyScalar(CHASE_DISTANCE_SCALE).applyQuaternion(this.shipQuat);
+      this.camRelLook.set(0, this.shipMetrics.camLookUp, -lookFwd).multiplyScalar(CHASE_DISTANCE_SCALE).applyQuaternion(this.shipQuat);
     }
     this.markActive();
     this.publishTelemetry(true);
@@ -3081,10 +3082,10 @@ export class SpaceEngine {
         if (this.cameraMode === 'chase') {
           const lookFwd = Math.max(65, this.shipMetrics.lengthMeters * 3.5);
           this.camRelPos
-            .set(0, this.shipMetrics.camUp, this.shipMetrics.camBack)
+            .set(0, this.shipMetrics.camUp, this.shipMetrics.camBack).multiplyScalar(CHASE_DISTANCE_SCALE)
             .applyQuaternion(this.shipQuat);
           this.camRelLook
-            .set(0, this.shipMetrics.camLookUp, -lookFwd)
+            .set(0, this.shipMetrics.camLookUp, -lookFwd).multiplyScalar(CHASE_DISTANCE_SCALE)
             .applyQuaternion(this.shipQuat);
           this.camPos.copy(this.shipLocalPos).add(this.camRelPos);
           this.camLook.copy(this.shipLocalPos).add(this.camRelLook);
@@ -3824,8 +3825,8 @@ export class SpaceEngine {
         this.angVel.set(0, 0, 0);
         this.ship.group.position.copy(this.shipLocalPos);
         this.ship.group.quaternion.copy(this.shipQuat);
-        this.camRelPos.set(0, this.shipMetrics.camUp, this.shipMetrics.camBack).applyQuaternion(this.shipQuat);
-        this.camRelLook.set(0, this.shipMetrics.camLookUp, -20).applyQuaternion(this.shipQuat);
+        this.camRelPos.set(0, this.shipMetrics.camUp, this.shipMetrics.camBack).multiplyScalar(CHASE_DISTANCE_SCALE).applyQuaternion(this.shipQuat);
+        this.camRelLook.set(0, this.shipMetrics.camLookUp, -20).multiplyScalar(CHASE_DISTANCE_SCALE).applyQuaternion(this.shipQuat);
         this.camPos.copy(this.shipLocalPos).add(this.camRelPos);
         this.camLook.copy(this.shipLocalPos).add(this.camRelLook);
         this.camera.position.copy(this.camPos);
@@ -5524,6 +5525,10 @@ export class SpaceEngine {
       const lookUp = (m.camLookUp + climbLift * 0.55) * clearance;
       _camLookTarget.copy(_vecForward).multiplyScalar(lookForward).addScaledVector(_vecUp, lookUp);
 
+      // Scale both endpoints together to preserve the chase viewing angle.
+      _camOffset.multiplyScalar(CHASE_DISTANCE_SCALE);
+      _camLookTarget.multiplyScalar(CHASE_DISTANCE_SCALE);
+
       const posLambda = this.hyperspacePhase !== 'idle' ? 12 : this.isSoftwareGl ? 13 : 11.5;
       const lookLambda = this.hyperspacePhase !== 'idle' ? 14 : this.isSoftwareGl ? 15 : 13.5;
 
@@ -6093,8 +6098,8 @@ export class SpaceEngine {
     this.ship.group.position.copy(this.shipLocalPos);
     this.ship.group.quaternion.copy(this.shipQuat);
 
-    this.camRelPos.set(0, this.shipMetrics.camUp, this.shipMetrics.camBack).applyQuaternion(this.shipQuat);
-    this.camRelLook.set(0, 0.4, -18).applyQuaternion(this.shipQuat);
+    this.camRelPos.set(0, this.shipMetrics.camUp, this.shipMetrics.camBack).multiplyScalar(CHASE_DISTANCE_SCALE).applyQuaternion(this.shipQuat);
+    this.camRelLook.set(0, 0.4, -18).multiplyScalar(CHASE_DISTANCE_SCALE).applyQuaternion(this.shipQuat);
     this.camPos.copy(this.shipLocalPos).add(this.camRelPos);
     this.camLook.copy(this.shipLocalPos).add(this.camRelLook);
     this.camera.position.copy(this.camPos);
