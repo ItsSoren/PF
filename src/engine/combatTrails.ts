@@ -17,6 +17,9 @@ void main() {
   vec3 t = (modelViewMatrix * vec4(aTail.xyz, 1.0)).xyz;
   float clipZ = -1.0;
   if (max(-h.z, -t.z) <= 1.0) {
+    vTint = vec3(0.0);
+    vTrail = vec3(0.0);
+    vGain = 0.0;
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     return;
   }

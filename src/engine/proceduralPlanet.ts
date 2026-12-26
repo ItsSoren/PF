@@ -1595,7 +1595,7 @@ export class ProceduralPlanet {
     );
 
     const splitRatio = this.isMobile || this.dynamicQuality < 0.5 ? 0.90 : 0.74;
-    const mergeRatio = splitRatio * 1.44;
+    const mergeRatio = splitRatio / 1.44;
 
     // Each split replaces a single leaf with four. Count pending nodes too.
     let splitsLeft = this.isMobile ? 2 : 4;
@@ -1626,7 +1626,7 @@ export class ProceduralPlanet {
       const wantMerge =
         !facingCamera ||
         node.level > progressiveLevelCap ||
-        node.chordSize / effDist < 1 / mergeRatio;
+        node.chordSize / effDist < mergeRatio;
 
       if (!node.mesh && !node.pending && (node.level === 0 || !wantSplit)) {
         node.pending = true;

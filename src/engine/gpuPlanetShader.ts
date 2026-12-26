@@ -266,7 +266,8 @@ float craterProfile(float r, float depth, float sizeT, float style) {
   if (style < 0.78 && sizeT > 0.36) {
     // 4. Multi-ring concentric impact basin (outer rim + inner peak ring)
     float bowl = smoothstep(0.96, 0.52, r);
-    float innerRing = exp(-pow((r - 0.46) * 7.2, 2.0)) * 0.14;
+    float ringOff = (r - 0.46) * 7.2;
+    float innerRing = exp(-ringOff * ringOff) * 0.14;
     float rim = smoothstep(0.64, 0.96, r) * (1.0 - smoothstep(0.96, 1.56, r)) * 0.14;
     return -depth * 0.84 * bowl + innerRing + rim;
   }
@@ -1380,7 +1381,8 @@ void main() {
 
   float sunDot = dot(N, L);
   float lit = smoothstep(-0.24, 0.34, sunDot);
-  float twilight = exp(-pow((sunDot + 0.03) * 4.2, 2.0));
+  float twOff = (sunDot + 0.03) * 4.2;
+  float twilight = exp(-twOff * twOff);
   float depthAtten = uLayerIndex < 0.5 ? 1.0 : uLayerIndex < 1.5 ? 0.76 : 0.46;
 
   // Multi-strata Cloud Subsurface Scattering (Beer-Lambert + Henyey-Greenstein backlit glow)

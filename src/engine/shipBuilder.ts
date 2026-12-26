@@ -85,9 +85,12 @@ void main() {
 
   // Smooth laminar plasma flow with bright Gaussian Mach shock diamonds inside the core
   float coreMask = uIsCore > 0.5 ? 1.0 : 0.0;
-  float machA = exp(-pow((vT - 0.14) * 9.5, 2.0));
-  float machB = exp(-pow((vT - 0.32) * 8.5, 2.0)) * 0.72;
-  float machC = exp(-pow((vT - 0.52) * 7.5, 2.0)) * 0.42;
+  float machOffA = (vT - 0.14) * 9.5;
+  float machOffB = (vT - 0.32) * 8.5;
+  float machOffC = (vT - 0.52) * 7.5;
+  float machA = exp(-machOffA * machOffA);
+  float machB = exp(-machOffB * machOffB) * 0.72;
+  float machC = exp(-machOffC * machOffC) * 0.42;
   float shockNodes = (machA + machB + machC) * coreMask;
 
   float flow = 0.88 + 0.12 * sin(vT * 16.0 - uTime * 38.0 + sin(vAngle * 2.0) * 0.5);

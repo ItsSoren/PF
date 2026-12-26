@@ -46,7 +46,8 @@ interface QueuedPatchJob {
 class SharedPlanetWorkerPool implements PlanetWorkerPool {
   private workers: Worker[] = [];
   private workerBusy: boolean[] = [];
-  private callbacks = new Map<string, (res: PatchResult) => void>();
+  private workerActiveKeys: Array<string | null> = [];
+  private callbacks = new Map<string, { onResult: (res: PatchResult) => void; onCancel?: () => void }>();
   private queue: QueuedPatchJob[] = [];
   private maxInFlight: number;
   private inFlightCount = 0;
@@ -64,24 +65,36 @@ class SharedPlanetWorkerPool implements PlanetWorkerPool {
           this.workerBusy[idx] = false;
           this.inFlightCount = Math.max(0, this.inFlightCount - 1);
           const result = e.data;
-          const cb = this.callbacks.get(result.key);
+          if (this.workerActiveKeys[idx] === result.key) {
+            this.workerActiveKeys[idx] = null;
+          }
+          const entry = this.callbacks.get(result.key);
           this.callbacks.delete(result.key);
-          if (!this.disposed && cb) {
-            cb(result);
+          if (!this.disposed && entry) {
+            entry.onResult(result);
           }
           this.pump();
         };
         w.onerror = () => {
           this.workerBusy[idx] = false;
           this.inFlightCount = Math.max(0, this.inFlightCount - 1);
+          const failedKey = this.workerActiveKeys[idx];
+          this.workerActiveKeys[idx] = null;
+          if (failedKey) {
+            const entry = this.callbacks.get(failedKey);
+            this.callbacks.delete(failedKey);
+            entry?.onCancel?.();
+          }
           this.pump();
         };
         this.workers.push(w);
         this.workerBusy.push(false);
+        this.workerActiveKeys.push(null);
       }
     } catch {
       this.workers = [];
       this.workerBusy = [];
+      this.workerActiveKeys = [];
     }
   }
 
@@ -143,8 +156,9 @@ class SharedPlanetWorkerPool implements PlanetWorkerPool {
         continue;
       }
       this.workerBusy[i] = true;
+      this.workerActiveKeys[i] = job.req.key;
       this.inFlightCount += 1;
-      this.callbacks.set(job.req.key, job.onResult);
+      this.callbacks.set(job.req.key, { onResult: job.onResult, onCancel: job.onCancel });
       this.workers[i].postMessage(job.req);
     }
   }
@@ -155,12 +169,16 @@ class SharedPlanetWorkerPool implements PlanetWorkerPool {
       job.onCancel?.();
     }
     this.queue.length = 0;
+    for (const entry of this.callbacks.values()) {
+      entry.onCancel?.();
+    }
     this.callbacks.clear();
     for (const w of this.workers) {
       w.terminate();
     }
     this.workers.length = 0;
     this.workerBusy.length = 0;
+    this.workerActiveKeys.length = 0;
   }
 }
 

@@ -175,9 +175,15 @@ export async function prepareSpaceTextures(seed: number, aniso: number, size: nu
   for (;;) {
     const row = gen.next();
     if (row.done === true) return row.value;
-    if (performance.now() - start > 7) {
+    if (performance.now() - start > 16) {
       report(row.value);
-      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+      await new Promise<void>(resolve => {
+        if (typeof document !== 'undefined' && document.hidden) {
+          window.setTimeout(resolve, 0);
+        } else {
+          requestAnimationFrame(() => resolve());
+        }
+      });
       start = performance.now();
     }
   }
@@ -326,7 +332,7 @@ function* textureRows(seed: number, maxAnisotropy: number, rSize: number): Gener
     const v = (Math.floor(i / bins) + 0.5) / bins;
     return craters.filter(cr => {
       const dx = Math.abs(u - cr.u), dy = Math.abs(v - cr.v);
-      const extent = cr.r * 1.38 + 0.5 / bins;
+      const extent = cr.r * 1.56 + 0.5 / bins;
       return Math.min(dx, 1 - dx) <= extent && Math.min(dy, 1 - dy) <= extent;
     });
   });
@@ -360,15 +366,17 @@ function* textureRows(seed: number, maxAnisotropy: number, rSize: number): Gener
       let craterRim = 0;
       for (let c = 0; c < nearby.length; c++) {
         const cr = nearby[c];
-        let du = Math.abs(un - cr.u);
-        if (du > 0.5) du = 1 - du;
-        let dv = Math.abs(vn - cr.v);
-        if (dv > 0.5) dv = 1 - dv;
-        const maxRange = cr.r * 1.38;
-        const d2 = du * du + dv * dv;
+        let sdu = un - cr.u;
+        if (sdu > 0.5) sdu -= 1;
+        else if (sdu < -0.5) sdu += 1;
+        let sdv = vn - cr.v;
+        if (sdv > 0.5) sdv -= 1;
+        else if (sdv < -0.5) sdv += 1;
+        const maxRange = cr.r * 1.56;
+        const d2 = sdu * sdu + sdv * sdv;
         if (d2 < maxRange * maxRange) {
           const dist = Math.sqrt(d2);
-          const ang = Math.atan2(vn - cr.v, un - cr.u);
+          const ang = Math.atan2(sdv, sdu);
           const wobble = 1 + 0.08 * Math.sin(ang * 3 + cr.phase) + 0.05 * Math.cos(ang * 5 - cr.phase * 1.4);
           const d = (dist / cr.r) * wobble;
           if (d < 0.88) {

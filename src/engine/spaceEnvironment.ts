@@ -8,7 +8,7 @@ export interface SpaceEnvironment {
   dustLines: THREE.LineSegments;
   bakeIfNeeded: (renderer: THREE.WebGLRenderer) => void;
   invalidateSky: () => void;
-  setHighQuality: (high: boolean, maxTextureSize?: number) => void;
+  setHighQuality: (high: boolean, maxTextureSize?: number, low?: boolean) => void;
   setLowQuality: (low: boolean) => void;
   updateDust: (velocity: THREE.Vector3, dt: number, cruiseFactor: number) => void;
   setGalaxyOffset: (galaxy: IntVec3) => void;
@@ -46,10 +46,10 @@ float vnoise(vec3 x) {
   );
 }
 
-float fbm4(vec3 p) {
+float fbm3(vec3 p) {
   float v = 0.0;
   float a = 0.5;
-  for (int i = 0; i < 4; i++) {
+  for (int i = 0; i < 3; i++) {
     v += (vnoise(p) * 2.0 - 1.0) * a;
     p = p * 2.08 + vec3(11.3, -7.1, 5.7);
     a *= 0.5;
@@ -57,10 +57,10 @@ float fbm4(vec3 p) {
   return v;
 }
 
-float fbm5(vec3 p) {
+float fbm4(vec3 p) {
   float v = 0.0;
   float a = 0.5;
-  for (int i = 0; i < 5; i++) {
+  for (int i = 0; i < 4; i++) {
     v += vnoise(p) * a;
     p = p * 2.09 + vec3(-6.4, 9.2, 4.1);
     a *= 0.5;
@@ -128,15 +128,15 @@ void main() {
 
   // Smooth large-scale warp so galactic clouds and nebulae flow organically without grain
   vec3 warp = vec3(
-    fbm4(gDir * 2.8 + uSeedOff),
-    fbm4(gDir * 2.8 + uSeedOff + vec3(4.1, -2.7, 3.3)),
-    fbm4(gDir * 2.8 + uSeedOff + vec3(-3.2, 5.1, -1.9))
+    fbm3(gDir * 2.8 + uSeedOff),
+    fbm3(gDir * 2.8 + uSeedOff + vec3(4.1, -2.7, 3.3)),
+    fbm3(gDir * 2.8 + uSeedOff + vec3(-3.2, 5.1, -1.9))
   ) * 0.22;
 
-  float macroCloud = fbm5(gDir * 3.2 + warp + uSeedOff);
-  float midCloud = fbm5(gDir * 6.2 - warp * 1.1 + uSeedOff * 1.4);
-  float softWisps = fbm4(gDir * 9.5 + warp * 1.4 - uSeedOff * 0.8) * 0.5 + 0.5;
-  float dustNoise = fbm5(gDir * 7.8 + warp * 1.3 + uSeedOff * 1.7);
+  float macroCloud = fbm4(gDir * 3.2 + warp + uSeedOff);
+  float midCloud = fbm4(gDir * 6.2 - warp * 1.1 + uSeedOff * 1.4);
+  float softWisps = fbm3(gDir * 9.5 + warp * 1.4 - uSeedOff * 0.8) * 0.5 + 0.5;
+  float dustNoise = fbm4(gDir * 7.8 + warp * 1.3 + uSeedOff * 1.7);
 
   // Gentle translucent dust lanes along the galactic plane (no noisy blotches or harsh rifts)
   float riftMask = smoothstep(0.44, 0.84, dustNoise * 0.72 + softWisps * 0.28);
@@ -270,8 +270,8 @@ export function buildSpaceEnvironment(
       stencilBuffer: false,
     });
 
-  let bakeW = isMobile ? 2048 : 4096;
-  let bakeH = isMobile ? 1024 : 2048;
+  let bakeW = isMobile ? 1024 : 2048;
+  let bakeH = isMobile ? 512 : 1024;
   let skyTarget = makeSkyTarget(bakeW, bakeH);
 
   const bakeQuadGeo = trackGeo(new THREE.PlaneGeometry(2, 2));
@@ -421,9 +421,9 @@ export function buildSpaceEnvironment(
     dirtyBake = true;
   };
 
-  const setHighQuality = (high: boolean, maxTextureSize = 4096) => {
-    const capW = Math.min(4096, Math.max(1024, maxTextureSize));
-    const nextW = high ? capW : Math.min(2048, capW);
+  const setHighQuality = (_high: boolean, maxTextureSize = 2048, low = false) => {
+    const capW = Math.min(2048, Math.max(1024, maxTextureSize));
+    const nextW = low ? 1024 : capW;
     const nextH = nextW >> 1;
     if (nextW === bakeW && nextH === bakeH) return;
     bakeW = nextW;

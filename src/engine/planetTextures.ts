@@ -18,7 +18,7 @@ export interface BakedPlanetMaps {
 }
 
 /** Generate shared reusable procedural cloud, ring, rock bump, halo, and point textures. */
-export function createPlanetTextures(seed: number, maxAnisotropy: number, isMobile = false): PlanetTextureSet {
+export function createPlanetTextures(seed: number, maxAnisotropy: number, _isMobile = false): PlanetTextureSet {
 
   // 2. High-resolution 2048px aperiodic planetary ring radial strip
   // (many fine bands of varied widths & opacities separated by crisp dark empty gaps — zero repeating sine stripes!)
@@ -175,7 +175,7 @@ export function createPlanetTextures(seed: number, maxAnisotropy: number, isMobi
   atmoHalo.colorSpace = THREE.SRGBColorSpace;
 
   // 4. Seamless tileable stratified rocky micro-grain bump map (active strictly below 2 km!)
-  const rs = isMobile ? 256 : 384;
+  const rs = 256;
   const rockCanvas = document.createElement('canvas');
   rockCanvas.width = rs;
   rockCanvas.height = rs;
@@ -256,7 +256,7 @@ export function createBakedPlanetMaps(
   maxAnisotropy: number,
   isMobile: boolean,
 ): BakedPlanetMaps {
-  const w = params.isMoon ? 512 : isMobile ? 1024 : 1280;
+  const w = params.isMoon ? 512 : isMobile ? 512 : 1024;
   const h = w >> 1;
 
   const albedoCanvas = document.createElement('canvas');

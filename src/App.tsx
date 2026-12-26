@@ -604,6 +604,7 @@ function AstraeaApp() {
       },
     });
     engine.setInitialSector(gameStateRef.current.sectors.current);
+    engine.setInitialShipBlueprint(getActiveFleetShip(gameStateRef.current.fleet).blueprint);
     engine.setCargoSnapshot(gameStateRef.current.resources);
     engine.setShipUpgrades(gameStateRef.current.progression.upgrades);
     engine.setPvpEnabled(coopPositionOnlyRef.current ? false : pvpEnabledRef.current);
@@ -615,10 +616,6 @@ function AstraeaApp() {
         sEl.textContent = 'Synchronisation de la télémétrie…';
       }
       const activeShip = getActiveFleetShip(gameStateRef.current.fleet);
-      const activeBp = activeShip.blueprint;
-      if (activeBp.mode === 'custom') {
-        engine.setShipBlueprint(activeBp);
-      }
       engine.setActiveSubsystems(
         activeShip.subsystems ?? createFullSubsystems(),
         activeShip.shipClass === 'cruiser',
@@ -628,6 +625,7 @@ function AstraeaApp() {
       engine.setPvpEnabled(coopPositionOnlyRef.current ? false : pvpEnabledRef.current);
 
       const snap = engine.getMapSnapshot();
+      if (!snap) return;
       const t = telemetryRef.current;
       engine.setSectorName(snap.systemName || t.systemName || 'Secteur local');
       setGameState((prev) =>
@@ -645,9 +643,18 @@ function AstraeaApp() {
       );
     }).catch(error => {
       if (engineRef.current !== engine) return;
-      console.error(error);
       window.clearTimeout(fallbackTimer);
-      if (statusEl) statusEl.textContent = 'Démarrage interrompu. Recharge la page.';
+      const isWebGlUnavailable = error instanceof Error && error.message.startsWith('WEBGL_UNAVAILABLE');
+      if (!isWebGlUnavailable) {
+        console.error(error);
+      }
+      const splash = document.getElementById('boot-splash');
+      if (splash) splash.dataset.error = '1';
+      if (statusEl) {
+        statusEl.textContent = isWebGlUnavailable
+          ? 'Ce navigateur a bloqué WebGL (GPU désactivé). Active l’accélération graphique dans les paramètres, ferme les onglets 3D en trop, ou ouvre le jeu dans un nouvel onglet.'
+          : 'Démarrage interrompu. Clique sur Réessayer.';
+      }
     });
 
     engine.setPhotoZoomHandler((z) => {
@@ -1059,6 +1066,7 @@ function AstraeaApp() {
       lastJumpCountRef.current = telemetry.sectorJumpCount;
     }
     const snap = eng.getMapSnapshot();
+    if (!snap) return;
     eng.setSectorName(snap.systemName || telemetry.systemName || 'Secteur local');
     setGameState((prev) =>
       recordSectorVisit(prev, {
@@ -1906,7 +1914,7 @@ function AstraeaApp() {
 
   const myLocalPosMeters =
     networkOpen && engineRef.current
-      ? engineRef.current.getMapSnapshot().shipLocalFromStar
+      ? (engineRef.current.getMapSnapshot()?.shipLocalFromStar ?? { x: 0, y: 0, z: 0 })
       : { x: 0, y: 0, z: 0 };
 
   const onlineCount = relayStatus === 'connected' ? remotePilots.length + (relaySlot >= 0 ? 1 : 0) : 0;

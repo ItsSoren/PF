@@ -352,7 +352,8 @@ void main() {
 
   // Day/twilight/night scattering transitions based on solar zenith angle (kept light and crystal-clear!)
   float dayMask = smoothstep(-0.20, 0.24, sunElev);
-  float twilight = exp(-pow((sunElev + 0.02) * 4.4, 2.0));
+  float twOff = (sunElev + 0.02) * 4.4;
+  float twilight = exp(-twOff * twOff);
   float horizonBand = exp(-max(0.0, zenith) * 7.2);
   float skyHorizonFade = smoothstep(-0.08, 0.02, zenith);
 
@@ -434,15 +435,11 @@ const _horizonMatScratch = new THREE.Matrix4();
 const _horizonQuatScratch = new THREE.Quaternion();
 const _alignNegFwdScratch = new THREE.Vector3();
 
-function detectSoftwareGl(): boolean {
+function checkIsSoftwareGl(gl: WebGLRenderingContext | WebGL2RenderingContext): boolean {
   try {
-    const canvas = document.createElement('canvas');
-    const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
-    if (!gl) return true;
     const ext = gl.getExtension('WEBGL_debug_renderer_info');
     const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
     const gpu = String(gl.getParameter(param));
-    gl.getExtension('WEBGL_lose_context')?.loseContext();
     return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
   } catch {
     return true;
@@ -808,25 +805,32 @@ export class SpaceEngine {
       if (panel) panel.dataset.goal = String(goal);
       const status = document.getElementById('boot-splash-status');
       if (status) status.textContent = label;
-      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+      await new Promise<void>(resolve => {
+        if (typeof document !== 'undefined' && document.hidden) {
+          window.setTimeout(resolve, 0);
+        } else {
+          requestAnimationFrame(() => resolve());
+        }
+      });
       return !this.disposed;
     };
     if (!await stage(180, 'Initialisation du rendu…')) return;
-    this.isSoftwareGl = detectSoftwareGl();
-    this.isMobile =
-      this.isSoftwareGl ||
+    const isTouchLike =
       window.matchMedia?.('(pointer: coarse)').matches ||
       window.innerWidth <= 900;
-    this.autoTier = this.getDefaultAutoTier();
-    this.autoQualityLevel = this.tierToQualityLevel(this.autoTier);
-    this.autoTargetFps = this.tierToTargetFps(this.autoTier);
 
-    // 1. Initialize renderer with guaranteed logarithmic depth buffer
-    const { renderer, backend } = await this.createRenderer();
+    // 1. Initialize renderer with guaranteed logarithmic depth buffer (single context acquisition)
+    const { renderer, backend, isSoftwareGl } = await this.createRenderer(isTouchLike);
     if (this.disposed) {
       renderer.dispose();
       return;
     }
+
+    this.isSoftwareGl = isSoftwareGl;
+    this.isMobile = isSoftwareGl || isTouchLike;
+    this.autoTier = this.getDefaultAutoTier();
+    this.autoQualityLevel = this.tierToQualityLevel(this.autoTier);
+    this.autoTargetFps = this.tierToTargetFps(this.autoTier);
 
     this.renderer = renderer;
     this.backend = backend;
@@ -921,7 +925,7 @@ export class SpaceEngine {
 
     // 3. Build permanent starfield + Milky Way dome, star system manager, hyperspace tunnel, and ship
     if (!await stage(320, 'Création des matériaux…')) return;
-    const rockSize = this.qualityMode === 'high' && !this.isSoftwareGl ? 512 : (this.isMobile || this.qualityMode === 'eco' ? 192 : 256);
+    const rockSize = this.qualityMode === 'high' && !this.isSoftwareGl ? 512 : (this.isMobile || this.qualityMode === 'eco' ? 128 : 256);
     this.textures = await prepareSpaceTextures(this.seedInt, maxAniso, rockSize, p => {
       if (panel && !this.disposed) panel.dataset.goal = String(320 + Math.round(200 * p));
     });
@@ -930,7 +934,7 @@ export class SpaceEngine {
     const startLowSky = this.isSoftwareGl || this.qualityMode === 'eco' || (this.qualityMode === 'auto' && this.isMobile);
     this.env = buildSpaceEnvironment(this.seedInt, this.textures, startLowSky);
     this.env.setLowQuality(startLowSky);
-    this.env.setHighQuality(this.qualityMode === 'high' && !this.isSoftwareGl, this.maxTextureSize);
+    this.env.setHighQuality(this.qualityMode === 'high' && !this.isSoftwareGl, this.maxTextureSize, startLowSky);
     this.scene.add(this.env.skyGroup);
 
     // Volumetric swirling gas-giant cloud immersion dome (depth-graded background haze complementing 3D cloud decks)
@@ -1067,14 +1071,25 @@ export class SpaceEngine {
 
     // Existing spacecraft (preserved intact, batched static geometry & mobile-tuned lighting)
     if (!await stage(620, 'Assemblage du vaisseau…')) return;
-    this.ship = buildSpacecraft(
-      DEFAULT_SHIP_CONFIG,
-      this.seedInt,
-      this.textures.thrusterPlume,
-      maxAniso,
-      this.textures.nozzleGlow,
-      this.isMobile,
-    );
+    this.ship =
+      this.shipBlueprint.mode === 'custom'
+        ? buildCustomSpacecraft(
+            this.shipBlueprint,
+            this.seedInt,
+            this.textures.thrusterPlume,
+            maxAniso,
+            this.textures.nozzleGlow,
+            this.isMobile,
+            false,
+          )
+        : buildSpacecraft(
+            DEFAULT_SHIP_CONFIG,
+            this.seedInt,
+            this.textures.thrusterPlume,
+            maxAniso,
+            this.textures.nozzleGlow,
+            this.isMobile,
+          );
     this.scene.add(this.ship.group);
 
     // Pooled 3D multiplayer ally ships group (real 3D spacecraft, never blue cones)
@@ -1161,6 +1176,7 @@ export class SpaceEngine {
     );
     this.combatWorld.setPvpEnabled(this.pvpEnabled);
     this.combatWorld.setQualityMode(this.qualityMode);
+    this.combatWorld.setPixelRatio(pixelRatio);
     if (this.latestCargoSnapshot) {
       this.combatWorld.setPlayerCargo(this.latestCargoSnapshot);
     }
@@ -1211,9 +1227,13 @@ export class SpaceEngine {
     }
 
     if (!await stage(940, 'Préparation des shaders…')) return;
-    if (!this.isSoftwareGl && renderer instanceof THREE.WebGLRenderer && renderer.extensions.has('KHR_parallel_shader_compile')) {
+    if (!this.isSoftwareGl && renderer instanceof THREE.WebGLRenderer) {
       try {
-        await renderer.compileAsync(this.scene, this.camera);
+        if (renderer.extensions.has('KHR_parallel_shader_compile')) {
+          await renderer.compileAsync(this.scene, this.camera);
+        } else {
+          renderer.compile(this.scene, this.camera);
+        }
       } catch {
         // Ignore non-fatal shader prewarm errors
       }
@@ -1245,6 +1265,19 @@ export class SpaceEngine {
           system: { ...sector.system },
         }
       : null;
+  }
+
+  public setInitialShipBlueprint(bp: CustomShipBlueprint): void {
+    this.shipBlueprint = bp;
+    this.shipMetrics = computeShipMetrics(bp);
+    this.shipStats = computeShipStats(this.shipUpgrades, this.shipMetrics);
+  }
+
+  private syncParticlePixelRatio(ratio: number): void {
+    if (this.gasCloudPuffsMat?.uniforms.uPixelRatio) {
+      this.gasCloudPuffsMat.uniforms.uPixelRatio.value = Math.min(2, Math.max(0.5, ratio));
+    }
+    this.combatWorld?.setPixelRatio(ratio);
   }
 
   private loadOriginSystemAndSpawn(useSavedSector = false): void {
@@ -1417,15 +1450,69 @@ export class SpaceEngine {
     planet.forceLodUpdate();
   }
 
-  private async createRenderer(): Promise<{ renderer: RendererLike; backend: 'WebGPU' | 'WebGL2' }> {
+  private async createRenderer(
+    isTouchLike: boolean,
+  ): Promise<{ renderer: RendererLike; backend: 'WebGPU' | 'WebGL2'; isSoftwareGl: boolean }> {
     // Dedicated WebGL2 renderer guarantees crisp MSAA, PMREM metallic reflections,
     // logarithmic depth precision, and continuous Rayleigh Fresnel atmospheric shaders everywhere.
-    const webglRenderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl && !this.isMobile,
-      powerPreference: this.isMobile ? 'default' : 'high-performance',
-      logarithmicDepthBuffer: true,
-    });
-    return { renderer: webglRenderer as unknown as RendererLike, backend: 'WebGL2' };
+    // Acquire a single context up-front so disabled/sandboxed browsers fail cleanly without
+    // triggering noisy THREE.WebGLRenderer console errors or double context allocation.
+    let canvas: HTMLCanvasElement | null = null;
+    const attempts: Array<WebGLContextAttributes | undefined> = [
+      {
+        antialias: !isTouchLike,
+        powerPreference: isTouchLike ? 'default' : 'high-performance',
+        alpha: false,
+        depth: true,
+        stencil: false,
+        failIfMajorPerformanceCaveat: false,
+      },
+      {
+        antialias: false,
+        powerPreference: 'default',
+        alpha: false,
+        failIfMajorPerformanceCaveat: false,
+      },
+      undefined,
+    ];
+    let gl: WebGL2RenderingContext | null = null;
+    for (const opts of attempts) {
+      const attemptCanvas = document.createElement('canvas');
+      try {
+        const ctx = opts
+          ? attemptCanvas.getContext('webgl2', opts)
+          : attemptCanvas.getContext('webgl2');
+        if (ctx) {
+          canvas = attemptCanvas;
+          gl = ctx as WebGL2RenderingContext;
+          break;
+        }
+      } catch {
+        // Try next context configuration
+      }
+    }
+    if (!gl || !canvas) {
+      throw new Error('WEBGL_UNAVAILABLE: WebGL context unavailable');
+    }
+    const isSoftwareGl = checkIsSoftwareGl(gl);
+    try {
+      const webglRenderer = new THREE.WebGLRenderer({
+        canvas,
+        context: gl,
+        antialias: !isSoftwareGl && !isTouchLike,
+        powerPreference: isTouchLike ? 'default' : 'high-performance',
+        logarithmicDepthBuffer: true,
+      });
+      return {
+        renderer: webglRenderer as unknown as RendererLike,
+        backend: 'WebGL2',
+        isSoftwareGl,
+      };
+    } catch (err) {
+      gl.getExtension('WEBGL_lose_context')?.loseContext();
+      const detail = err instanceof Error ? err.message : 'WebGL context unavailable';
+      throw new Error(`WEBGL_UNAVAILABLE: ${detail}`);
+    }
   }
 
   private bindEvents(): void {
@@ -1595,6 +1682,7 @@ export class SpaceEngine {
     this.camera.updateProjectionMatrix();
     this.renderer.setPixelRatio(appliedRatio);
     this.renderer.setSize(width, height);
+    this.syncParticlePixelRatio(appliedRatio);
     if (this.composer && this.useComposer) {
       this.composer.setPixelRatio(appliedRatio);
       this.composer.setSize(width, height);
@@ -2536,6 +2624,7 @@ export class SpaceEngine {
       this.basePixelRatio = pixelRatio;
       this.renderer.setPixelRatio(pixelRatio);
       this.renderer.setSize(width, height);
+      this.syncParticlePixelRatio(pixelRatio);
 
       const shadows = this.shouldEnableShadows();
       this.renderer.shadowMap.enabled = shadows;
@@ -2560,7 +2649,7 @@ export class SpaceEngine {
     }
     const highSky = !this.isSoftwareGl && mode === 'high';
     const lowSky = this.isSoftwareGl || mode === 'eco' || (mode === 'auto' && this.isMobile);
-    this.env?.setHighQuality(highSky, this.maxTextureSize);
+    this.env?.setHighQuality(highSky, this.maxTextureSize, lowSky);
     this.env?.setLowQuality(lowSky);
     this.systemManager?.setQualityMode(mode, this.isMobile);
     this.combatWorld?.setQualityMode(mode);
@@ -4174,6 +4263,7 @@ export class SpaceEngine {
             const h = this.mount.clientHeight || window.innerHeight;
             this.renderer.setPixelRatio(applied);
             this.renderer.setSize(w, h, false);
+            this.syncParticlePixelRatio(applied);
             if (this.composer && this.useComposer) {
               this.composer.setPixelRatio(applied);
               this.composer.setSize(w, h);
@@ -4417,6 +4507,7 @@ export class SpaceEngine {
       planetCtx: this.buildPlanetAtmoCtx(),
       pvpTargets: this.pvpTargetsScratch,
       friendlyCruiserPos: friendlyCruiserUnit ? friendlyCruiserUnit.pos : null,
+      viewHeight: this.viewHeight,
     });
     const combatShake = this.combatWorld.consumeCameraShake();
     const reduceMotion =
@@ -5345,7 +5436,9 @@ export class SpaceEngine {
     }
 
     // 4. Floating-origin recenter + seamless local star-system streaming (keep skybox nebulae steady!)
+    let didRecenter = false;
     if (this.shipLocalPos.lengthSq() > ORIGIN_RECENTER_THRESHOLD * ORIGIN_RECENTER_THRESHOLD) {
+      didRecenter = true;
       const ox = this.shipLocalPos.x;
       const oy = this.shipLocalPos.y;
       const oz = this.shipLocalPos.z;
@@ -5367,7 +5460,7 @@ export class SpaceEngine {
 
     }
     // Skip systems crossed in a few frames. Finish the last load even if braking stops recentering.
-    if (this.pendingCell || this.shipLocalPos.lengthSq() === 0) {
+    if (this.pendingCell || didRecenter) {
       const cellKey = systemCellKey(
         this.floatingOrigin.galaxy,
         this.floatingOrigin.sector,
@@ -6368,8 +6461,9 @@ export class SpaceEngine {
     return out;
   }
 
-  public getMapSnapshot(): MapSnapshot {
-    const spec = this.systemManager.currentSpec;
+  public getMapSnapshot(): MapSnapshot | null {
+    const spec = this.systemManager?.currentSpec;
+    if (!spec) return null;
     const starCoords = spec.star.coords;
     const shipAbsCoords = this.shipAbsScratch;
     shipAbsCoords.galaxy.x = this.floatingOrigin.galaxy.x;

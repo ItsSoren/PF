@@ -4233,6 +4233,7 @@ export class CombatWorld {
     planetCtx: PlanetAtmosphereContext;
     pvpTargets: PvpTargetProxy[];
     friendlyCruiserPos?: THREE.Vector3 | null;
+    viewHeight?: number;
   }): CombatTelemetry {
     const {
       dt,
@@ -4252,6 +4253,7 @@ export class CombatWorld {
       inHyperspace,
       planetCtx,
       pvpTargets,
+      viewHeight,
     } = params;
     this.carrierCapacity = Math.max(0, Math.min(MAX_ESCORT_FIGHTERS, fighterBayCapacity));
     this.lastShipQuat.copy(shipQuat);
@@ -5016,7 +5018,7 @@ export class CombatWorld {
 
     // Sync particle shader focal scale with live viewport & FOV so explosions look consistent on all screens
     const fovRad = THREE.MathUtils.degToRad(camera.fov || 54);
-    const viewH = window.innerHeight || 720;
+    const viewH = viewHeight && viewHeight > 0 ? viewHeight : window.innerHeight || 720;
     const focalPx = viewH / (2 * Math.tan(fovRad * 0.5));
     this.fireMat.uniforms.uFocalPx.value = focalPx;
     this.smokeMat.uniforms.uFocalPx.value = focalPx;
@@ -7042,6 +7044,31 @@ export class CombatWorld {
     for (const missile of this.missiles) {
       if (missile.active && !missile.fromPlayer && missile.isHeavy) incomingHeavyMissiles++;
     }
+    const inCombat = this.isInCombat();
+    const fleeEst = inCombat ? this.computeFleeEstimate() : null;
+    const hangarCap = computeHangarLaunchCapacity(
+      this.subsystems.hangars,
+      this.carrierCapacity,
+      HANGAR_BASE_MAX_CORVETTES,
+      this.disabledCruiser,
+    );
+    let soonestTelegraph: EnemyUnit | null = null;
+    let activeCapital: EnemyUnit | undefined;
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
+      if ((e.heavyTelegraphTimer ?? 0) > 0) {
+        if (!soonestTelegraph || (e.heavyTelegraphTimer ?? 0) < (soonestTelegraph.heavyTelegraphTimer ?? 0)) {
+          soonestTelegraph = e;
+        }
+      }
+      if (!activeCapital && (e.arch === 'destroyer' || e.arch === 'dreadnought' || e.arch === 'carrier')) {
+        activeCapital = e;
+      }
+    }
+    let chainExplosionsActive = 0;
+    for (let i = 0; i < this.pendingExplosions.length; i++) {
+      if (this.pendingExplosions[i].active) chainExplosionsActive++;
+    }
     return {
       shield: Math.round(this.shield),
       maxShield: this.stats.maxShield,
@@ -7090,18 +7117,18 @@ export class CombatWorld {
       deployedFighterCount: Math.min(this.carrierCapacity, this.escortFighters.length) - docked,
       fighterBayCapacity: this.carrierCapacity,
       fightersRecalling: this.fightersRecalling,
-      inCombat: this.isInCombat(),
-      fleeConfirmOpen: this.fleeConfirmOpen && this.isInCombat(),
-      fleeActive: this.fleeActive && this.isInCombat(),
-      fleeStatus: this.fleeActive && this.isInCombat() ? this.fleeStatus : 'idle',
+      inCombat,
+      fleeConfirmOpen: this.fleeConfirmOpen && inCombat,
+      fleeActive: this.fleeActive && inCombat,
+      fleeStatus: this.fleeActive && inCombat ? this.fleeStatus : 'idle',
       fleeRemainingSec: this.fleeRemainingSec,
       fleeTotalSec: this.fleeTotalSec,
       fleeHitFreezeSec: this.fleeHitFreezeTimer,
-      fleeEstimatedSummary: this.isInCombat() ? this.computeFleeEstimate().summary : '',
-      fleeLootLossPct: this.isInCombat() ? this.computeFleeEstimate().lootLossPct : 0,
-      fleeCargoLossPct: this.isInCombat() ? this.computeFleeEstimate().cargoLossPct : 0,
-      fleeHullDamagePct: this.isInCombat() ? this.computeFleeEstimate().hullDamagePct : 0,
-      fleeEngagedCount: this.isInCombat() ? this.computeFleeEstimate().engagedCount : 0,
+      fleeEstimatedSummary: fleeEst ? fleeEst.summary : '',
+      fleeLootLossPct: fleeEst ? fleeEst.lootLossPct : 0,
+      fleeCargoLossPct: fleeEst ? fleeEst.cargoLossPct : 0,
+      fleeHullDamagePct: fleeEst ? fleeEst.hullDamagePct : 0,
+      fleeEngagedCount: fleeEst ? fleeEst.engagedCount : 0,
       fleeFinishedNotice: this.fleeNoticeTimer > 0 ? this.fleeFinishedNotice : '',
       fleeInterruptedCount: this.fleeInterruptedCount,
       fleeRecalledCount: this.fleeRecalledCount,
@@ -7116,76 +7143,50 @@ export class CombatWorld {
       emergencyRepairReactorPct: Math.round(this.subsystems.reactor),
       wreckEventNotice: this.wreckEventTimer > 0 ? this.wreckEventNotice : '',
       hangarOrder: this.hangarOrder,
-      hangarTierLabel: computeHangarLaunchCapacity(
-        this.subsystems.hangars,
-        this.carrierCapacity,
-        HANGAR_BASE_MAX_CORVETTES,
-        this.disabledCruiser,
-      ).tierLabel,
-      hangarMaxFighters: computeHangarLaunchCapacity(
-        this.subsystems.hangars,
-        this.carrierCapacity,
-        HANGAR_BASE_MAX_CORVETTES,
-        this.disabledCruiser,
-      ).maxFighters,
+      hangarTierLabel: hangarCap.tierLabel,
+      hangarMaxFighters: hangarCap.maxFighters,
       hangarFightersOut: fightersOut,
-      hangarMaxCorvettes: computeHangarLaunchCapacity(
-        this.subsystems.hangars,
-        this.carrierCapacity,
-        HANGAR_BASE_MAX_CORVETTES,
-        this.disabledCruiser,
-      ).maxCorvettes,
+      hangarMaxCorvettes: hangarCap.maxCorvettes,
       hangarCorvettesOut: corvettesOut,
-      hangarCanLaunch: computeHangarLaunchCapacity(
-        this.subsystems.hangars,
-        this.carrierCapacity,
-        HANGAR_BASE_MAX_CORVETTES,
-        this.disabledCruiser,
-      ).canLaunch,
+      hangarCanLaunch: hangarCap.canLaunch,
       powerAllocation: { ...this.powerAllocation },
       chargeLaserPct: Math.round(this.chargeLaserState.charge * 100),
       chargeLaserActive: this.chargeLaserState.charging,
       chargeLaserCooldownSec: Number(this.chargeLaserState.cooldown.toFixed(1)),
       incomingHeavyMissiles,
       turretInterceptsCount: this.turretInterceptsCount,
-      telegraphedAttack: ((): TelegraphedAttackInfo | null => {
-        let soonest: EnemyUnit | null = null;
-        for (let i = 0; i < this.enemies.length; i++) {
-          const e = this.enemies[i];
-          if ((e.heavyTelegraphTimer ?? 0) > 0) {
-            if (!soonest || (e.heavyTelegraphTimer ?? 0) < (soonest.heavyTelegraphTimer ?? 0)) {
-              soonest = e;
-            }
+      telegraphedAttack: soonestTelegraph
+        ? {
+            sourceId: soonestTelegraph.id,
+            sourceName: soonestTelegraph.name,
+            label: (soonestTelegraph.heavyTelegraphTimer ?? 0) <= 1.4 ? 'Axe fixé • esquivez' : 'Charge du canon lourd',
+            remainingSec: Number((soonestTelegraph.heavyTelegraphTimer ?? 0).toFixed(1)),
+            totalSec: HEAVY_ATTACK_TELEGRAPH_SEC,
           }
-        }
-        if (!soonest) return null;
-        return {
-          sourceId: soonest.id,
-          sourceName: soonest.name,
-          label: (soonest.heavyTelegraphTimer ?? 0) <= 1.4 ? 'Axe fixé • esquivez' : 'Charge du canon lourd',
-          remainingSec: Number((soonest.heavyTelegraphTimer ?? 0).toFixed(1)),
-          totalSec: HEAVY_ATTACK_TELEGRAPH_SEC,
-        };
-      })(),
+        : null,
       capitalNotice: this.capitalNoticeTimer > 0 ? this.capitalNotice : '',
-      activeDestroyerName: this.enemies.find(
-        (e) => e.arch === 'destroyer' || e.arch === 'dreadnought' || e.arch === 'carrier',
-      )?.name,
-      activeDestroyerParts: this.enemies
-        .find(
-          (e) => e.arch === 'destroyer' || e.arch === 'dreadnought' || e.arch === 'carrier',
-        )
-        ?.weakPoints.map((wp) => ({
-          key: wp.kind,
-          label: wp.label,
-          hpRatio: Math.max(0, wp.hp / Math.max(1, wp.maxHp)),
-          destroyed: wp.destroyed,
-        })),
-      chainExplosionsActive: this.pendingExplosions.filter((s) => s.active).length,
+      activeDestroyerName: activeCapital?.name,
+      activeDestroyerParts: activeCapital?.weakPoints.map((wp) => ({
+        key: wp.kind,
+        label: wp.label,
+        hpRatio: Math.max(0, wp.hp / Math.max(1, wp.maxHp)),
+        destroyed: wp.destroyed,
+      })),
+      chainExplosionsActive,
       aiFormationLabel: AI_FORMATION_LABELS[this.activeFormation],
       markers,
       radarBlips,
     };
+  }
+
+  public setPixelRatio(ratio: number): void {
+    const clamped = Math.min(2, Math.max(0.5, ratio));
+    if (this.fireMat?.uniforms.uPixelRatio) {
+      this.fireMat.uniforms.uPixelRatio.value = clamped;
+    }
+    if (this.smokeMat?.uniforms.uPixelRatio) {
+      this.smokeMat.uniforms.uPixelRatio.value = clamped;
+    }
   }
 
   public dispose(): void {

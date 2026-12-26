@@ -680,6 +680,7 @@ test('calcule les points de commandement selon la progression et gère achat, ve
       wrecksLooted: 4,
       asteroidsMined: 5,
       discoveredSystems: 3,
+      unlockedPlans: ['plan_frigate'],
     },
   };
   const boostedCp = computeCommandPoints(state);
@@ -923,6 +924,10 @@ test('migre une sauvegarde v4 vers v5 et sauvegarde/charge la file de réparatio
   // Add a docked damaged escort and enqueue a job to verify round-trip save/load
   let s: typeof migrated.state = {
     ...migrated.state,
+    progression: {
+      ...migrated.state.progression,
+      unlockedPlans: ['plan_corvette', 'plan_cruiser'],
+    },
     fleet: {
       ...migrated.state.fleet,
       unlockedSlots: MAX_FLEET_SLOTS,
@@ -1021,6 +1026,13 @@ test('applique les règles de l’atelier du croiseur (hangar, coûts, priorité
   );
 
   // Add a disabled cruiser docked in hangar
+  s = {
+    ...s,
+    progression: {
+      ...s.progression,
+      unlockedPlans: [...new Set([...(s.progression.unlockedPlans ?? []), 'plan_cruiser'])],
+    },
+  };
   const boughtCruiser = buyFleetShip(s, 'cruiser', 5020);
   assert(boughtCruiser.ok, `achat croiseur réussi (${boughtCruiser.error ?? ''})`);
   s = boughtCruiser.state;
@@ -1223,6 +1235,10 @@ test('gère le changement rapide (< 3 s), le suivi/maintien de distance et l’a
   // Disabled cruiser (0 %) refuses the call per REGLES.md
   let stateWithDisabledCruiser: typeof baseState = {
     ...baseState,
+    progression: {
+      ...baseState.progression,
+      unlockedPlans: ['plan_cruiser'],
+    },
     fleet: {
       ...baseState.fleet,
       unlockedSlots: MAX_FLEET_SLOTS,
@@ -1278,6 +1294,10 @@ test('exige 20 % de propulsion et réacteur pour réactiver le croiseur et répa
   let state = createDefaultGameState(undefined, 12000);
   state = {
     ...state,
+    progression: {
+      ...state.progression,
+      unlockedPlans: ['plan_cruiser'],
+    },
     fleet: {
       ...state.fleet,
       unlockedSlots: MAX_FLEET_SLOTS,
@@ -1783,6 +1803,10 @@ test('génère bombardiers, porte-vaisseaux et cuirassés avec triangle de contr
       alliages: 2000,
       composants: 2000,
       carburant: 2000,
+    },
+    progression: {
+      ...state.progression,
+      unlockedPlans: ['plan_bomber'],
     },
     fleet: {
       ...state.fleet,

@@ -54,12 +54,14 @@ float evalVertWave(vec3 dir, vec3 hitDir, float age) {
   if (uLocalizedImpact > 0.5) {
     float waveRadius = age * 1.45;
     float localMask = exp(-angDist * 2.85);
-    float ring = exp(-pow((angDist - waveRadius) * 8.2, 2.0)) * localMask;
+    float ringOff = (angDist - waveRadius) * 8.2;
+    float ring = exp(-ringOff * ringOff) * localMask;
     float fade = clamp(1.0 - age / maxAge, 0.0, 1.0);
     return ring * fade;
   }
   float waveRadius = age * 4.6;
-  float ring = exp(-pow((angDist - waveRadius) * 6.5, 2.0));
+  float ringOff = (angDist - waveRadius) * 6.5;
+  float ring = exp(-ringOff * ringOff);
   float fade = clamp(1.0 - age / 0.42, 0.0, 1.0);
   return ring * fade;
 }
@@ -161,13 +163,15 @@ float evalImpact(vec3 dir, vec3 hitDir, float age) {
   if (uLocalizedImpact > 0.5) {
     float waveRadius = age * 1.45;
     float localMask = exp(-angDist * 2.85);
-    float ring = exp(-pow((angDist - waveRadius) * 8.4, 2.0)) * localMask;
+    float ringOff = (angDist - waveRadius) * 8.4;
+    float ring = exp(-ringOff * ringOff) * localMask;
     float core = exp(-angDist * 5.2) * exp(-age * 4.4);
     float fade = pow(clamp(1.0 - age / maxAge, 0.0, 1.0), 1.25);
     return (ring * 0.86 + core * 0.88) * fade;
   }
   float waveRadius = age * 4.6;
-  float ring = exp(-pow((angDist - waveRadius) * 6.4, 2.0));
+  float ringOff = (angDist - waveRadius) * 6.4;
+  float ring = exp(-ringOff * ringOff);
   float core = exp(-angDist * 4.8) * exp(-age * 9.2);
   float fade = clamp(1.0 - age / 0.42, 0.0, 1.0);
   return (ring * 0.65 + core * 0.72) * fade;
