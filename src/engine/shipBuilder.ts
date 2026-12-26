@@ -64,7 +64,18 @@ function airframe(config:ShipConfig,mobile:boolean) {
   // Stern radiator, cooling shutters, segmented running lights.
   hull.block(0,.01,3.575,1.15,.58,.12,black);
   for(let i=0;i<6;i++) hull.block(0,.218-i*.085,3.66,.97,.033,.09,iron);
+  hull.block(0,-.303,3.589,1.039,.076,.21,slate);
+  for(const s of [-1,1]){
+    hull.block(s*.565,.01,3.703,.074,.526,.077,steel);
+    hull.block(s*.422,-.36,3.517,.117,.13,.166,brass);
+    hull.spine(0,[[-2.935,.02,.459,.505,s*.331],[-1.222,.031,1.22,1.333,s*.45],
+      [-.318,.038,1.41,1.509,s*.416],[.216,.056,1.365,1.459,s*.359]],iron,.16);
+  }
   hull.block(0,.336,3.465,.91,.095,.15,steel);
+  for(let i=0;i<7;i++){
+    const x=-.425+i*.12;
+    hull.face([x,.303,3.544],[x+.065,.303,3.544],[x+.121,.369,3.544],[x+.056,.369,3.544],i%2?black:copper);
+  }
   for(let i=0;i<7;i++) hull.block(0,1.345-.072*i,.82+.259*i,.51,.052,.095,dark);
   hull.block(0,.74,2.77,.14,.12,.19,dark);
   if(config.lightsEnabled)lights.block(0,.81,2.77,.08,.048,.12,0xff3d27);
@@ -106,7 +117,17 @@ function airframe(config:ShipConfig,mobile:boolean) {
     hull.spine(x,[[-2.36,.21,-.087,.226],[-1.08,.529,.042,.604],[.68,.739,.26,.84],
       [1.8,.661,.26,.826],[2.33,.526,.32,.71]],chalk,.32,steel);
     hull.spine(x,[[-.48,.293,.48,.713],[.89,.38,.55,.874],[1.91,.336,.53,.857]],iron);
-    for(let k=0;k<6;k++) hull.block(x,.828+k*.008,.56+k*.216,.537,.078,.124,black);
+    // Stencilled flight number, aligned to the sloping engine access hatch.
+    // The paint is part of the hull batch so the lettering needs no texture.
+    const mark=(u:number,v:number,w:number,h:number)=>{
+      const p=(a:number,b:number):[number,number,number]=>[x+a,.775+b*.11752,b];
+      hull.face(p(u,v),p(u,v+h),p(u+w,v+h),p(u+w,v),0xf5ebd2,1.35);
+    };
+    mark(-.226,-.28,.177,.045); mark(-.226,.143,.177,.045);
+    mark(-.226,-.235,.046,.378); mark(-.095,-.235,.046,.378);
+    mark(.022,-.28,.197,.045); mark(.173,-.235,.046,.112);
+    mark(.117,-.123,.056,.136); mark(.069,.013,.048,.175);
+    for(let k=0;k<6;k++) hull.block(x,.877,.56+k*.216,.537,.052,.11,black);
     hull.lathe(x,y,[[1.31,.705],[1.85,.89],[2.36,.897],[2.51,.865],[2.58,.853],
       [2.68,.91],[2.93,.91],[3.04,.793],[3.33,.789],[3.405,.863],[3.56,.853],
       [3.636,.768],[3.89,.773],[4.25,.694],[4.45,.662],[4.49,.574],[4.28,.519],
@@ -118,13 +139,17 @@ function airframe(config:ShipConfig,mobile:boolean) {
         const a=(i+j)*Math.PI*2/n;
         return [x+Math.cos(a)*r,y+Math.sin(a)*r,z];
       };
-      hull.face(p(.09,.811,3.69),p(1.86,.811,3.69),p(1.7,.682,4.42),p(.21,.682,4.42),i%4?steel:iron);
-      hull.face(p(.18,.909,1.98),p(1.7,.909,1.98),p(1.69,.891,2.51),p(.12,.891,2.51),i%4?ceramic:chalk);
+      hull.face(p(.09,.829,3.69),p(1.86,.829,3.69),p(1.7,.709,4.42),p(.21,.709,4.42),i%4?steel:iron);
+      hull.face(p(.18,.933,1.98),p(1.7,.933,1.98),p(1.69,.926,2.51),p(.12,.926,2.51),i%4?ceramic:chalk);
       if(config.lightsEnabled && i%4===0){
         lights.face(p(.32,.68,4.422),p(1.52,.68,4.422),p(1.52,.636,4.496),p(.32,.636,4.496),0xff8e32);
       }
     }
-    lights.lathe(x,y,[[4.172,.477],[4.193,.395],[4.2,.001]],[0xff8011,0xffd69a],n);
+    lights.lathe(x,y,[[4.172,.477],[4.193,.395],[4.203,.258],[4.22,.001]],[0x9b3913,0xda540d,0xffc06a],n,.14);
+    // Aft deck brace with a bronze fluid line nested behind offset ribs.
+    hull.spine(s*.913,[[1.96,.21,-.37,.463],[3.015,.203,-.344,.432],[3.692,.121,-.263,.113]],dark,.18);
+    hull.lathe(s*.932,.161,[[2.96,.049],[3.37,.068],[3.687,.064],[3.716,.029]],[iron,brass,black],8);
+    for(let i=0;i<4;i++)hull.block(s*.91,.42-i*.073,3.07+.154*i,.342,.052,.09,steel);
     // Split tail fins leave the engine silhouette legible from the chase view.
     hull.blade(s,[2.449,.23,.54],[3.61,1.795,3.52],2.22,.862,.206,slate,steel,true);
     hull.blade(s,[2.529,.33,.79],[3.503,1.61,3.26],1.38,.88,.211,ceramic,iron,true);
@@ -145,23 +170,38 @@ export function buildSpacecraft(
   config:ShipConfig,
   _seed:number,
   _plumeTexture:THREE.Texture,
-  maxAnisotropy:number,
+  _maxAnisotropy:number,
   _glowTexture?:THREE.Texture,
   isMobile=false,
 ):SpacecraftAssembly {
   const group=new THREE.Group();
   group.name='PlayerSpacecraft';
+  // A swept delta carries most of its span aft of the bounding-box centre.
+  group.userData.shieldProfile={center:[0,.09,.37],radii:[6.47,2.38,7.27]};
   const {hull,glass,lights}=airframe(config,isMobile);
   const alloy=acquireAlloy();
-  alloy.map.anisotropy=Math.min(2,Math.max(1,maxAnisotropy));
+
   const chassis=hull.mesh(new THREE.MeshStandardMaterial({
     vertexColors:true,map:alloy.map,metalness:.48,roughness:.43+config.wear*.24,
-    envMapIntensity:.74,
+    envMapIntensity:.74,bumpMap:isMobile?null:alloy.map,bumpScale:.0018,
   }),'Éole-X / monocoque');
   chassis.castShadow=chassis.receiveShadow=!isMobile;
   const canopy=glass.mesh(new THREE.MeshStandardMaterial({
     vertexColors:true,metalness:.63,roughness:.105,envMapIntensity:1.75,emissive:0x03101d
   }),'Flight canopy');
+  // A grazing blue horizon and a narrow reflection travel across the glass
+  // with the viewing angle. Pigment remains dark when the camera is overhead.
+  canopy.material.onBeforeCompile=shader=>{
+    shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>',`
+      float eyeCos=clamp(dot(normal,normalize(vViewPosition)),0.0,1.0);
+      vec3 worldReflection=normalize((vec4(reflect(-normalize(vViewPosition),normal),0.0)*viewMatrix).xyz);
+      float rim=pow(1.0-eyeCos,3.0);
+      float ribbon=exp2(-100.0*pow(abs(worldReflection.y-0.18),2.0));
+      outgoingLight=outgoingLight*.63+vec3(.034,.12,.19)*rim
+        +vec3(.14,.28,.36)*ribbon*(rim+.22);
+      #include <opaque_fragment>
+    `);
+  };
   const lamps=lights.mesh(new THREE.MeshBasicMaterial({
     vertexColors:true,toneMapped:false,
   }),'Formation lights and engine cores');

@@ -259,7 +259,7 @@ void main() {
   vec3 hitTint = mix(baseColor, vec3(0.84, 0.96, 1.0), 0.45);
   vec3 breakTint = mix(uColorLow, vec3(1.0, 0.54, 0.18), 0.42);
     vec3 col = baseColor * (uLocalizedImpact > 0.5
-      ? 0.018 + 1.12 * fresnel + hexLine * (0.055 + 0.46 * fresnel)
+      ? 0.009 + 0.61 * tightRim + hexLine * (0.026 + 0.38 * fresnel)
       : 0.68 + fresnel * 0.88 + hexLine * 0.64);
   col += hitTint * hitVis * 1.18;
   col += uColorFull * regenVis * 0.78;
@@ -354,7 +354,13 @@ function buildPlayerEnvelope(source: THREE.Object3D | undefined, radii: [number,
   const half = box.isEmpty() ? new THREE.Vector3(...radii) : box.getSize(new THREE.Vector3()).multiplyScalar(0.5);
   const radius = Math.max(2, half.x, half.y, half.z);
   const geometry = new THREE.SphereGeometry(1, 48, 24);
-  geometry.scale(Math.max(half.x * 1.08, radius * 0.21), Math.max(half.y * 1.22, radius * 0.27), Math.max(half.z * 1.08, radius * 0.21));
+  const profile=source?.userData.shieldProfile;
+  if (profile) {
+    center.fromArray(profile.center);
+    geometry.scale(profile.radii[0],profile.radii[1],profile.radii[2]);
+  } else {
+    geometry.scale(Math.max(half.x * 1.08, radius * 0.21), Math.max(half.y * 1.22, radius * 0.27), Math.max(half.z * 1.08, radius * 0.21));
+  }
   geometry.translate(center.x, center.y, center.z);
   geometry.setAttribute('aSmoothNormal', geometry.getAttribute('normal'));
   return { geometry, center, shipRadius: radius, extentZ: Math.max(1, half.z), isOwned: true };

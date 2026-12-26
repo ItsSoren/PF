@@ -21,7 +21,7 @@ export class HullKit {
     for(const p of [a,b,c,a,c,d]){
       this.positions.push(...p);
       this.colors.push(col.r,col.g,col.b);
-      this.uv.push(p[i]/3.8,p[j]/3.8);
+      this.uv.push(p[i]/2.34,p[j]/2.34);
     }
   }
 

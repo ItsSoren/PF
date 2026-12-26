@@ -49,7 +49,7 @@ export function vectorJets(parent:THREE.Group,mobile:boolean){
         vec3 r=x*cos(a)+cross(axis,x)*sin(a);
         float radius=mix(0.091,0.457,mainDrive)*(1.0-t*.92);
         radius*=1.0+.065*sin(t*24.-uTime*4.)*(1.0-t);
-        float len=mix(0.24+p*1.92,1.56+p*5.05,mainDrive);
+        float len=mix(0.24+p*1.92,2.56+p*5.40,mainDrive);
         vec3 point=position+axis*len*t+r*radius*step(0.002,p);
         point.xy+=uTurn*t*t*mainDrive;
         vec4 mv=modelViewMatrix*vec4(point,1.);
@@ -71,8 +71,8 @@ export function vectorJets(parent:THREE.Group,mobile:boolean){
         float shock=pow(max(0.,sin(23.*t+.07*sin(8.*uTime))),4.);
         float core=smoothstep(.22,.96,vJet.y);
         vec3 tint=mix(vec3(.24,.68,1.),uTint,vJet.w);
-        vec3 c=mix(tint*1.5,vec3(1.,.98,.91),core*(.65+.35*shock));
-        float a=(1.-t)*(1.-t)*(.13+.87*vJet.y)*clamp(vJet.z*2.+vJet.w*.53,0.,1.);
+        vec3 c=mix(tint*1.5,vec3(1.,.98,.91),core*(.56+.44*shock));
+        float a=(1.-t)*(1.-t)*(.045+.955*vJet.y)*clamp(vJet.z*2.+vJet.w*.53,0.,1.);
         gl_FragColor=vec4(c*(1.1+shock*.8),min(1.,a));
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
