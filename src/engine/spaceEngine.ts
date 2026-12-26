@@ -1208,7 +1208,7 @@ export class SpaceEngine {
 
     this.applyAutoTier(true);
 
-    // Conformal ship-shaped 3D blue hexagonal energy shield (spaced off the hull, localized to hit point, invisible at rest & at 0%)
+    // Single transparent envelope with a bright rim and localized impacts.
     this.playerShieldRig = new HexShieldRig({
       sourceGroup: this.ship.group,
       colorFull: 0x38bdf8,
@@ -1376,6 +1376,11 @@ export class SpaceEngine {
     );
     this.shipLocalPos.set(0, 0, 0);
     this.shipQuat.copy(pose.quaternion);
+    if (mode === 'orbital-arrival' && this.camera.aspect > 1.15) {
+      // Keep the sunlit limb to one side of the ship on wide screens.
+      const yaw = Math.min(0.39, (this.camera.aspect - 1.15) * 0.63);
+      this.shipQuat.multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.06, yaw, -0.10, 'YXZ')));
+    }
     this.shipVel.set(0, 0, -forwardSpeed).applyQuaternion(this.shipQuat);
     this.angVel.set(0, 0, 0);
     this.cruiseToggle = false;

@@ -258,7 +258,9 @@ void main() {
 
   vec3 hitTint = mix(baseColor, vec3(0.84, 0.96, 1.0), 0.45);
   vec3 breakTint = mix(uColorLow, vec3(1.0, 0.54, 0.18), 0.42);
-  vec3 col = baseColor * (0.68 + fresnel * 0.88 + hexLine * 0.64);
+    vec3 col = baseColor * (uLocalizedImpact > 0.5
+      ? 0.018 + 1.12 * fresnel + hexLine * (0.055 + 0.46 * fresnel)
+      : 0.68 + fresnel * 0.88 + hexLine * 0.64);
   col += hitTint * hitVis * 1.18;
   col += uColorFull * regenVis * 0.78;
   col += uColorFull * contourVis * 1.16;
@@ -330,6 +332,32 @@ function isStructuralShieldMesh(obj: THREE.Object3D): obj is THREE.Mesh {
     if (m.transparent && m.opacity < 0.35) return false;
   }
   return true;
+}
+
+// A persistent shield needs exactly one front surface per pixel. Reusing the
+// hull triangles would accumulate additive light from every plate and nozzle.
+function buildPlayerEnvelope(source: THREE.Object3D | undefined, radii: [number, number, number]): ConformalHullData {
+  const box = new THREE.Box3();
+  if (source) {
+    source.updateMatrixWorld(true);
+    _invRoot.copy(source.matrixWorld).invert();
+    source.traverse(obj => {
+      if (!isStructuralShieldMesh(obj)) return;
+      const shape = obj instanceof THREE.InstancedMesh ? obj : obj.geometry;
+      if (!shape.boundingBox) shape.computeBoundingBox();
+      if (!shape.boundingBox) return;
+      _relMat.multiplyMatrices(_invRoot, obj.matrixWorld);
+      box.union(_bbox.copy(shape.boundingBox).applyMatrix4(_relMat));
+    });
+  }
+  const center = box.getCenter(new THREE.Vector3());
+  const half = box.isEmpty() ? new THREE.Vector3(...radii) : box.getSize(new THREE.Vector3()).multiplyScalar(0.5);
+  const radius = Math.max(2, half.x, half.y, half.z);
+  const geometry = new THREE.SphereGeometry(1, 48, 24);
+  geometry.scale(Math.max(half.x * 1.08, radius * 0.21), Math.max(half.y * 1.22, radius * 0.27), Math.max(half.z * 1.08, radius * 0.21));
+  geometry.translate(center.x, center.y, center.z);
+  geometry.setAttribute('aSmoothNormal', geometry.getAttribute('normal'));
+  return { geometry, center, shipRadius: radius, extentZ: Math.max(1, half.z), isOwned: true };
 }
 
 /**
@@ -513,7 +541,7 @@ export class HexShieldRig {
     this.localizedImpact = Boolean(opts.localizedImpact);
     this.hideOnZero = Boolean(opts.hideOnZero);
 
-    const hull = buildConformalHullData(opts.sourceGroup, this.fallbackRadii);
+    const hull = (this.localizedImpact ? buildPlayerEnvelope : buildConformalHullData)(opts.sourceGroup, this.fallbackRadii);
     this.ownedGeometry = hull.isOwned ? hull.geometry : null;
 
     const shellOffset = Math.max(this.minOffset, Math.min(this.maxOffset, hull.shipRadius * this.offsetFactor));
@@ -566,7 +594,7 @@ export class HexShieldRig {
    * (e.g. after editing in the Hangar 3D or switching fleet ships).
    */
   public rebuildFromShip(sourceGroup: THREE.Object3D): void {
-    const nextHull = buildConformalHullData(sourceGroup, this.fallbackRadii);
+    const nextHull = (this.localizedImpact ? buildPlayerEnvelope : buildConformalHullData)(sourceGroup, this.fallbackRadii);
     const prevGeo = this.ownedGeometry;
 
     this.mesh.geometry = nextHull.geometry;

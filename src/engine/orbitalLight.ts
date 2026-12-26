@@ -93,9 +93,10 @@ void main() {
       base = mix(vec3(0.52,0.72,0.84)+h*0.17,vec3(0.017,0.12,0.24),crack*0.88);
       h -= crack*0.055;
     } else {
-      float layer = sin(h*43.0+drift)*0.05;
-      base = mix(vec3(0.14,0.036,0.009),vec3(0.79,0.37,0.14),smoothstep(-0.3,0.45,h))+vec3(layer);
-      base = mix(base,vec3(0.73,0.55,0.37),0.55*(1.0-smoothstep(0.015,0.053,abs(h+0.09))));
+      float layer = sin(h*43.0+drift)*0.024;
+      base = mix(vec3(0.105,0.038,0.018),vec3(0.72,0.36,0.16),smoothstep(-0.36,0.5,h))+vec3(layer);
+      float salt = (1.0-smoothstep(0.01,0.10,abs(h+0.09))) * smoothstep(0.01,0.38,drift);
+      base = mix(base,vec3(0.72,0.51,0.31),0.42*salt);
     }
     if (detail > 0.001 && uQuality > 0.25) {
       float grit = field(vDetailMeters/64.0 + mod(uDetailAnchorTile,40.0)*64.0 + seed);
