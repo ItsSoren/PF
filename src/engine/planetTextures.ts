@@ -6,6 +6,7 @@ export interface PlanetTextureSet {
   rings: THREE.CanvasTexture;
   atmoHalo: THREE.CanvasTexture;
   rockDetailBump: THREE.CanvasTexture;
+  field: THREE.Data3DTexture;
   pointGlow: THREE.CanvasTexture;
   dispose: () => void;
 }
@@ -232,7 +233,22 @@ export function createPlanetTextures(seed: number, maxAnisotropy: number, _isMob
   const pointGlow = new THREE.CanvasTexture(ptCanvas);
   pointGlow.colorSpace = THREE.SRGBColorSpace;
 
+  // One repeatable scalar field, linearly interpolated by the GPU.
+  const voxels = new Uint8Array(40 ** 3);
+  let state = 0x672b93;
+  for (let i = 0; i < voxels.length; i++) {
+    state ^= state << 13;
+    state ^= state >>> 17;
+    state ^= state << 5;
+    voxels[i] = state & 255;
+  }
+  const field = new THREE.Data3DTexture(voxels, 40, 40, 40);
+  field.format = THREE.RedFormat;
+  field.wrapS = field.wrapT = field.wrapR = THREE.RepeatWrapping;
+  field.minFilter = field.magFilter = THREE.LinearFilter;
+  field.needsUpdate = true;
   return {
+    field,
     rings,
     atmoHalo,
     rockDetailBump,
@@ -241,6 +257,7 @@ export function createPlanetTextures(seed: number, maxAnisotropy: number, _isMob
       rings.dispose();
       atmoHalo.dispose();
       rockDetailBump.dispose();
+      field.dispose();
       pointGlow.dispose();
     },
   };

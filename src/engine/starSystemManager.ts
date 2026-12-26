@@ -557,6 +557,7 @@ export class StarSystemManager {
   private anamorphicTex: THREE.CanvasTexture;
   private hostStarRenderPos = new THREE.Vector3();
   private hostStarRealDist = 1e7;
+  private detailedSurface = false;
   private dynamicQuality = 0.85;
 
   private neighborGroup: THREE.Group;
@@ -774,6 +775,7 @@ export class StarSystemManager {
         this.spaceTextures.rockAlbedo,
         this.spaceTextures.rockBump,
       );
+      if (this.detailedSurface) body.setDetailedSurface(true);
       this.planets.push(body);
       this.systemContainer.add(body.group);
     }
@@ -1420,10 +1422,12 @@ export class StarSystemManager {
 
   public setQualityMode(mode: QualityMode, isMobileDevice: boolean): void {
     const low = mode === 'eco' || (mode === 'auto' && isMobileDevice);
+    this.detailedSurface = mode === 'high';
     this.isMobile = low;
     const baseLevel = mode === 'eco' ? 0.2 : mode === 'high' ? 1.0 : isMobileDevice ? 0.55 : 0.85;
     this.dynamicQuality = baseLevel;
     for (let i = 0; i < this.planets.length; i++) {
+      this.planets[i].setDetailedSurface(this.detailedSurface);
       this.planets[i].setLowQualityShader(low);
     }
     this.applyDynamicQualityToScene();

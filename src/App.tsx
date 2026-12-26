@@ -488,8 +488,13 @@ function AstraeaApp() {
       setSceneReady(true);
     };
     const fallbackTimer = window.setTimeout(() => {
-      if (!settled && statusEl) statusEl.textContent = 'Préparation graphique en cours…';
-    }, 12000);
+      if (settled || engineRef.current !== engine) return;
+      const panel = document.getElementById('boot-splash');
+      if (panel && panel.dataset.error !== '1') {
+        panel.dataset.slow = '1';
+        if (statusEl) statusEl.textContent = 'Rendu lent. Tu peux patienter ou relancer en mode Éco.';
+      }
+    }, 15000);
 
     const engine = new SpaceEngine(
       container,
@@ -652,8 +657,8 @@ function AstraeaApp() {
       if (splash) splash.dataset.error = '1';
       if (statusEl) {
         statusEl.textContent = isWebGlUnavailable
-          ? 'Ce navigateur a bloqué WebGL (GPU désactivé). Active l’accélération graphique dans les paramètres, ferme les onglets 3D en trop, ou ouvre le jeu dans un nouvel onglet.'
-          : 'Démarrage interrompu. Clique sur Réessayer.';
+          ? 'WebGL est indisponible. Vérifie l’accélération graphique du navigateur puis réessaie.'
+          : 'Démarrage interrompu. Relance en mode Éco.';
       }
     });
 

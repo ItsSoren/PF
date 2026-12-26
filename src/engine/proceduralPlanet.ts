@@ -11,11 +11,13 @@ import {
   type PlanetParams,
 } from './planetNoise';
 import {
+  ORBITAL_PLANET_FRAG,
   createCloudShaderMaterial,
   createGasCloudLayerMaterial,
   createOrbitalPlanetMaterial,
   createTerrainPatchMaterial,
 } from './gpuPlanetShader';
+import { orbitalLight } from './orbitalLight';
 import {
   cubeFaceToUnitSphere,
   type PatchRequest,
@@ -715,6 +717,10 @@ export class ProceduralPlanet {
     this.geometriesToDispose.push(simpGeo);
     this.orbitalMat = createOrbitalPlanetMaterial(params, sunColorHex, isMobile);
     this.materialsToDispose.push(this.orbitalMat);
+    for (const mat of [this.orbitalMat, this.terrainMat]) {
+      mat.uniforms.uField = { value: sharedTextures.field };
+      mat.fragmentShader = orbitalLight;
+    }
     this.simplifiedMesh = new THREE.Mesh(simpGeo, this.orbitalMat);
     this.simplifiedMesh.renderOrder = 0;
     this.group.add(this.simplifiedMesh);
@@ -1839,6 +1845,15 @@ export class ProceduralPlanet {
 
     const mat = new THREE.Matrix4().lookAt(new THREE.Vector3(0, 0, 0), forward, bestDir);
     return { offsetFromPlanet, quaternion: new THREE.Quaternion().setFromRotationMatrix(mat) };
+  }
+
+  public setDetailedSurface(enabled: boolean): void {
+    const shader = enabled ? ORBITAL_PLANET_FRAG : orbitalLight;
+    for (const mat of [this.orbitalMat, this.terrainMat]) {
+      if (mat.fragmentShader === shader) continue;
+      mat.fragmentShader = shader;
+      mat.needsUpdate = true;
+    }
   }
 
   public setLowQualityShader(low: boolean): void {

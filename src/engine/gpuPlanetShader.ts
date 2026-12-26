@@ -210,7 +210,7 @@ vec4 vnoiseAnchoredGrad(vec3 detailMeters, vec3 anchorTile, float cellSize, vec3
 }
 `;
 
-const ORBITAL_PLANET_FRAG = /* glsl */ `
+export const ORBITAL_PLANET_FRAG = /* glsl */ `
 #include <common>
 #include <logdepthbuf_pars_fragment>
 

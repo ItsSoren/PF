@@ -769,11 +769,14 @@ export class SpaceEngine {
   private contextLostHandler: ((e: Event) => void) | null = null;
   private contextRestoredHandler: (() => void) | null = null;
   private firstFrameHandler: (() => void) | null = null;
+  private bootComplete = false;
   private firstFrameEmitted = false;
   private orientationResizeTimer: number | null = null;
 
   private static loadQualityMode(): QualityMode {
     try {
+      // Recovery applies to this page load only. Leave the saved preset intact.
+      if (new URLSearchParams(location.search).get('boot') === 'eco') return 'eco';
       const saved = window.localStorage.getItem('astraea_quality_mode_v1');
       if (saved === 'high' || saved === 'auto' || saved === 'eco') return saved;
     } catch {
@@ -871,6 +874,7 @@ export class SpaceEngine {
       this.graphicsLost = false;
       this.env?.invalidateSky();
       if (!this.xrSessionActive) {
+        if (!this.bootComplete) { this.onContextLost?.(false); return; }
         this.setQualityMode('eco');
         this.handleResize();
         this.lastTime = performance.now();
@@ -1175,6 +1179,7 @@ export class SpaceEngine {
       },
     );
     this.combatWorld.setPvpEnabled(this.pvpEnabled);
+    this.systemManager.setQualityMode(this.qualityMode, this.isMobile);
     this.combatWorld.setQualityMode(this.qualityMode);
     this.combatWorld.setPixelRatio(pixelRatio);
     if (this.latestCargoSnapshot) {
@@ -1226,21 +1231,13 @@ export class SpaceEngine {
       this.env.bakeIfNeeded(renderer);
     }
 
-    if (!await stage(940, 'Préparation des shaders…')) return;
-    if (!this.isSoftwareGl && renderer instanceof THREE.WebGLRenderer) {
-      try {
-        if (renderer.extensions.has('KHR_parallel_shader_compile')) {
-          await renderer.compileAsync(this.scene, this.camera);
-        } else {
-          renderer.compile(this.scene, this.camera);
-        }
-      } catch {
-        // Ignore non-fatal shader prewarm errors
-      }
-    }
-
-    if (this.disposed || !await stage(985, 'Premier rendu…')) return;
-    // 4. Bind listeners & start render loop
+    // Do not compile the entire scene here. It includes hidden terrain, inactive
+    // combat pools and XR objects. Render only what the launch camera can see.
+    if (!await stage(955, 'Cadrage orbital…')) return;
+    this.camera.updateMatrixWorld();
+    if (!await stage(985, 'Premier rendu…')) return;
+    this.tabHidden = document.hidden;
+    this.bootComplete = true;
     this.bindEvents();
     this.lastTime = performance.now();
     this.lastInputTime = performance.now();
@@ -2443,7 +2440,8 @@ export class SpaceEngine {
   private getDefaultAutoTier(): 0 | 1 | 2 | 3 {
     if (this.isSoftwareGl || this.qualityMode === 'eco') return 0;
     if (this.qualityMode === 'high') return 3;
-    return this.isMobile ? 2 : 3;
+    // Start without post-processing and let sustained headroom unlock it.
+    return this.isMobile ? 1 : 2;
   }
 
   private tierToQualityLevel(tier: 0 | 1 | 2 | 3): number {
@@ -3492,13 +3490,27 @@ export class SpaceEngine {
   // --- Render loop & software WebGL safe pacing ---
 
   private scheduleNextFrame(): void {
-    if (this.disposed || this.graphicsLost || !this.renderer || this.tabHidden || this.mapOpen) return;
-    if (this.isSoftwareGl) {
+    if (!this.bootComplete || this.disposed || this.graphicsLost || !this.renderer || this.tabHidden || this.mapOpen) return;
+    if (this.isSoftwareGl && this.firstFrameEmitted) {
       this.afterDraw(() => {
         if (!this.disposed && !this.tabHidden && !this.mapOpen) this.tick();
       });
     } else {
-      this.frameId = requestAnimationFrame(() => this.tick());
+      this.frameId = requestAnimationFrame(() => {
+        if (this.firstFrameEmitted) {
+          this.tick();
+          return;
+        }
+        try {
+          this.tick();
+        } catch (error) {
+          console.error('First frame failed', error);
+          const panel = document.getElementById('boot-splash');
+          if (panel) panel.dataset.error = '1';
+          const status = document.getElementById('boot-splash-status');
+          if (status) status.textContent = 'Premier rendu interrompu. Relance en mode Éco.';
+        }
+      });
     }
   }
 
@@ -4421,7 +4433,7 @@ export class SpaceEngine {
       this.perfFrames = 0;
     }
 
-    if (!this.firstFrameEmitted) {
+    if (!this.firstFrameEmitted && !this.graphicsLost && !this.renderer.getContext?.().isContextLost()) {
       this.firstFrameEmitted = true;
       if (this.firstFrameHandler) {
         const cb = this.firstFrameHandler;

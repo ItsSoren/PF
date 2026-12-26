@@ -35,7 +35,7 @@
       #boot-splash[data-error="1"] #boot-splash-status{color:#fde68a;}
       #boot-retry{display:none;margin-top:18px;padding:9px 20px;border:1px solid rgba(103,211,255,.45);border-radius:6px;background:rgba(8,36,64,.82);color:#e0f6ff;font:600 12px/1 "Chakra Petch","Plus Jakarta Sans",system-ui,sans-serif;letter-spacing:.14em;text-transform:uppercase;cursor:pointer;}
       #boot-retry:hover{background:rgba(14,58,96,.92);border-color:rgba(125,211,252,.78);}
-      #boot-splash[data-error="1"] #boot-retry{display:inline-flex;align-items:center;justify-content:center;}
+      #boot-splash[data-error="1"] #boot-retry,#boot-splash[data-slow="1"] #boot-retry{display:inline-flex;align-items:center;justify-content:center;}
     </style>
   </head>
   <body class="bg-[#03060C] text-[#F0F9FF] overflow-hidden select-none">
@@ -43,13 +43,18 @@
       <div id="boot-value" aria-hidden="true">0</div>
       <div class="boot-title">AiSpaceSlop</div>
       <div class="boot-sub" id="boot-splash-status">Initialisation du moteur orbital…</div>
-      <button id="boot-retry" type="button" onclick="window.location.reload()">Réessayer</button>
+      <button id="boot-retry" type="button">Relancer en Éco</button>
     </div>
     <div id="root"></div>
     <script>
       (() => {
         const el = document.getElementById('boot-value');
         const panel = document.getElementById('boot-splash');
+        document.getElementById('boot-retry').addEventListener('click', () => {
+          const url = new URL(location.href);
+          url.searchParams.set('boot', 'eco');
+          location.replace(url.href);
+        });
         if (!el || !panel) return;
         let value = 0, last = performance.now();
         const tick = now => {

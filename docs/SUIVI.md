@@ -13,6 +13,7 @@
 | Démarrage et approche | Compteur 0–1 000 % par étapes. Calcul des textures par zones, subdivision du sol plafonnée, chargement différé des systèmes traversés à très grande vitesse. | Graine 42 en Auto PC, 107 200 comparaisons de cratères contre 11 010 048 initialement. Mesurer les temps sur appareil. |
 | Pilotage et lumière | Direction progressive à la souris et au tactile, halo réduit, éclairage indirect coloré, étoiles stabilisées, bouclier joueur élargi à 20 % d’opacité en vue extérieure. | Tester la visée, les impacts et les passages au-delà de 1 c sur appareil. |
 | Combats · traînées et explosions | Tirs effilés à cœur blanc, échappement des missiles, flash horizontal, feu turbulent et gerbes de braises. Un seul rendu instancié pour les traînées. | Simulation CPU avec 480 tirs et 960 particules, retour à vide et limites de 128 traînées de braises en Haute et 12 en Éco. Rendu et FPS sur appareil à vérifier. |
+| Relance après le gel à 940 % | Retrait de la précompilation globale. En Auto et Éco, un volume de 64 000 octets partagé entre les planètes remplace le calcul détaillé des surfaces. Contre-jour atmosphérique, reflet solaire, filaments nuageux et relief. Haute conserve le shader détaillé. | Le bouton de secours après 15 s ouvre [?boot=eco](https://itssoren.github.io/PF/?boot=eco) sans changer le réglage sauvegardé. Vérifier les démarrages à froid et les approches sur chaque GPU. |
 
 ## Du chasseur au croiseur
 
