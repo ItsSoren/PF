@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { acquireAlloy } from './alloy';
 import { engineOptics } from './engineOptics';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
@@ -390,7 +391,8 @@ function buildSculptedAerospaceHull(
   const taubinIters = isBoxyVolume ? 0 : isCapitalOpt ? Math.min(1, rawTaubin) : rawTaubin;
   const creaseCos = [0.96, 0.88, 0.74, 0.54][smoothLevel] ?? 0.74;
   const panelNorm = Math.max(0, Math.min(1, (bp.panelDetail ?? 5) / 7));
-  const tileMeters = 5.0 - panelNorm * 2.85; // 5.0m (clean) .. 2.15m (ultra dense panels)
+  // Scale plating by hull class, preserving the user's density control.
+  const tileMeters = (5.0 - panelNorm * 2.85) * (isCapitalOpt ? .66 : 1);
 
   const sdf3 = new Float32Array(PAD * PAD * PAD);
   const sIdx = (x: number, y: number, z: number) => (y * PAD + z) * PAD + x;
@@ -615,7 +617,11 @@ function buildSculptedAerospaceHull(
     return occ[vIndex(ix, iy, iz)] === 1 ? 1 : 0;
   };
 
-  // True 3D geometric ambient occlusion sampled in the outward hemisphere of each hull vertex
+  // Reuse the 26 directions and their lengths across the entire hull.
+  const taps: number[][] = [];
+  for(let dy=-1;dy<=1;dy++) for(let dz=-1;dz<=1;dz++) for(let dx=-1;dx<=1;dx++){
+    if(dx||dy||dz)taps.push([dx,dy,dz,1/Math.hypot(dx,dy,dz)]);
+  }
   const sampleVertexAo = (px: number, py: number, pz: number, nx: number, ny: number, nz: number): number => {
     const gx = px / DX + (SHIP_GRID - 1) * 0.5;
     const gy = (SHIP_GRID - 1) * 0.5 - py / DY;
@@ -627,26 +633,20 @@ function buildSculptedAerospaceHull(
 
     let hit = 0;
     let weightSum = 0;
-    for (let dy = -1; dy <= 1; dy++) {
-      for (let dz = -1; dz <= 1; dz++) {
-        for (let dx = -1; dx <= 1; dx++) {
-          if (dx === 0 && dy === 0 && dz === 0) continue;
-          // Note: grid Y is inverted relative to world Y
-          const dotN = dx * nx - dy * ny + dz * nz;
-          if (dotN < -0.15) continue;
-          const dist = Math.hypot(dx, dy, dz);
-          const w = (0.35 + Math.max(0, dotN) * 0.65) / dist;
-          weightSum += w;
-          const s1 = isOccVoxel(Math.round(bx + dx), Math.round(by + dy), Math.round(bz + dz));
-          const s2 = isOccVoxel(Math.round(bx + dx * 1.85), Math.round(by + dy * 1.85), Math.round(bz + dz * 1.85));
-          hit += (s1 * 0.72 + s2 * 0.28) * w;
-        }
-      }
+    for(let i=0;i<taps.length;i++){
+      const tap=taps[i],dx=tap[0],dy=tap[1],dz=tap[2];
+      const dotN=dx*nx-dy*ny+dz*nz;
+      if(dotN<-.15)continue;
+      const weight=(.35+Math.max(0,dotN)*.65)*tap[3];
+      const near=isOccVoxel(Math.round(bx+dx),Math.round(by+dy),Math.round(bz+dz));
+      const far=isOccVoxel(Math.round(bx+dx*1.85),Math.round(by+dy*1.85),Math.round(bz+dz*1.85));
+      hit+=(near*.72+far*.28)*weight;
+      weightSum+=weight;
     }
     const cavityOcc = weightSum > 0 ? hit / weightSum : 0;
     // Gentle underside ambient darkening complements 3D voxel cavity occlusion
     const bellyOcc = Math.max(0, -ny) * 0.11;
-    return Math.max(0.50, Math.min(1.0, 1.0 - cavityOcc * 0.72 - bellyOcc));
+    return Math.max(.31, Math.min(1,1-cavityOcc*.88-bellyOcc));
   };
 
   const getCreaseNormal = (vIdx: number, qIdx: number): [number, number, number] => {
@@ -681,7 +681,13 @@ function buildSculptedAerospaceHull(
     const ao = sampleVertexAo(px, py, pz, nx, ny, nz);
     b.pos.push(px, py, pz);
     b.norm.push(nx, ny, nz);
-    b.col.push(ao, ao, ao);
+    // Shadow the service belt under the top armour and vary adjacent metal plates.
+    const zBand=Math.floor((pz-minZ)*invTile*4);
+    const deck=Math.floor((py-minY)*invTile*5);
+    const panel=.88 + .12*detHash(zBand,deck,11,uSeed);
+    const recess=isCapitalOpt && Math.abs(nx)>.6 && Math.abs((py-minY)/ySpan-.5)<.087;
+    const value=ao*panel*(recess ? .48:1);
+    b.col.push(value,value,value);
     if (uvMode === 'xz') b.uv.push(px * invTile, pz * invTile);
     else if (uvMode === 'yz') b.uv.push(pz * invTile, py * invTile);
     else b.uv.push(px * invTile, py * invTile);
@@ -764,8 +770,15 @@ function buildSculptedAerospaceHull(
     pushVertex(bucket, a, q, uvMode);
     pushVertex(bucket, b, q, uvMode);
     pushVertex(bucket, c, q, uvMode);
-    pushVertex(bucket, a, q, uvMode);
-    pushVertex(bucket, c, q, uvMode);
+    // Same corner and smoothing group, reuse both crease normals and AO.
+    for(let k=0;k<2;k++){
+      const p=bucket.pos.length-(k===0?9:6);
+      const u=bucket.uv.length-(k===0?6:4);
+      bucket.pos.push(bucket.pos[p],bucket.pos[p+1],bucket.pos[p+2]);
+      bucket.norm.push(bucket.norm[p],bucket.norm[p+1],bucket.norm[p+2]);
+      bucket.col.push(bucket.col[p],bucket.col[p+1],bucket.col[p+2]);
+      bucket.uv.push(bucket.uv[u],bucket.uv[u+1]);
+    }
     pushVertex(bucket, d, q, uvMode);
   }
 
@@ -1058,9 +1071,11 @@ export function buildCustomSpacecraft(
   // 2. SCULPTED AERODYNAMIC MULTI-MATERIAL HULL (panel-seam aoMap + 3D voxel cavity vertex AO)
   // =========================================================================
   const hull = buildSculptedAerospaceHull(bp, occ, uSeed);
+  const alloy=acquireAlloy();
   const addHullMesh = (geo: THREE.BufferGeometry, baseMat: THREE.MeshStandardMaterial) => {
     const aoMat = trackMat(baseMat.clone());
     aoMat.vertexColors = true;
+    if (!aoMat.map) aoMat.map=alloy.map;
     const m = new THREE.Mesh(geo, aoMat);
     m.castShadow = true;
     m.receiveShadow = true;
@@ -1696,6 +1711,9 @@ export function buildCustomSpacecraft(
   plumeOuterGeo.translate(0, 0, 0.5);
 
   const plumeGroups: THREE.Group[] = [];
+  const cowl=trackProto(new THREE.CylinderGeometry(.459,.483,.077,lightweight?12:24,1,true));
+  cowl.rotateX(Math.PI/2);
+  const lip=trackProto(new THREE.RingGeometry(.305,.362,lightweight?12:24));
   const clampCount = nacelleVariant === 1 ? 4 : nacelleVariant === 3 ? 6 : 3;
 
   for (const eng of mainEngineAnchors) {
@@ -1706,6 +1724,12 @@ export function buildCustomSpacecraft(
     stamp(buckets.thermalRing, mainThermalRingGeo, eng.x, eng.y, eng.z + 1.05 * r, 0, 0, 0, r, r, r);
     stamp(buckets.auxGlow, mainCoreDiscGeo, eng.x, eng.y, eng.z + 0.88 * r, 0, 0, 0, r, r, 1);
 
+    // Recessed rim and staggered thermal bands reuse existing material batches.
+    stamp(buckets.engineMetal,lip,eng.x,eng.y,eng.z+1.084*r,0,0,0,r,r,r);
+    for(let j=0;j<3;j++){
+      stamp(j===1?buckets.heatShield:buckets.midArmor,cowl,eng.x,eng.y,eng.z+(.655+j*.105)*r,
+        0,0,0,r*(1-j*.04),r*(1-j*.04),r);
+    }
     // Style-specific nozzle hardware
     for (let k = 0; k < clampCount; k++) {
       const a = (k / clampCount) * Math.PI * 2 + Math.PI * 0.5;
@@ -2797,6 +2821,36 @@ export function buildCustomSpacecraft(
     }
   }
 
+
+  // Port and starboard service decks follow the carved volume. Sample only
+  // exposed, supported facets, keeping launch bays and weapon mounts clear.
+  if((isCapitalOpt || metrics.isCarrier) && lightLvl>=5){
+    const detail=trackProto(new THREE.BoxGeometry(1,1,1));
+    const maxRuns=lightweight?24:48;
+    let runs=0;
+    for(let iz=2;iz<SHIP_GRID-2 && runs<maxRuns;iz++){
+      for(const row of [-1,1]){
+        const iy=midL+row*Math.max(1,Math.floor(SHIP_GRID*.035));
+        let ix=SHIP_GRID-1;
+        while(ix>midR && !isOcc(ix,iy,iz))ix--;
+        if(ix<=midR||!isOcc(ix-1,iy,iz)||!isOcc(ix,iy+1,iz))continue;
+        const x=cellCenterX(ix)+DX*.48,y=cellCenterY(iy),z=cellCenterZ(iz);
+        if(metrics.isCarrier && Math.abs(z-(frontHullZ+hullLenZ*.42))<1.6)continue;
+        for(const s of [-1,1]){
+          if(runs>=maxRuns||boxOverlaps(s*x,y,z,.12,DY*.22,DZ*.46,.01))continue;
+          stamp(buckets.heatShield,detail,s*x,y,z,0,0,0,.135,DY*.39,DZ*.95);
+          stamp(buckets.engineMetal,detail,s*(x+.04),y+DY*.205,z,0,0,0,.09,DY*.08,DZ*.98);
+          for(let k=-1;k<=1;k++){
+            if(seedFloat(1501+iz*17+k+row*514)<.22)continue;
+            stamp((iz+row)%5===0?buckets.tailBar:buckets.bayStrip,detail,s*(x+.072),y,z+k*DZ*.271,
+              0,0,0,.024,DY*.106,DZ*.153);
+          }
+          runs++;
+        }
+      }
+    }
+  }
+
   // =========================================================================
   // 12. MERGE STATIC MICRO-DETAIL BUCKETS INTO SINGLE BATCHED DRAW CALLS
   // =========================================================================
@@ -2888,6 +2942,7 @@ export function buildCustomSpacecraft(
       turretGeos.forEach((g) => g.dispose());
       materials.forEach((m) => m.dispose());
       pbr?.dispose();
+      alloy.release();
     },
   };
 }
