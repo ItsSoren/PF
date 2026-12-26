@@ -1,3 +1,4 @@
+import { ringShadow } from './ringShadow';
 import * as THREE from 'three';
 import type { PlanetBiomeId, PlanetParams } from './planetNoise';
 
@@ -213,7 +214,7 @@ vec4 vnoiseAnchoredGrad(vec3 detailMeters, vec3 anchorTile, float cellSize, vec3
 export const ORBITAL_PLANET_FRAG = /* glsl */ `
 #include <common>
 #include <logdepthbuf_pars_fragment>
-
+${ringShadow}
 uniform vec3 uSunDir;
 uniform vec3 uSunColor;
 uniform vec3 uAtmoColor;
@@ -1055,7 +1056,7 @@ void main() {
   vec3 limbHaze = uAtmoColor * (fresnel * 0.34 + softFresnel * 0.10 * farHazeMask) * smoothstep(-0.20, 0.42, geomNdl) * hasAtmo;
   limbHaze += sunsetTint * softFresnel * 0.52 * castShadow;
 
-  vec3 col = ambient + direct + skyReflect + iceSss + linLava;
+  vec3 col = ambient + direct * ringTransmission(N,L) + skyReflect + iceSss + linLava;
   col = mix(col, hazeTint * (0.14 + 0.86 * dayLitEnv), aerialAmount) + limbHaze;
   // Subtle anti-banding dither in linear space
   float dither = (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) * (0.4 / 255.0);

@@ -346,6 +346,7 @@ const RING_FRAG = /* glsl */ `
 #include <common>
 #include <logdepthbuf_pars_fragment>
 uniform sampler2D uRingMap;
+uniform vec3 uRingAxis;
 uniform vec3 uSunDir;
 uniform float uPlanetRadius;
 uniform float uInnerRadius;
@@ -382,7 +383,8 @@ void main() {
   vec3 viewDir = normalize(vViewDir);
 
   // Analytic distance + grazing-angle anti-aliasing: fades fine sub-bands out cleanly before moiré can appear
-  float viewGrazing = max(0.08, abs(viewDir.y));
+  float incidence = abs(dot(viewDir,uRingAxis));
+  float viewGrazing = max(0.08, incidence);
   float radialPerPx = (vCamDist * 0.0018) / (span * viewGrazing);
   float detailFade = 1.0 - smoothstep(0.00055, 0.0038, radialPerPx);
   float fineA = 0.86 + 0.28 * ringNoise(t * 210.0 + 3.7);
@@ -402,11 +404,11 @@ void main() {
   float forwardMie = pow(viewSun, 5.5) * 0.34 + pow(viewSun, 18.0) * 0.24;
   vec3 sunTint = mix(vec3(1.0), vec3(1.06, 0.96, 0.86), forwardMie * 0.45);
   // Very dark shadowed ring face in calibrated linear space with whisper of planetshine
-  float innerBounce = smoothstep(uPlanetRadius * 2.2, uPlanetRadius * 1.15, dist);
+  float innerBounce = 1.0-smoothstep(uPlanetRadius * 1.15, uPlanetRadius * 2.2, dist);
   vec3 shadowTint = vec3(0.0035, 0.0055, 0.011) + vec3(0.007, 0.011, 0.020) * innerBounce * 0.65;
 
   // Smooth fade when edge-on through ring plane so zero aliasing line appears
-  float planeFade = smoothstep(0.0, 0.030, abs(viewDir.y) + 0.006);
+  float planeFade = smoothstep(0.0, 0.030, incidence + 0.006);
 
   vec3 col = mix(tex.rgb * shadowTint, tex.rgb * sunTint * (1.38 + forwardMie * 1.25), shadow) * bandMod;
   float alpha = clamp(tex.a * uOpacity * mix(0.92, 1.08, bandMod) * planeFade, 0.0, 0.92);
@@ -720,8 +722,13 @@ export class ProceduralPlanet {
     this.geometriesToDispose.push(simpGeo);
     this.orbitalMat = createOrbitalPlanetMaterial(params, sunColorHex, isMobile);
     this.materialsToDispose.push(this.orbitalMat);
+    const ringAxis = new THREE.Vector3(0,1,0).applyEuler(new THREE.Euler(0.14,0,params.ringTiltRad || 0));
+    const ringBounds = params.hasRings ? new THREE.Vector2(params.ringInnerRatio,params.ringOuterRatio) : new THREE.Vector2();
     for (const mat of [this.orbitalMat, this.terrainMat]) {
       mat.uniforms.uField = { value: sharedTextures.field };
+      mat.uniforms.uRingProfile = { value: sharedTextures.rings };
+      mat.uniforms.uRingAxis = { value: ringAxis };
+      mat.uniforms.uRingBounds = { value: ringBounds };
       mat.fragmentShader = orbitalLight;
     }
     this.simplifiedMesh = new THREE.Mesh(simpGeo, this.orbitalMat);
@@ -936,6 +943,7 @@ export class ProceduralPlanet {
         fragmentShader: RING_FRAG,
         uniforms: {
           uRingMap: { value: sharedTextures.rings },
+          uRingAxis: { value: ringAxis },
           uSunDir: { value: new THREE.Vector3(0.68, 0.24, -0.69).normalize() },
           uPlanetRadius: { value: params.radius },
           uInnerRadius: { value: innerR },
@@ -1792,7 +1800,7 @@ export class ProceduralPlanet {
     if (mode === 'orbital-arrival' || this.params.biome === 'gas-giant') {
       const vantageDir = sunDir
         .clone()
-        .multiplyScalar(0.56)
+        .multiplyScalar(0.37)
         .addScaledVector(side, 0.8)
         .addScaledVector(north, 0.22)
         .normalize();

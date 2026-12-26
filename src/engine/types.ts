@@ -262,6 +262,8 @@ export interface CombatTelemetry {
 }
 
 export interface FlightTelemetry {
+  headingDeg?: number;
+  pitchDeg?: number;
   speed: number;
   speedValue: string;
   speedUnit: string;

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import type { CombatTelemetry } from './types';
+import type { CombatTelemetry, FlightTelemetry } from './types';
+import { paintInstrument } from './instruments';
 import type { XrFlightInput } from './webXrCockpit';
 
 const labels = ['CIBLE', 'ARME', 'MISSILE', 'FREIN', 'BOOST', 'POURSUITE'] as const;
@@ -21,6 +22,37 @@ export class FlightDeck {
   private sight = new THREE.Mesh(new THREE.RingGeometry(0.052, 0.06, 40),
     new THREE.MeshBasicMaterial({ color: cyan, transparent: true, opacity: 0.78, toneMapped: false }));
   private nextPaint = 0;
+  private nextInstruments = 0;
+  private panelPoint = new THREE.Vector3();
+  private wings = [-1,1].map(side => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 480;
+    canvas.height = 376;
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.generateMipmaps = false;
+    texture.minFilter = THREE.LinearFilter;
+    const panel = new THREE.Mesh(new THREE.PlaneGeometry(0.223,0.175),
+      new THREE.MeshBasicMaterial({map:texture,toneMapped:false}));
+    panel.position.set(side*0.398,-0.175,-0.464);
+    panel.rotation.set(-0.25,-side*0.70,0,'YXZ');
+    panel.updateMatrix();
+    const inverse = panel.matrix.clone().invert();
+    this.group.add(panel);
+    this.block(panel,0.237,0.189,0.014,0x1a3242).position.z = -0.008;
+    return { canvas, texture, panel, inverse, secondary:false };
+  });
+
+  setTelemetry(flight: FlightTelemetry) {
+    const now = performance.now();
+    if (now < this.nextInstruments) return;
+    this.nextInstruments = now + 200;
+    this.wings.forEach(({canvas,texture,secondary},i)=>{
+      paintInstrument(canvas,flight,i===0 ? secondary?'ÉCHO':'NAV' : secondary?'TIR':'SYST');
+      texture.needsUpdate = true;
+    });
+  }
+
   private keys = labels.map((_, i) => {
     const key = this.block(this.group, 0.083, 0.042, 0.045, neutral);
     key.position.set((i - 2.5) * 0.094, -0.293, -0.451);
@@ -70,7 +102,7 @@ export class FlightDeck {
       hand.key = -1;
       hand.stick.rotation.set(0, 0, 0);
     }
-    this.nextPaint = 0;
+    this.nextPaint = this.nextInstruments = 0;
   }
 
   update(frame: XRFrame, space: XRReferenceSpace, seat: THREE.Vector3, input: XrFlightInput,
@@ -123,13 +155,29 @@ export class FlightDeck {
       const hover = hand.held ? -1 : this.keys.findIndex(key => point.distanceToSquared(key.position) < 0.0025);
       if (hover >= 0) this.keys[hover].material.color.setHex(0x347993);
       const pressed = trigger && !hand.trigger;
-      if (pressed) hand.key = hover;
+      if (pressed) {
+        hand.key = hover;
+        if (!hand.held && hover < 0) {
+          for (const wing of this.wings) {
+            const local = this.panelPoint.copy(point).applyMatrix4(wing.inverse);
+            if (Math.abs(local.z)>0.045 || Math.abs(local.x)>0.112 || Math.abs(local.y)>0.088) continue;
+            wing.secondary = !wing.secondary;
+            this.nextInstruments = 0;
+            hand.key = this.keys.length;
+            break;
+          }
+        }
+      }
       if (!trigger) hand.key = -1;
       hand.trigger = trigger;
       // Capture the trigger until release, even if the controller leaves the panel.
       if (hand.key < 0) continue;
       if (left) input.boost = false;
       else input.fireLaser = false;
+      if (hand.key === this.keys.length) {
+        input.active = true;
+        continue;
+      }
       const key = this.keys[hand.key];
       key.position.y -= 0.008;
       key.material.color.setHex(0xffaa44);
@@ -195,6 +243,10 @@ export class FlightDeck {
     this.group.traverse(obj => {
       if (obj instanceof THREE.Mesh) obj.material.dispose();
     });
+    for (const wing of this.wings) {
+      wing.texture.dispose();
+      wing.panel.geometry.dispose();
+    }
     this.texture.dispose();
     this.sight.geometry.dispose();
     this.display.geometry.dispose();

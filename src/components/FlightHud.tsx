@@ -1,3 +1,4 @@
+import { Bridge } from './Bridge';
 import {
   Aperture,
   Camera,
@@ -390,6 +391,9 @@ function FlightHudInner({
 
   return (
     <div className="pointer-events-none absolute inset-0 z-20 overflow-hidden" data-flight-layout={viewportMode}>
+      {!hudHidden && !menuOpen && !helpOpen && !guideOpen && (
+        <Bridge flight={telemetry} compact={isCompactHud}/>
+      )}
       {/* Subtle optical helmet / cockpit canopy perimeter framing in Cockpit mode */}
       {!zenMode && telemetry.cameraMode === 'cockpit' && (
         <div
@@ -2691,6 +2695,7 @@ function FlightHudInner({
                   className="mb-3 flex min-h-10 w-full items-center justify-center gap-2 rounded border border-sky-300/30 bg-sky-400/10 text-xs text-sky-100">
                   <HelpCircle size={15} /> Guide de pilotage
                 </button>
+                <Bridge flight={telemetry} inset/>
                 {/* Section 1: Flight Systems */}
                 <div className="mb-4">
                   <div className="mb-2.5 font-display text-[11px] font-semibold tracking-[0.14em] uppercase text-sky-300/85">

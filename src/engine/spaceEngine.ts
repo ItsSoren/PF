@@ -918,6 +918,7 @@ export class SpaceEngine {
       const roomEnv = new RoomEnvironment();
       this.envTexture = pmrem.fromScene(roomEnv, 0.04, 0.1, 100, { size: this.isMobile ? 64 : 128 }).texture;
       this.scene.environment = this.envTexture;
+      this.scene.environmentIntensity = 0.47;
       roomEnv.dispose();
       pmrem.dispose();
     } catch {
@@ -1311,7 +1312,11 @@ export class SpaceEngine {
     // Pick a varied scenic planet (prefer non-moons for dramatic first-frame scale)
     const majorPlanets = this.systemManager.planets.filter((p) => !p.params.isMoon);
     const pool = majorPlanets.length > 0 ? majorPlanets : this.systemManager.planets;
-    const spawnPlanet = pool.length > 0 ? pool[rng.int(0, pool.length - 1)] : this.systemManager.getHeroPlanet();
+    // Prefer a ring silhouette or a temperate shoreline within the current system.
+    // No reroll of the system, save data or procedural seeds.
+    const scenic = pool.filter(p=>p.params.biome==='temperate-ocean'||p.params.hasRings);
+    const candidates = scenic.length ? scenic : pool;
+    const spawnPlanet = candidates.length ? candidates[rng.int(0,candidates.length-1)] : this.systemManager.getHeroPlanet();
 
     if (spawnPlanet) {
       this.placeShipAtPlanet(spawnPlanet, 'orbital-arrival', 28);
@@ -5964,7 +5969,10 @@ export class SpaceEngine {
           : 'asteroid'
       : null;
 
-    this.onTelemetry({
+    _vecForward.set(0,0,-1).applyQuaternion(this.shipQuat);
+    const flight: FlightTelemetry = {
+      headingDeg: (360 + THREE.MathUtils.radToDeg(Math.atan2(_vecForward.x,-_vecForward.z))) % 360,
+      pitchDeg: THREE.MathUtils.radToDeg(Math.asin(THREE.MathUtils.clamp(_vecForward.y,-1,1))),
       speed,
       speedValue: fmt.value,
       speedUnit: fmt.unit,
@@ -6059,7 +6067,9 @@ export class SpaceEngine {
         statusLabel: this.xrStatusLabel,
         comfort: { ...this.vrComfortSettings },
       },
-    });
+    };
+    if (this.xrSessionActive && this.vrComfortSettings.cockpitFrame) this.flightDeck?.setTelemetry(flight);
+    this.onTelemetry(flight);
   }
 
   public setReticleFrameHandler(cb?: (frame: ReticleFrameData) => void): void {

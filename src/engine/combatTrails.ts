@@ -58,9 +58,9 @@ void main() {
   float d2 = p.y * p.y + cap * cap;
   float head2 = (p.x - p.z) * (p.x - p.z) + p.y * p.y;
   float flare = exp2(-6.5 * head2);
-  float sheath = exp2(-7.0 * d2) * u;
-  float needle = exp2(-165.0 * d2 / (0.32 + u)) * u;
-  vec3 col = vTint * (0.62 * sheath + 1.45 * flare + needle)
+  float sheath = exp2(-7.0 * d2) * (0.25 + 0.75*u);
+  float needle = exp2(-126.0 * d2 / (0.32 + u)) * u;
+  vec3 col = vTint * (0.49 * sheath + 1.45 * flare + needle)
            + vec3(1.0, 0.95, 0.82) * (2.1 * needle + 0.75 * flare * flare);
   gl_FragColor = vec4(col, vGain * (1.0 - smoothstep(0.66, 1.0, d2)));
   #include <tonemapping_fragment>

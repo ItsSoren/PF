@@ -1,0 +1,42 @@
+.bridge {
+  position:absolute; inset:0; z-index:11; pointer-events:none;
+  --mfd-w:clamp(204px,17vw,260px);
+  --mfd-y:clamp(152px,23vh,320px);
+  font-family:Consolas,ui-monospace,monospace;
+}
+.mfd { position:absolute; bottom:var(--mfd-y); width:var(--mfd-w);
+  border:1px solid #78bad364; background:#02091342; box-shadow:0 6px 24px #02091352;
+  border-radius:3px; overflow:hidden; }
+.mfd-port {left:var(--hud-edge-l,16px)}
+.mfd-starboard {right:var(--hud-edge-r,16px)}
+.mfd canvas {display:block;width:100%;height:auto}
+.mfd-keys {display:flex;gap:2px;background:#04101bed;border-top:1px solid #40728c;padding:3px;pointer-events:auto}
+.mfd-keys button { color:#aac7d5; font-size:11px; font-weight:700; letter-spacing:.12em;
+  height:26px;flex:1;background:#102433;cursor:pointer; touch-action:manipulation; }
+.mfd-keys button[aria-expanded] {flex:0 0 32px;font-size:17px}
+.mfd-keys button[aria-pressed=true] { color:#a2e8ff;box-shadow:inset 0 -2px #76dafa;background:#15394a }
+.mfd-starboard button[aria-pressed=true] {color:#ffd698;box-shadow:inset 0 -2px #ffb456;background:#372d24}
+.mfd-keys button:is(:hover,:focus-visible) {background:#28506a;color:white}
+.bridge-seat:not(.bridge-inset) .mfd { background:#060e15; border:6px solid #162431;
+  outline:2px solid #080f17;box-shadow:0 0 0 4px #475865,0 8px 0 5px #05090d,0 16px 32px #000b; }
+.bridge-seat .mfd-port { transform:perspective(700px) rotateY(12deg) rotateZ(2deg); transform-origin:left bottom }
+.bridge-seat .mfd-starboard { transform:perspective(700px) rotateY(-12deg) rotateZ(-2deg); transform-origin:right bottom }
+.canopy-rail { position:absolute;inset:0 auto 0 0;width:11%; background:linear-gradient(100deg,#02050a,#25394a 35%,#080d13 46%,#101924 57%,#02060a);
+  clip-path:polygon(0 8%,84% 0,100% 0,18% 12%,6% 48%,18% 62%,87% 100%,0 100%); }
+.rail-stbd {left:auto;right:0;transform:scaleX(-1)}
+.bridge-cap { position:absolute; top:calc(var(--hud-edge-t,12px) + 2px);left:50%;transform:translateX(-50%);
+  display:grid;place-items:center; width:clamp(155px,18vw,290px);height:32px;
+  background:linear-gradient(90deg,transparent,#03111bd9 35%,#03111bd9 65%,transparent); }
+.bridge-cap span { position:absolute;width:100%;height:13px;
+  background:repeating-linear-gradient(90deg,#9ae6ff 0 1px,transparent 1px 30px) top / 100% 13px,
+  repeating-linear-gradient(90deg,#9ae6ff 0 1px,transparent 1px 10px) top / 100% 6px no-repeat;
+  mask-image:linear-gradient(90deg,transparent,#fff 24% 76%,transparent);}
+.bridge-cap strong {position:relative;font-size:14px;letter-spacing:2px;background:#06151f;color:#c5f6ff;
+  padding:1px 8px;border:1px solid #89c9e299;border-bottom:2px solid #ffbc65}
+.bridge-inset {position:static;display:flex;flex-wrap:wrap;justify-content:center;gap:10px;margin-bottom:16px;pointer-events:auto}
+.bridge-inset .mfd {position:static;transform:none;width:min(100%,252px);flex:1 1 208px;max-width:290px}
+.bridge-inset button {height:40px}
+@media (max-width:1099px),(max-height:639px) {
+  .bridge:not(.bridge-inset) .mfd,.bridge-cap { display:none }
+}
+@media (max-width:800px) { .canopy-rail {width:5%} }

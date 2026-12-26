@@ -98,9 +98,9 @@ void main() {
   float flicker = 0.95 + 0.05 * sin(uTime * 46.0 + vT * 5.0);
 
   vec3 baseHot = mix(uColor, vec3(0.92, 0.98, 1.0), coreMask * 0.62 + shockNodes * 0.38);
-  float energy = clamp(0.40 + uPower * 0.98 + uCruise * 0.72, 0.0, 2.25);
+  float energy = clamp(0.62 + uPower * 0.98 + uCruise * 0.72, 0.0, 2.25);
   float intensity = energy * (0.95 + shockNodes * 0.56) * flow * flicker;
-  float alpha = entryFade * tailFade * softEdge * (uIsCore > 0.5 ? 0.96 : 0.68) * clamp(0.37 + uPower * 0.52 + uCruise * 0.30, 0.0, 1.0);
+  float alpha = entryFade * tailFade * softEdge * (uIsCore > 0.5 ? 0.96 : 0.68) * clamp(0.56 + uPower * 0.52 + uCruise * 0.30, 0.0, 1.0);
 
   vec3 outCol = clamp(baseHot * intensity, vec3(0.0), vec3(2.4));
   gl_FragColor = vec4(outCol, clamp(alpha, 0.0, 0.95));
@@ -254,7 +254,7 @@ export function buildSpacecraft(
   // Coherent calibrated PBR materials — 3-tone harmonized aerospace palette (Titanium / Slate / Carbon) with seam AO
   const primaryMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0xd8e0ea,
+      color: 0xb9c2ce,
       map: pbr.compositeHull.albedo,
       roughnessMap: pbr.compositeHull.roughness,
       metalnessMap: pbr.compositeHull.metalness,
@@ -274,7 +274,7 @@ export function buildSpacecraft(
   // Secondary anodized slate-grey plating breaking up large white hull expanses
   const hullMidMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0x5c687a,
+      color: 0x414c61,
       roughnessMap: pbr.compositeHull.roughness,
       normalMap: pbr.compositeHull.normal,
       normalScale: new THREE.Vector2(0.75, 0.75),
@@ -1907,7 +1907,7 @@ export function buildSpacecraft(
     glowDisc.renderOrder = 2;
     propMod.add(glowDisc);
 
-    ports.push({ x: boomX, y: 0.06, z: 4.36, radius: 1.30 });
+    ports.push({ x: boomX, y: 0.06, z: 4.55, radius: 1.50 });
 
     const core = new THREE.Mesh(plumeCoreGeo, innerCoreMat);
     core.position.set(boomX, 0.06, 4.18);
@@ -2178,8 +2178,8 @@ export function buildSpacecraft(
     thermalRingMat.opacity = Math.min(0.96, 0.26 + power * 0.52 + cruiseT * 0.20);
     engineLight.color.copy(_tmpColor);
 
-    const coreLen = (0.85 + power * 3.85 + cruiseT * 4.20) * flicker;
-    const outerLen = (1.15 + power * 5.20 + cruiseT * 5.80) * flicker;
+    const coreLen = (1.45 + power * 4.65 + cruiseT * 4.20) * flicker;
+    const outerLen = (1.95 + power * 5.65 + cruiseT * 5.80) * flicker;
     const coreRad = 0.88 + Math.min(0.48, power * 0.28 + cruiseT * 0.22);
     const outerRad = 0.95 + Math.min(0.56, power * 0.34 + cruiseT * 0.26);
 

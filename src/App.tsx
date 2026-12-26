@@ -291,7 +291,7 @@ function AstraeaApp() {
   const profileExistsRef = useRef(false);
 
   const [telemetry, setTelemetry] = useState<FlightTelemetry>(INITIAL_TELEMETRY);
-  const [zenMode, setZenMode] = useState(false);
+  const [zenMode, setZenMode] = useState(() => new URLSearchParams(window.location.search).get('cinema') === '1');
   const [photoMode, setPhotoMode] = useState(false);
   const [photoZoom, setPhotoZoom] = useState(1.0);
   const [photoBarHidden, setPhotoBarHidden] = useState(false);

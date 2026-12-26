@@ -17,6 +17,8 @@
 | Bouclier et cadrage | Enveloppe unique du joueur pour éviter le cumul de lumière. Cadrage décentré à l’arrivée sur écran large. | Démarrage normal et bascule du HUD validés sur la version 9537ccf. Surexposition observée avant ce correctif. |
 | Vol cinématique · H | En poursuite sur écran large, H masque l’interface et passe progressivement en trois quarts. Retour dans l’axe au tir ou au combat. Le cockpit, le mode de mouvement réduit et la VR gardent leur cadrage. | Vérifier le retour au tir et le défilement sur plusieurs formats. |
 | Lumière et profondeur | Tuyères réactives groupées par coque, ciel précalculé, couches atmosphériques alignées, hauts-fonds et strates. Éclats décoratifs non minables en un seul rendu instancié, de 48 en Éco à 360 au maximum. | À mesurer sur GPU mobile en approche et en casque. |
+| Instruments de bord | NAV affiche cap, assiette, planète et atmosphère. ÉCHO compte les contacts radar. SYST localise les avaries sur sept modules. TIR suit chaleur, acquisition et missiles. Écrans repliables sur grand écran, accessibles dans Options sur petit écran. En VR, approcher le contrôleur d’un écran latéral et presser la gâchette pour changer de page. | Six commandes, deux manches, les deux écrans et le blocage du tir pendant la sélection testés par simulation. Contrôler le confort et la portée en casque. |
+| Mise en scène orbitale | Arrivée privilégiant les planètes océaniques et les anneaux du système. Ombre des anneaux sur le globe, lumière des tirs sur la coque et rémanence brève à la bouche des canons. [Démarrer en mode cinéma](https://itssoren.github.io/PF/?cinema=1). | Vol, cadrage et recentrage au tir observés en ligne sur b3b20e3. Tester le mode Haute qualité sur GPU dédié. |
 
 ## Du chasseur au croiseur
 

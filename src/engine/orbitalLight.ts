@@ -1,8 +1,10 @@
+import { ringShadow } from './ringShadow';
 // Single shared 62.5 KiB volume for all solid planets and cloud bands.
 // The same surface is sampled on the distant globe and the near terrain patches.
 export const orbitalLight = /* glsl */ `
 #include <common>
 #include <logdepthbuf_pars_fragment>
+${ringShadow}
 uniform highp sampler3D uField;
 uniform vec3 uSunDir, uSunColor, uAtmoColor, uSeedOff;
 uniform float uBiome, uPaletteVariant, uRadius, uGasDiveFade, uHasAtmo, uQuality;
@@ -111,7 +113,7 @@ void main() {
       base *= 1.0 + detail*grit*0.23*(1.0-sea);
     }
   }
-  // Recover the visible terrain gradient once from adjacent pixels.
+  vec3 color = base*(vec3(0.010,0.017,0.036) + uSunColor*(1.42*diffuse+0.045*day)*ringTransmission(n,l)) + lava;
   vec3 dx = dFdx(n), dy = dFdy(n);
   vec3 a = cross(dy,n), b = cross(n,dx);
   float det = dot(dx,a);

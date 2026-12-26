@@ -52,10 +52,10 @@ export function engineOptics(parent: THREE.Group, ports: Nozzle[], tint: THREE.C
         float heat = exp2(-d*13.0);
         float halo = exp2(-d*5.5);
         float line = exp2(-abs(vCoord.y)*48.0-vCoord.x*vCoord.x*1.7);
-        vec3 hot = mix(vec3(1.0,0.88,0.63),vec3(0.85,0.96,1.0),uDrive);
-        vec3 light = hot*(disk*2.7+heat*0.55)+uTint*(halo*1.5+line*0.78);
+        vec3 hot = mix(vec3(1.0,0.72,0.36),vec3(0.72,0.92,1.0),uDrive);
+        vec3 light = hot*(disk*1.3+heat*0.56)+uTint*(halo*0.9+line*0.60);
         float strength = (0.32+0.68*vFacing)*(0.78+0.22*uDrive);
-        float mask = clamp(disk+heat*0.76+halo*0.42+line*0.44,0.0,1.0);
+        float mask = clamp(disk+heat*0.76+halo*0.55+line*0.58,0.0,1.0);
         gl_FragColor = vec4(light,mask*strength);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>

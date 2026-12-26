@@ -372,6 +372,8 @@ interface LaserBolt {
   caliber: number;
   lengthScale: number;
   trailLength: number;
+  launchAge: number;
+  launchSpeed: number;
   color: THREE.Color;
   attackerArch?: EnemyArch;
 }
@@ -1204,7 +1206,7 @@ export class CombatWorld {
         life: 0,
         caliber: 1.0,
         lengthScale: 1.0,
-        trailLength: 0,
+        trailLength: 0, launchAge: 0, launchSpeed: 0,
         color: new THREE.Color(0x38bdf8),
       });
     }
@@ -3515,7 +3517,8 @@ export class CombatWorld {
         b.life = Math.min(4.2, Math.max(1.1, maxBoltRange / Math.max(400, muzzleSpeed)));
         b.caliber = caliber;
         b.lengthScale = lengthScale;
-        b.trailLength = 0;
+        b.trailLength = b.launchAge = 0;
+        b.launchSpeed = muzzleSpeed;
         b.color.setHex(colorHex);
         b.attackerArch = attackerArch;
         return;
@@ -4694,7 +4697,10 @@ export class CombatWorld {
         shipVel,
       );
       this.spawnMuzzleFlash(_v1, (wpn.id === 'heavy' ? 1.05 : 0.56) * Math.max(0.85, cal), boltColor);
-
+      // Borrow an idle light for the flash without displacing an explosion.
+      if (this.explosionLights[this.explosionLightCursor]?.active === false) {
+        this.triggerExplosionLight(_v1, boltColor, (wpn.id === 'heavy' ? 45 : 14) * Math.min(3, shipScale), 0.095);
+      }
       this.fireSpreadBloom = Math.min(1, this.fireSpreadBloom + bloomGain);
       this.hardpointCursor = (this.hardpointCursor + 1) % totalBarrels;
       this.laserWingToggle = -this.laserWingToggle;
@@ -6022,7 +6028,9 @@ export class CombatWorld {
 
       // Grow from the muzzle, never project a full-length streak back through the pilot.
       const reach = b.kind === 'heavy' ? 79 : b.kind === 'burst' ? 33 : b.kind === 'enemy' ? 48 : 64;
-      b.trailLength = Math.min(reach * b.lengthScale, b.trailLength + dt * (b.fromPlayer ? 1250 : 680));
+      b.launchAge += dt;
+      const travel = b.launchSpeed * b.launchAge;
+      b.trailLength = Math.min(reach * b.lengthScale, travel);
 
       if (b.isPvpVisual) continue;
 
@@ -6491,6 +6499,13 @@ export class CombatWorld {
       if (!b.active) continue;
       const heavy = b.kind === 'heavy';
       const radius = b.caliber * (heavy ? 3.8 : b.kind === 'burst' ? 1.85 : 2.45);
+      // A brief, thin exposure runs back to the muzzle, even on a slow first frame.
+      // Its length uses relative speed so the streak never starts behind the ship.
+      if (b.fromPlayer && !b.isPvpVisual && b.launchAge < 0.155 && b.launchSpeed < 9000) {
+        const fade = 1 - THREE.MathUtils.smoothstep(b.launchAge, 0.045, 0.155);
+        this.trails.add(b.pos, b.dir, b.launchSpeed * b.launchAge,
+          heavy ? 2.7 : 1.65, b.color, 0.72 * fade);
+      }
       this.trails.add(b.pos, b.dir, b.trailLength, radius, b.color, heavy ? 1 : 0.88);
     }
 
