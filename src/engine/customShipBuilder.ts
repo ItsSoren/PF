@@ -2817,39 +2817,41 @@ export function buildCustomSpacecraft(
     const ventralPairCount = totalPairs >= 2 ? 1 : 0;
     const dorsalPairCount = totalPairs - ventralPairCount;
 
-    for (let tp = 0; tp < dorsalPairCount; tp++) {
-      const zFrac = 0.24 + (tp / Math.max(1, dorsalPairCount)) * 0.54;
-      const targetZ = frontHullZ + hullLenZ * zFrac;
-      const iz = Math.max(minOccIz, Math.min(maxOccIz, Math.round(targetZ / DZ + (SHIP_GRID - 1) * 0.5)));
-      const xFrac = tp % 2 === 0 ? 0.48 : 0.76;
-      let tx = Math.max(0.9, halfSpanX * xFrac);
-      const ix = Math.max(midR, Math.min(SHIP_GRID - 1, Math.round(tx / DX + (SHIP_GRID - 1) * 0.5)));
-      const topIy = topOccupiedIy(ix, iz);
-      const ty = (topIy >= 0 ? cellCenterY(topIy) + DY * 0.48 : maxHullY) + 0.09 * tScale;
-      const tz = cellCenterZ(iz);
-      if (topIy < 0) tx = Math.max(0.7, halfSpanX * 0.35);
-      if (!placeSymIfClear(tx, ty + 0.16 * tScale, tz, 0.42 * tScale, 0.26 * tScale, 0.52 * tScale, 'rot-turret', 0.06)) continue;
-
-      mountRotatingTurret(-tx, ty, tz, false, tp * 2);
-      mountRotatingTurret(tx, ty, tz, false, tp * 2 + 1);
-    }
-
-    // Ventral 360° rotating turret pair on larger warships/cruisers/carriers!
-    for (let vp = 0; vp < ventralPairCount; vp++) {
-      const zFrac = 0.38;
-      const targetZ = frontHullZ + hullLenZ * zFrac;
-      const iz = Math.max(minOccIz, Math.min(maxOccIz, Math.round(targetZ / DZ + (SHIP_GRID - 1) * 0.5)));
-      let vx = Math.max(0.85, halfSpanX * 0.46);
-      const ix = Math.max(midR, Math.min(SHIP_GRID - 1, Math.round(vx / DX + (SHIP_GRID - 1) * 0.5)));
-      const botIy = bottomOccupiedIy(ix, iz);
-      const vy = (botIy >= 0 ? cellCenterY(botIy) - DY * 0.48 : minHullY) - 0.09 * tScale;
-      const vz = cellCenterZ(iz);
-      if (botIy < 0) vx = Math.max(0.68, halfSpanX * 0.32);
-      if (!placeSymIfClear(vx, vy - 0.16 * tScale, vz, 0.42 * tScale, 0.26 * tScale, 0.52 * tScale, 'rot-turret-ventral', 0.06)) continue;
-
-      mountRotatingTurret(-vx, vy, vz, true, 6 + vp * 2);
-      mountRotatingTurret(vx, vy, vz, true, 7 + vp * 2);
-    }
+    // Find a pair of solid matching cells before reserving space. A missing
+    // slice (split bow, cutout or wing) has no deck at the global maximum Y.
+    const fitPair=(zFrac:number,xFrac:number,ventral:boolean,phase:number)=>{
+      const targetZ=frontHullZ+hullLenZ*zFrac;
+      const targetX=Math.max(.82,halfSpanX*xFrac);
+      const dir=ventral?-1:1;
+      const heightAt=ventral?bottomOccupiedIy:topOccupiedIy;
+      const choices:{x:number;y:number;z:number;cost:number}[]=[];
+      for(let iz=minOccIz;iz<=maxOccIz;iz++){
+        const z=cellCenterZ(iz);
+        if(Math.abs(z-targetZ)>Math.max(3*DZ,hullLenZ*.19))continue;
+        for(let ix=midR;ix<=maxOccIx;ix++) {
+          const x=cellCenterX(ix);
+          if(x<.55)continue;
+          const iy=heightAt(ix,iz);
+          if(iy<0 || heightAt(SHIP_GRID-1-ix,iz)!==iy)continue;
+          const y=cellCenterY(iy)+dir*(DY*.43+.055*tScale*axisScale.sx/axisScale.sy);
+          choices.push({x,y,z,cost:Math.abs(x-targetX)+1.4*Math.abs(z-targetZ)});
+        }
+      }
+      choices.sort((a,b)=>a.cost-b.cost);
+      for(const {x,y,z} of choices) {
+        if(!placeSymIfClear(x,y+dir*.16*tScale,z,.42*tScale,.26*tScale,.52*tScale,
+          ventral?'rot-turret-ventral':'rot-turret',.06))continue;
+        for(const sign of [-1,1]){
+          // Recess the barbette into the plate so the bevel never leaves a gap.
+          stamp(buckets.midArmor,bevelPlateGeo,x*sign,y-dir*.28,z,0,0,0,.68,.57,.66);
+          mountRotatingTurret(x*sign,y,z,ventral,phase+(sign>0?1:0));
+        }
+        return;
+      }
+    };
+    for(let i=0;i<dorsalPairCount;i++)
+      fitPair(.24+i/dorsalPairCount*.54,i%2===0?.48:.76,false,i*2);
+    if(ventralPairCount)fitPair(.38,.46,true,6);
   }
 
   // =========================================================================

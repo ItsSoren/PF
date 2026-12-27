@@ -41,7 +41,20 @@ function createDisplay(canvas:HTMLCanvasElement) {
     const width=Math.round(w*scale),height=Math.round(h*scale);
     if(canvas.width!==width||canvas.height!==height)renderer.setSize(width,height,false);
     camera.aspect=w/h;
-    const d=span*(1.46/Math.min(1,camera.aspect)+.18)/zoom;
+    // Fit the projected bounds rather than enclosing every ship in a sphere.
+    // The thin carriers can fill a widescreen view without clipping the bow.
+    const eye=new THREE.Vector3().setFromSphericalCoords(1,Math.PI*.5-pitch,yaw);
+    const right=new THREE.Vector3().crossVectors(camera.up,eye).normalize();
+    const up=new THREE.Vector3().crossVectors(eye,right);
+    const slope=Math.tan(THREE.MathUtils.degToRad(camera.fov*.5));
+    const corner=new THREE.Vector3();
+    let fit=span*.78;
+    for(const x of [-.5,.5])for(const y of [-.5,.5])for(const z of [-.5,.5]){
+      corner.set(x,y,z).multiply(extent);
+      const offset=Math.max(Math.abs(corner.dot(right))/camera.aspect,Math.abs(corner.dot(up)));
+      fit=Math.max(fit,corner.dot(eye)+offset*1.1/slope);
+    }
+    const d=fit/zoom;
     camera.near=span*.004; camera.far=span*30;
     camera.position.setFromSphericalCoords(d,Math.PI*.5-pitch,yaw).add(center);
     camera.lookAt(center);camera.updateProjectionMatrix();
@@ -82,6 +95,7 @@ function createDisplay(canvas:HTMLCanvasElement) {
     pad.scale.setScalar(span);
     pad.position.copy(center);pad.position.y=bounds.min.y-span*.075;
     reset();
+    return {guns:next.weaponHardpoints?.length??0,turrets:next.turretGroups?.length??0};
   },dispose(){
     cancelAnimationFrame(frame);obs.disconnect();
     canvas.removeEventListener('pointerdown',down);canvas.removeEventListener('pointermove',move);
@@ -93,6 +107,7 @@ function createDisplay(canvas:HTMLCanvasElement) {
 export function YardPreview({initial,close}:{initial:CustomShipBlueprint;close:()=>void}){
   const [index,setIndex]=useState(()=>Math.max(0,hangar.findIndex(m=>m.bp===initial)));
   const [failed,setFailed]=useState(false);
+  const [mounted,setMounted]=useState({guns:0,turrets:0});
   const canvas=useRef<HTMLCanvasElement>(null),dialog=useRef<HTMLDialogElement>(null);
   const display=useRef<ReturnType<typeof createDisplay>|null>(null);
   const {id,bp}=hangar[index];
@@ -118,7 +133,9 @@ export function YardPreview({initial,close}:{initial:CustomShipBlueprint;close:(
     };
   },[]);
   useEffect(()=>{
-    try{display.current?.show(bp);}catch{setFailed(true);}
+    try{
+      if(display.current){setMounted(display.current.show(bp));setFailed(false);}
+    }catch{setFailed(true);}
   },[bp]);
   return <dialog ref={dialog} onCancel={close} onClick={e=>e.stopPropagation()} aria-label="Inspection du vaisseau"
     className="fixed inset-0 m-auto h-[min(90dvh,810px)] w-[min(95vw,1250px)] overflow-hidden border border-sky-100/25 bg-[#030913] p-0 text-slate-100 backdrop:bg-black/85">
@@ -145,8 +162,8 @@ export function YardPreview({initial,close}:{initial:CustomShipBlueprint;close:(
           <button type="button" className={control} aria-label="Vaisseau suivant" onClick={()=>step(1)}><ChevronRight size={17}/></button>
         </div>
         <div className="hidden gap-5 font-telemetry text-[11px] text-sky-100 sm:flex">
-          <span>Envergure　{metrics.widthMeters.toFixed(1).replace('.',',')} m</span><span>{metrics.blasterCount} canons</span>
-          {metrics.turretCount>0 && <span>{metrics.turretCount} tourelles</span>}
+          <span>Envergure　{metrics.widthMeters.toFixed(1).replace('.',',')} m</span><span>{mounted.guns} canons</span>
+          {mounted.turrets>0 && <span>{mounted.turrets} tourelles</span>}
         </div>
         <div className="flex gap-1.5">
           <button type="button" className={control} aria-label="Éloigner" onClick={()=>display.current?.magnify(.8)}><Minus size={16}/></button>
