@@ -1,7 +1,7 @@
 <!doctype html><html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no"><title>ASTRAEA · Les Trois Soleils</title>
 <style>
 *{box-sizing:border-box}body{margin:0;overflow:hidden;background:#02050e;color:white;font:600 12px system-ui;cursor:none;touch-action:none;user-select:none}canvas{display:block}#ui{position:fixed;inset:0;text-align:center;pointer-events:none;text-shadow:0 2px 8px #000;letter-spacing:.15em}
-#title{position:absolute;top:7%;width:100%;text-transform:uppercase;color:#b9daef}h1{font-size:clamp(22px,4vw,70px);letter-spacing:.18em;margin:.2em;color:white;font-weight:300}#hint{position:absolute;bottom:7%;width:100%;line-height:2}#tags span{position:absolute;transform:translate(-50%,0);border-top:1px solid;padding:8px 0;font-size:clamp(9px,1vw,16px);text-transform:uppercase;max-width:30vw}#aim{position:absolute;border-radius:50%;width:26px;height:26px;border:1px solid #fff9;box-shadow:0 0 0 1px #0005,0 0 12px #80f5ff36;transform:translate(-50%,-50%)}#msg{position:absolute;top:16%;width:100%;font-size:16px}#ui:after{content:'';position:absolute;inset:0;background:radial-gradient(ellipse,transparent 58%,#0007);z-index:-1}
+#title{position:absolute;top:7%;width:100%;text-transform:uppercase;color:#b9daef}h1{font-size:clamp(22px,4vw,70px);letter-spacing:.18em;margin:.2em;color:white;font-weight:300}#hint{text-shadow:0 1px 5px #000,0 0 9px #000,0 0 12px #000;position:absolute;bottom:7%;width:100%;line-height:2}#tags span{position:absolute;transform:translate(-50%,0);background:linear-gradient(#030913db,#03091370);border-top:1px solid;padding:8px 10px;font-size:clamp(9px,1vw,16px);text-transform:uppercase;max-width:30vw}#aim{position:absolute;border-radius:50%;width:26px;height:26px;border:1px solid #fff9;box-shadow:0 0 0 1px #0005,0 0 12px #80f5ff36;transform:translate(-50%,-50%)}#msg{position:absolute;top:16%;width:100%;font-size:16px}#ui:after{content:'';position:absolute;inset:0;background:radial-gradient(ellipse,transparent 58%,#0007);z-index:-1}
 </style><div id="ui"><div id="title">ASTRAEA　/　FRONT ORBITAL<h1>Les Trois Soleils</h1></div><div id="tags"></div><div id="hint">Synchronisation orbitale…</div><div id="aim"></div><div id="msg"></div></div>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/"}}</script>
 <script type="module">
@@ -171,7 +171,7 @@ function forge(f,k){
 }
 for(let f=0;f<3;f++)for(let k=0;k<10;k++)forge(f,k);
 
-const fleet=[],flags=[],player={p:V(0,0,1200),q:new T.Quaternion(),k:0,f:-1,hp:100},mouse=new T.Vector2(),keys=new Set();
+const fleet=[],flags=[],wrecks=[],player={p:V(0,0,1200),q:new T.Quaternion(),k:0,f:-1,hp:100},mouse=new T.Vector2(),keys=new Set();
 let yaw=0,pitch=0,held=false,ended=false,fire=0,scrap=0,flash=0,boost=0,time=0,nextMsg=0,ctx,changing=0;
 const forward=V(0,0,-1),up=V(0,1,0),eye=V(),ray=new T.Raycaster();
 function alertPilot(s){msg.textContent=s;nextMsg=time+2.6}
@@ -209,10 +209,14 @@ function damage(s,d,own){
  if(s.hp<=0)return;
  s.hp-=d;
  if(s===player){flash=.28;if(s.hp<=0)end(false);return}
- if(s.L>130&&s.hp<s.max*.55&&!s.broken){s.broken=true;burst(vec.copy(s.p).addScaledVector(V(1,0,0).applyQuaternion(s.q),s.L*.19),s.L*.12,28)}
+ if(s.L>130&&s.hp<s.max*.55&&!s.broken){s.broken=true;
+ const drop=V(1,0,0).applyQuaternion(s.q);
+ wrecks.push({p:s.p.clone().addScaledVector(drop,s.L*.195),v:drop.multiplyScalar(24),q:s.q.clone(),L:s.L,life:8,f:s.f});
+ burst(vec.copy(s.p).addScaledVector(V(1,0,0).applyQuaternion(s.q),s.L*.19),s.L*.12,28)}
  if(s.hp>0)return;
  if(own||s.p.distanceTo(player.p)<520){sound(80,.6,.23,true);flash=.15}
- burst(s.p,Math.min(96,s.L*.55),s.L>100?44:13,s.f!==player.f);
+ burst(s.p,Math.min(96,s.L*.55),s.L>100?44:13,own&&s.f!==player.f);
+ if(!s.flag&&s.k<7)s.reinforce=time+12+R()*16;
  if(s.k>=7)for(let i=1;i<=5;i++){const pos=s.p.clone().addScaledVector(forward.clone().applyQuaternion(s.q),s.L*(i-3)*.18);setTimeout(()=>burst(pos,s.L*.09,32),i*115)}
 }
 function shoot(a,target,dir,power,from=a.p){
@@ -249,7 +253,12 @@ function track(a){
 function drawShip(a){
  const m=models[a.f*10+a.k],L=sizes[a.k],far=a!==player&&cam.position.distanceToSquared(a.p)>(quality===0?1200:2600)**2&&a.k<5;
  if(far){stamp(sparks,a.p,a.q,2,2,L*.42,col.set(colors[a.f]).multiplyScalar(2));return}
- for(const b of m)stamp(b,a.p,a.q,L*(a.broken?.72:1),L,L);
+ for(const b of m)stamp(b,a.p,a.q,L,L,L);
+ if(a.k>=7)for(let side of [-1,1]){
+  if(a.broken&&side===1)continue;
+  vec.set(side*.195*L,0,.08*L).applyQuaternion(a.q).add(a.p);
+  stamp(pods,vec,a.q,L*.078,L*.078,L*.116,col.set(colors[a.f]).lerp(new T.Color(0x67768b),.73))
+ }
 }
 function tick(dt){
  time+=dt;flash=Math.max(0,flash-dt);if(time>nextMsg)msg.textContent='';
@@ -266,9 +275,9 @@ function tick(dt){
  speed.lerp(vec.copy(fwd).multiplyScalar(az||((navigator.maxTouchPoints&&held)?.65:0)).addScaledVector(right,ax).multiplyScalar((185+boost*400)/(1+player.k*.06)),1-Math.exp(-dt*4));
  player.p.addScaledVector(speed,dt);player.p.clampLength(0,3800);
  changing=Math.max(0,changing-dt);
- const back=L*(1.55+boost*.26+.64*Math.sin(changing*pi))/Math.min(cam.aspect,1);
+ const back=L*(1.82+boost*.26+.64*Math.sin(changing*pi))/Math.min(cam.aspect,1);
  eye.copy(player.p).addScaledVector(fwd,-back).addScaledVector(up,.245*back).addScalar(rand(flash*L*.08));
- cam.position.lerp(eye,1-Math.exp(-dt*12));cam.quaternion.slerp(player.q,1-Math.exp(-dt*14));cam.updateMatrixWorld();
+ cam.position.lerp(eye,1-Math.exp(-dt*(changing>0?22:12)));cam.quaternion.slerp(player.q,1-Math.exp(-dt*14));cam.updateMatrixWorld();
  ray.setFromCamera(mouse,cam);let target=null,best=Infinity;
  for(const b of fleet){if(b.hp<=0||b.f===player.f)continue;
  const d=ray.ray.origin.distanceTo(b.p),off=ray.ray.distanceToPoint(b.p);
@@ -281,7 +290,10 @@ function tick(dt){
  drawShip(player)
  }
  for(const a of fleet){
- if(a.hp<=0)continue;
+ if(a.hp<=0){
+  if(time>a.reinforce&&flags[a.f].hp>0){a.hp=a.max;a.p.copy(flags[a.f].p).add(V(rand(420),rand(140),rand(420)));a.t=null;a.reinforce=Infinity;burst(a.p,9,5)}
+  continue
+ }
  a.think-=dt;if(a.think<=0||!a.t||a.t.hp<=0){a.t=track(a);a.think=.36+R()*.44}
  const b=a.t,L=a.L;
  if(b){
@@ -297,6 +309,13 @@ function tick(dt){
  }
  if(a.broken&&R()<dt*4)burst(a.p,10,3);drawShip(a)
  }
+ for(let i=wrecks.length-1;i>=0;i--){
+  const w=wrecks[i];w.life-=dt;
+  if(w.life<=0){wrecks.splice(i,1);continue}
+  w.p.addScaledVector(w.v,dt);w.q.multiply(q.setFromAxisAngle(up,dt*.57));
+  stamp(pods,w.p,w.q,w.L*.078,w.L*.078,w.L*.116,col.set(0x424750));
+  if(R()<dt*7)burst(w.p,15,6)
+ }
  for(const b of shots){
  if(b.life<=0)continue;b.life-=dt;
  const t=b.target,step=dt*b.v.length();
@@ -304,7 +323,7 @@ function tick(dt){
  if(b.own)b.v.lerp(vec.copy(t.p).sub(b.p).normalize().multiplyScalar(2450),Math.min(1,dt*18));
  if(b.p.distanceTo(t.p)<step+(t.L||sizes[player.k])*.22+3){
  if(!b.own&&player.f<0){b.life=0;continue}
- if(b.own||t===player||(!t.flag&&t.hp>b.d)||t.hp>70)damage(t,b.d,b.own);
+ if(b.own||t===player||!t.flag||t.hp>70)damage(t,b.d,b.own);
  burst(b.p,b.own?6:2,3);b.life=0;continue}
  }
  b.p.addScaledVector(b.v,dt);
@@ -325,11 +344,14 @@ function tick(dt){
  const r=b.r*(b.kind===2?3-2*f:f);
  stamp(b.kind===2?smoke:b.kind===1?debris:sparks,b.p,q,r,r,b.kind===1?r*4:r,col.copy(b.c).multiplyScalar(3*f))
  }
+ if(!ended&&player.f>=0&&flags[player.f].hp<=0)end(false);
  if(!ended&&player.f>=0&&flags.every(a=>a.f===player.f||a.hp<=0))end(true);
  for(const b of batches){b.instanceMatrix.needsUpdate=true;if(b.instanceColor)b.instanceColor.needsUpdate=true}
  sun.target.position.copy(player.p);sun.position.copy(player.p).add(vec.set(-600,700,400))
 }
-const batches=[...models.flat(),bolt,sparks,debris,smoke,turrets];
+const podGeo=new T.CylinderGeometry(.42,.78,5,8);podGeo.rotateX(pi/2);
+const pods=batch(podGeo,new T.MeshStandardMaterial({metalness:.36,roughness:.65}),60);
+const batches=[...models.flat(),pods,bolt,sparks,debris,smoke,turrets];
 let frames=0,elapsed=0;
 function frame(){if(ended)return;
  const raw=clock.getDelta();tick(Math.min(.05,raw));
