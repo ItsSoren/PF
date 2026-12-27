@@ -82,8 +82,8 @@ export class FleetEscortVisuals {
   public startPatrol(pos: THREE.Vector3, q: THREE.Quaternion, aspect: number) {
     if (this.units.has('rebel-support-cruiser')) return;
     const patrol = this.patrol ??= buildFlagship(this.isMobile);
-    const d = 3630 + this.leaderOverhang;
-    patrol.group.position.set(-d*Math.min(.31,aspect*.17),d*.185,-d).applyQuaternion(q).add(pos);
+    const d = 4070 + this.leaderOverhang;
+    patrol.group.position.set(-d*Math.min(.275,aspect*.155),d*.159,-d).applyQuaternion(q).add(pos);
     patrol.group.quaternion.copy(q).multiply(new THREE.Quaternion().setFromEuler(
       new THREE.Euler(.065,-1.03,-.44,'YXZ')));
     this.patrolVelocity.set(0,0,-29).applyQuaternion(patrol.group.quaternion);
@@ -529,7 +529,8 @@ export class FleetEscortVisuals {
       : this.patrol ?? buildFlagship(this.isMobile);
     if (!spec.isOwned) {
       this.patrol = undefined;
-      assembly.group.getObjectByName('Batteries et renforts')!.visible=true;
+      const fittings=assembly.group.getObjectByName('Batteries et renforts');
+      if(fittings)fittings.visible=true;
     }
     assembly.group.position.copy(startPos);
     assembly.group.quaternion.copy(arrivalQuat);

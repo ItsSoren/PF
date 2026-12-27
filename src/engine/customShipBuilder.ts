@@ -1613,7 +1613,19 @@ export function buildCustomSpacecraft(
 
   const isQuadIon = engineStyle === 3;
   const styleRadMult = engineStyle === 1 ? 1.08 : engineStyle === 3 ? 0.72 : engineStyle === 2 ? 0.94 : 1.0;
-  const maxMainEngines = isMobile
+  // Light frames need visible armour between their nozzles. Prioritise a
+  // separated pair at the shoulders, then fit a centre motor if space permits.
+  const compactDrive = bp.scale < 2.6;
+  if (compactDrive && rearWidth>2.15) {
+    const targetX = rearWidth * .245;
+    const targetY = (rearMinY+rearMaxY)*.5;
+    const distance = (f:typeof rearFaces[number]) =>
+      Math.abs(Math.abs(cellCenterX(f.ix))-targetX)*1.25 +
+      Math.abs(cellCenterY(f.iy)-targetY) + (maxRearZ-cellCenterZ(f.iz))*.72;
+    rearFaces.sort((a,b)=>distance(a)-distance(b));
+  }
+  const maxMainEngines = compactDrive
+    ? (isQuadIon ? 4 : thrLvl>=9 ? 3 : 2) : isMobile
     ? Math.min(isQuadIon ? 8 : 6, (isQuadIon ? 4 : 2) + Math.floor(thrLvl * (isQuadIon ? 0.35 : 0.28)))
     : Math.min(isQuadIon ? 10 : 8, (isQuadIon ? 4 : 2) + Math.floor(thrLvl * (isQuadIon ? 0.48 : 0.40)));
   const mainEngineAnchors: Array<{ x: number; y: number; z: number; radius: number; outboard?: boolean }> = [];
@@ -1667,6 +1679,7 @@ export function buildCustomSpacecraft(
 
         // Centerline single nozzle needs clearance from mirror edge; paired nozzles need gap across X=0!
         const isCenter = Math.abs(cx) < DX * 0.9;
+        if(compactDrive && !isCenter && mainEngineAnchors.length+2>maxMainEngines)continue;
         if (!isCenter && Math.abs(cx) < fitR * 0.62 + 0.16 + gapExtra) continue;
 
         if (isCenter) {
@@ -1677,7 +1690,7 @@ export function buildCustomSpacecraft(
       }
     };
 
-    runEnginePass(1.0, 0.08);
+    runEnginePass(compactDrive ? 1.24 : 1.0, 0.08);
     if (mainEngineAnchors.length < (isQuadIon ? 4 : 2)) {
       // Fall back to smaller clustered thrusters when full-size bells didn't fit cleanly
       runEnginePass(0.68, 0.02);
@@ -1689,7 +1702,7 @@ export function buildCustomSpacecraft(
   }
 
   // ULTRA (>= 8): Outboard Wing-Mounted Auxiliary Booster Nacelles (only if wing span is wide enough & clear!)
-  if (thrLvl >= 8 && wingtipPos.x > 2.35) {
+  if (thrLvl >= (compactDrive ? 15 : 8) && wingtipPos.x > 2.35) {
     const outX = Math.max(2.25, wingtipPos.x * seedRange(301, 0.72, 0.90));
     const outY = wingtipPos.y + seedRange(302, -0.20, 0.14);
     const outZ = wingtipPos.z + seedRange(303, 0.15, 0.68);
@@ -1812,7 +1825,7 @@ export function buildCustomSpacecraft(
   })), thrusterColor);
 
   // Secondary rear sub-thrusters (checked against AABB registry; throttled on capital hulls!)
-  const rearSubMax = Math.floor(thrLvl * (isMobile || isCapitalOpt ? 0.50 : 1.0));
+  const rearSubMax = compactDrive ? (thrLvl>=12?2:0) : Math.floor(thrLvl * (isMobile || isCapitalOpt ? 0.50 : 1.0));
   let placedRearSubs = 0;
   for (let i = 0; i < rearFaces.length && placedRearSubs < rearSubMax; i++) {
     const f = rearFaces[i];

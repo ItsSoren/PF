@@ -92,6 +92,20 @@ export function shipFinish(bp:CustomShipBlueprint, size:number, occupied:Occupie
     // Swept vented saddles on fast hulls. On capitals these are terraced
     // shoulders behind the bridge, with short, separate radiator stacks.
     const maxX=Math.max(...sections.map(t=>t.x));
+    if(!large && bp.finStyle>=8 && maxX>2){
+      const tip=sections.reduce((best,t)=>t.x>=best.x?t:best);
+      const root=maxX-cell*1.35;
+      const y=(tip.high+tip.low)*.5;
+      const z=tip.z-cell*1.6;
+      const span=bp.finStyle*.082;
+      const drop=bp.finStyle%2===0 ? -.38 : .29;
+      // Split trailing edge, with the control surface set back from the leading spar.
+      shell.blade(s,[root,y,z],[maxX+span,y+drop,z+.89],1.51,.49,.21,paint,dark);
+      shell.blade(s,[root,y,z+1.57],[maxX+span,y+drop,z+1.43],.46,.22,.11,alloy,stripe);
+      shell.blade(s,[maxX+span-.22,y+drop*.86,z+.77],[maxX+span+.032,y+drop,z+.9],.64,.52,.145,stripe,white);
+      light.block(s*(maxX+span),y+drop,z+1.45,.095,.073,.15,s<0?0xff4431:0x58ffc7);
+      lit=true;
+    }
     const ix=Math.round(half+s*maxX*(large?.48:.6)/cell);
     const runs:Section[][]=[];
     let run:Section[]=[];

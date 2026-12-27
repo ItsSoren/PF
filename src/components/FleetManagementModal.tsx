@@ -17,6 +17,7 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
+import { YardPreview } from './YardPreview';
 import { DESIGNS, yardLength } from '../engine/fleetDesigns';
 import { useEffect, useMemo, useState } from 'react';
 import { SHIP_CLASSES, type ShipClassId } from '../engine/enemyShipGenerator';
@@ -215,6 +216,8 @@ export function FleetManagementModal({
   onSetEscortBehavior,
   onSetEscortDistance,
 }: FleetManagementModalProps) {
+  const [preview,setPreview]=useState<(typeof DESIGNS)[ShipClassId][number]|null>(null);
+  useEffect(()=>{ if(!open)setPreview(null); },[open]);
   const [tab, setTab] = useState<'fleet' | 'shipyard'>('fleet');
   const [choices,setChoices] = useState<Partial<Record<ShipClassId,number>>>({});
   const [selectedShipId, setSelectedShipId] = useState<string>(gameState.fleet.activeId);
@@ -312,6 +315,7 @@ export function FleetManagementModal({
         className="modal-shell flex h-[min(92dvh,840px)] w-full max-w-6xl flex-col overflow-hidden rounded-[4px] text-sky-100"
         onClick={(e) => e.stopPropagation()}
       >
+        {preview && <YardPreview initial={preview} close={()=>setPreview(null)}/>}
         {/* Top Command Header */}
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-sky-300/16 px-4 py-3 sm:px-5">
           <div className="min-w-0">
@@ -1158,6 +1162,10 @@ export function FleetManagementModal({
                             </span>
                           </button>
                         ))}
+                        <button className="flex min-h-10 items-center gap-2 border border-amber-200/40 bg-amber-200/5 px-3 text-xs text-amber-100 hover:bg-amber-200/15"
+                          type="button" onClick={()=>setPreview(models[selected])} aria-label={'Inspecter '+models[selected].presetName+' en 3D'}>
+                          <Compass size={15}/> Voir en 3D
+                        </button>
                       </div>
                       <p className="text-xs text-sky-200/75">{offer.roleSummary}</p>
                       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-telemetry text-[11px] tabular-nums text-sky-200/80">
