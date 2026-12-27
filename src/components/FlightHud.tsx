@@ -2776,6 +2776,10 @@ function FlightHudInner({
                 <p className="mb-2 flex justify-between text-[11px] uppercase tracking-widest text-sky-200/75">
                   <span>Les voix du Silence</span><span>Vol actif · {Math.floor(activeClock.current/60)} min</span>
                 </p>
+                <a href="./front.html" className="mb-4 block border-l-2 border-orange-300 bg-gradient-to-r from-orange-950/85 to-transparent px-4 py-3 text-left text-slate-50 hover:bg-orange-800/30">
+                  <span className="block text-[10px] uppercase tracking-[.25em] text-orange-200">Bataille libre · 3 factions</span>
+                  <strong className="text-lg tracking-wide">Les Trois Soleils　↗</strong>
+                </a>
                 <CampaignBoard key={campaign.index} campaign={campaign} onMission={onMission} close={()=>setMenuOpen(false)}/>
                 <button type="button" {...tapProps(replayTutorial)}
                   className="mb-3 flex min-h-10 w-full items-center justify-center gap-2 rounded border border-sky-300/30 bg-sky-400/10 text-xs text-sky-100">
