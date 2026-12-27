@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { HullKit } from './hullKit';
+import { detail } from './surfaceDetail';
 import type { VrComfortSettings, VrVignetteLevel } from './types';
 
 export const VR_COMFORT_STORAGE_KEY = 'astraea_vr_comfort_v1';
@@ -170,11 +172,7 @@ function readStickAxes(
   const axes = gamepad?.axes;
   if (!axes || axes.length === 0) return { x: 0, y: 0 };
   // Standard WebXR xr-standard mapping exposes thumbstick at [2, 3], trackpad at [0, 1].
-  const useThumbstick =
-    axes.length >= 4 &&
-    (Math.abs(axes[2] ?? 0) > 0.001 ||
-      Math.abs(axes[3] ?? 0) > 0.001 ||
-      (Math.abs(axes[0] ?? 0) <= 0.001 && Math.abs(axes[1] ?? 0) <= 0.001));
+  const useThumbstick = axes.length >= 4;
   const rawX = useThumbstick ? (axes[2] ?? 0) : (axes[0] ?? 0);
   const rawY = useThumbstick ? (axes[3] ?? 0) : (axes[1] ?? 0);
   return {
@@ -280,12 +278,14 @@ export function mapXrGamepadsToFlightInput(
 
   prevState.snapCooldownSec = Math.max(0, prevState.snapCooldownSec - Math.max(0, dt));
   if (opts.snapTurn && snapDir !== 0) {
-    if (prevState.prevSnapDir !== snapDir || prevState.snapCooldownSec <= 0) {
+    if (prevState.prevSnapDir === 0 && prevState.snapCooldownSec <= 0) {
       out.snapTurnRad = snapDir * snapRad;
       prevState.snapCooldownSec = 0.28;
     }
   }
-  prevState.prevSnapDir = snapDir;
+  // A held stick must not keep rotating the entire ship. Rearm near neutral.
+  if (!opts.snapTurn || !rightPad || Math.abs(readStickAxes(rightPad, deadzone).x)<.28) prevState.prevSnapDir=0;
+  else if (snapDir) prevState.prevSnapDir=snapDir;
 
   out.fireMissile = rawMissile && !prevState.prevFireMissile;
   out.cycleTarget = rawCycleTarget && !prevState.prevCycleTarget;
@@ -384,7 +384,17 @@ export function computeSeatedHorizonRotation(
     _hrTargetQuat.setFromRotationMatrix(_hrMat);
 
     const alpha = dt > 0 ? 1 - Math.exp(-8.5 * dt) : 1;
-    outQuat.copy(prevRigQuat).slerp(_hrTargetQuat, alpha).normalize();
+    // Only smooth the bank. Project the previous up on the NEW sight plane.
+    // Reusing a yaw-corrected quaternion here used to accumulate recenter yaw.
+    _hrBlendUp.set(0,1,0).applyQuaternion(prevRigQuat);
+    _hrRight.crossVectors(_hrFwd,_hrBlendUp);
+    if(_hrRight.lengthSq()<1e-5) outQuat.copy(_hrTargetQuat);
+    else {
+      _hrRight.normalize();
+      _hrOrthoUp.crossVectors(_hrRight,_hrFwd).normalize();
+      _hrMat.makeBasis(_hrRight,_hrOrthoUp,_hrNegFwd);
+      outQuat.setFromRotationMatrix(_hrMat).slerp(_hrTargetQuat,alpha).normalize();
+    }
   }
 
   if (Math.abs(yawRecenterRad) > 1e-4) {
@@ -463,6 +473,37 @@ export function createVrCockpitRigFrame(accentHex = 0x38bdf8): VrCockpitFrameRig
     addBox(0.11, 0.055, 0.48, side * 0.44, -0.44, -0.26, 0.05, 0, 0, trimMat);
     addBox(0.035, 0.13, 0.04, side * 0.43, -0.35, -0.34, -0.15, 0, 0, frameMat);
     addBox(0.016, 0.016, 0.24, side * 0.43, -0.41, -0.28, 0.05, 0, 0, glowMat);
+  }
+
+  // A continuous coaming under the instruments, receding footwell and
+  // recessed switch guards. Metres in the pilot's seat frame.
+  const body=new HullKit(), marks=new HullKit();
+  const graphite=0x182637, alloy=0x52667c, rubber=0x080f19;
+  body.spine(0,[[-1.24,.34,-.76,-.44],[-.72,.5,-.83,-.345],[-.46,.32,-.8,-.35],[-.39,.26,-.77,-.39]],graphite,.2,rubber);
+  body.block(0,-.224,-.606,.59,.19,.055,rubber);
+  body.block(0,-.124,-.56,.60,.014,.065,alloy);
+  marks.block(0,-.116,-.55,.16,.003,.006,0x68dff6);
+  for(const s of [-1,1]){
+    body.spine(.47*s,[[-.81,.065,-.57,-.31],[-.51,.118,-.63,-.29],[-.3,.092,-.64,-.395],[.17,.105,-.62,-.43]],alloy,.2,graphite);
+    body.spine(.32*s,[[-.42,.09,-.58,-.455],[-.22,.10,-.62,-.45],[.16,.11,-.61,-.48]],rubber,.21,graphite);
+    body.block(.524*s,-.30,-.24,.065,.09,.63,graphite);
+    marks.block(.519*s,-.251,-.22,.013,.004,.52,0x4695b8);
+    for(let i=0;i<8;i++){
+      body.block(.479*s,-.39,-.35+i*.035,.044,.025,.022,rubber);
+      marks.block(.479*s,-.375,-.35+i*.035,.026,.004,.012,i<2?0xff932d:0x72dbef);
+    }
+    for(let i=0;i<4;i++){
+      body.block(.43*s,-.31,-.67-i*.035,.13,.025,.019,alloy);
+    }
+    body.blade(s,[.36,.51,-.39],[.57,.35,-.4],.15,.12,.038,graphite,alloy);
+    body.block(.57*s,.22,-.1,.045,.58,.085,graphite);
+    marks.block(.544*s,.22,-.1,.004,.21,.012,0x58abdb);
+  }
+  const tub=body.mesh(detail(new THREE.MeshStandardMaterial({vertexColors:true,metalness:.28,
+    roughness:.74,emissive:0x080e17}),'plate',.38),'Cockpit');
+  const legends=marks.mesh(new THREE.MeshBasicMaterial({vertexColors:true,toneMapped:false}),'Repères');
+  for(const mesh of [tub,legends]){
+    group.add(mesh);geos.push(mesh.geometry);mats.push(mesh.material);
   }
 
   // Overhead canopy arch bar

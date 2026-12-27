@@ -1707,7 +1707,7 @@ export class SpaceEngine {
   };
 
   private handleKeyDown = (e: KeyboardEvent): void => {
-    if (this.interior || this.mapOpen) return;
+    if (this.interior || this.xrSessionActive || this.mapOpen) return;
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
     const code = e.code;
 
@@ -1793,7 +1793,7 @@ export class SpaceEngine {
   };
 
   private handlePointerDown = (e: PointerEvent): void => {
-    if (this.interior) return;
+    if (this.interior || this.xrSessionActive) return;
     if (e.target !== this.renderer?.domElement) return;
     if (this.photoMode) {
       this.photoPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -2315,6 +2315,12 @@ export class SpaceEngine {
       window.clearTimeout(this.frameId);
 
       this.xrSession = session;
+      this.handleBlur();
+      this.dragYawInput=this.dragPitchInput=0;
+      this.angVel.set(0,0,0);
+      this.queuedMissileFire=false;
+      this.autoAlignActive=this.autoCruiseToTargetActive=this.autoPursuitActive=false;
+      this.combatWorld?.setAutoPursuitActive(false);
       this.xrSessionActive = true;
       this.xrStatusLabel = 'Session VR active (cockpit assis)';
       this.xrInitialFramesPending = 2;
@@ -4231,7 +4237,7 @@ export class SpaceEngine {
       const space = this.renderer.xr?.getReferenceSpace();
       if (_xrFrame && space && this.vrComfortSettings.cockpitFrame && !this.xrInitialFramesPending) {
         this.flightDeck?.update(_xrFrame, space, this.xrSeatHeadOffset, this.xrFlightInput,
-          this.lastCombatTelemetry, now, this.shipVel.length());
+          this.lastCombatTelemetry, now, this.shipVel.length(),this.xrYawRecenterRad);
       }
       if (this.xrFlightInput.recenter) {
         this.flightDeck?.reset();
@@ -4348,6 +4354,7 @@ export class SpaceEngine {
 
     if (this.vrCockpitFrame) {
       this.vrCockpitFrame.group.position.copy(this.xrSeatHeadOffset);
+      this.vrCockpitFrame.group.rotation.y=-this.xrYawRecenterRad;
       this.vrCockpitFrame.group.visible = this.vrComfortSettings.cockpitFrame;
     }
 
@@ -4649,12 +4656,12 @@ export class SpaceEngine {
     if (!this.combatWorld || !this.camera) return;
 
     this.combatWorld.setSunDirection(this.currentSunDir);
-    const fireLaser =
+    const fireLaser = this.xrSessionActive ? this.xrFlightInput.fireLaser :
       this.keys.has('KeyG') ||
       this.mouseFireLaser ||
       Boolean(this.touchInput.fireLaser) ||
       (this.xrSessionActive && this.xrFlightInput.fireLaser);
-    const fireMissile = this.queuedMissileFire || Boolean(this.touchInput.fireMissile);
+    const fireMissile = this.queuedMissileFire || (!this.xrSessionActive && Boolean(this.touchInput.fireMissile));
     if (fireLaser || fireMissile) this.lastShotTime = this.elapsed;
     this.queuedMissileFire = false;
 
@@ -4772,22 +4779,23 @@ export class SpaceEngine {
     const xrYaw = this.xrSessionActive ? this.xrFlightInput.yaw : 0;
     const xrPitch = this.xrSessionActive ? this.xrFlightInput.pitch : 0;
 
-    const fwd = THREE.MathUtils.clamp(keyFwd + this.touchInput.moveY + xrFwd, -1, 1);
-    const right = THREE.MathUtils.clamp(keyRight + this.touchInput.moveX + xrRight, -1, 1);
-    const up = THREE.MathUtils.clamp(keyUp + this.touchInput.vertical + xrUp, -1, 1);
-    const roll = THREE.MathUtils.clamp(keyRoll + this.touchInput.roll, -1, 1);
+    const xr=this.xrSessionActive;
+    const fwd = xr ? xrFwd : THREE.MathUtils.clamp(keyFwd + this.touchInput.moveY + xrFwd, -1, 1);
+    const right = xr ? xrRight : THREE.MathUtils.clamp(keyRight + this.touchInput.moveX + xrRight, -1, 1);
+    const up = xr ? xrUp : THREE.MathUtils.clamp(keyUp + this.touchInput.vertical + xrUp, -1, 1);
+    const roll = xr ? 0 : THREE.MathUtils.clamp(keyRoll + this.touchInput.roll, -1, 1);
 
-    const brake = (!!this.interior && !this.interior.simulation) || this.keys.has('KeyX') || this.touchInput.brake || xrBrake;
+    const brake = xr ? xrBrake : (!!this.interior && !this.interior.simulation) || this.keys.has('KeyX') || this.touchInput.brake || xrBrake;
     this.brakeActive = brake;
 
-    const shiftCruise =
+    const shiftCruise = xr ? xrBoost :
       this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.touchInput.boost || xrBoost;
-    const fastModeActive = (this.speedMode === 'fast' || this.cruiseToggle || shiftCruise) && !brake;
+    const fastModeActive = (xr ? xrBoost && fwd>.1 : this.speedMode === 'fast' || this.cruiseToggle || shiftCruise) && !brake;
     const cruiseActive = fastModeActive;
 
     let pYaw = 0;
     let pPitch = 0;
-    if (!this.interior && this.pointerSteer && !this.isDragging) {
+    if (!xr && !this.interior && this.pointerSteer && !this.isDragging) {
       const radius = Math.hypot(this.pointerNdcX, this.pointerNdcY);
       if (radius > 0.055) {
         const t = Math.min(1, (radius - 0.055) / 0.745);
@@ -4798,12 +4806,12 @@ export class SpaceEngine {
     }
 
     // Significantly calmer, progressive touch steering gain for surgical control
-    const yawInput = THREE.MathUtils.clamp(
+    const yawInput = xr ? xrYaw*.72 : THREE.MathUtils.clamp(
       this.dragYawInput * 8.2 + pYaw * 0.78 + this.touchInput.steerYaw * 0.56 + (!this.interior && this.gyroEnabled ? this.gyroYaw * 0.72 : 0) + xrYaw * 0.92,
       -1.25,
       1.25,
     );
-    const pitchInput = THREE.MathUtils.clamp(
+    const pitchInput = xr ? xrPitch*.63 : THREE.MathUtils.clamp(
       this.dragPitchInput * 8.2 + pPitch * 0.72 + this.touchInput.steerPitch * 0.50 + (!this.interior && this.gyroEnabled ? this.gyroPitch * 0.68 : 0) + xrPitch * 0.88,
       -1.25,
       1.25,
@@ -4829,6 +4837,11 @@ export class SpaceEngine {
       dt,
     );
 
+    if(xr && (brake || Math.abs(yawInput)>.05 || Math.abs(pitchInput)>.05 || this.xrFlightInput.snapTurnRad)){
+      this.autoAlignActive=this.autoCruiseToTargetActive=false;
+      if(this.autoPursuitActive)this.combatWorld?.setAutoPursuitActive(false);
+      this.autoPursuitActive=false;
+    }
     // Manual steering or braking immediately releases auto-align / auto-cruise
     if ((Math.abs(yawInput) > 0.08 || Math.abs(pitchInput) > 0.08) && (this.autoAlignActive || this.autoCruiseToTargetActive)) {
       this.autoAlignActive = false;
@@ -5036,7 +5049,7 @@ export class SpaceEngine {
       const yawLambda = Math.abs(yawInput) < 0.02 ? 12.5 : 10.5;
       this.angVel.x = THREE.MathUtils.damp(this.angVel.x, pitchInput * angRate, pitchLambda, dt);
       this.angVel.y = THREE.MathUtils.damp(this.angVel.y, yawInput * angRate, yawLambda, dt);
-      this.angVel.z = THREE.MathUtils.damp(this.angVel.z, roll * rollRate - yawInput * 0.14, 7.6, dt);
+      this.angVel.z = THREE.MathUtils.damp(this.angVel.z, xr ? 0 : roll * rollRate - yawInput * 0.14, 7.6, dt);
 
       _eulerDelta.set(this.angVel.x * dt, this.angVel.y * dt, this.angVel.z * dt, 'YXZ');
       _quatDelta.setFromEuler(_eulerDelta);
@@ -5044,7 +5057,7 @@ export class SpaceEngine {
 
       // Gentle planetary horizon auto-leveling when flying low in assisted mode
       if (
-        this.flightAssist &&
+        !xr && this.flightAssist &&
         Math.abs(roll) < 0.02 &&
         this.closestBody &&
         this.closestBody.params.biome !== 'gas-giant' &&
@@ -5275,8 +5288,9 @@ export class SpaceEngine {
 
     const inActiveCombat = Boolean(this.combatWorld?.isInCombat());
     const combatFleeActive = Boolean(this.combatWorld?.isFleeActive());
-    const analogMoveActive = Boolean(this.touchInput.analogMove) && !approachActiveVelocityControl && autoCruiseFwd === 0;
-    const stickMoveMag = analogMoveActive ? Math.min(1, Math.hypot(this.touchInput.moveX, this.touchInput.moveY)) : 0;
+    const analogMoveActive = (xr ? !this.autoPursuitActive : Boolean(this.touchInput.analogMove)) && !approachActiveVelocityControl && autoCruiseFwd === 0;
+    const stickNorm=xr ? Math.hypot(right,fwd,up) : Math.hypot(this.touchInput.moveX,this.touchInput.moveY);
+    const stickMoveMag = analogMoveActive ? Math.min(1,stickNorm) : 0;
 
     // Sustained fast-travel ramp when pushing in "Rapide" mode (joystick or keyboard W/Shift)
     const fastDriveInput = fastModeActive && !inActiveCombat && !this.inGasGiant
@@ -5414,9 +5428,9 @@ export class SpaceEngine {
         this.shipVel.z = THREE.MathUtils.damp(this.shipVel.z, _vecWish.z, lambda, dt);
         this.autoSlowdownActive = isBrakingNow || this.approachBraking;
       }
-    } else if (analogMoveActive && keyFwd === 0 && keyRight === 0 && keyUp === 0) {
+    } else if (analogMoveActive && (xr || (keyFwd === 0 && keyRight === 0 && keyUp === 0))) {
       // Progressive, calm joystick velocity control: "Lent" <= 1 km/s max, "Rapide" unbounded
-      const rawStickSpeed = fastModeActive && !inActiveCombat
+      const rawStickSpeed = xr && fastModeActive && !inActiveCombat ? keyboardFastTargetSpeed*stickMoveMag : fastModeActive && !inActiveCombat
         ? stickFastSpeedFromMag(stickMoveMag)
         : stickSlowSpeedFromMag(stickMoveMag);
       const stickCap = fastModeActive && !inActiveCombat
@@ -5426,15 +5440,16 @@ export class SpaceEngine {
             safeApproachCap,
           )
         : slowFlightCap;
-      const targetStickSpeed = Math.min(rawStickSpeed, stickCap);
+      const targetStickSpeed = Math.min(rawStickSpeed, stickCap,xr ? maxSpeed : Infinity);
 
       if (stickMoveMag > 0.001) {
-        const invMag = 1 / Math.max(0.0001, Math.hypot(this.touchInput.moveX, this.touchInput.moveY));
-        const nx = this.touchInput.moveX * invMag;
-        const ny = this.touchInput.moveY * invMag;
+        const invMag = 1 / Math.max(0.0001,stickNorm);
+        const nx = (xr?right:this.touchInput.moveX) * invMag;
+        const ny = (xr?fwd:this.touchInput.moveY) * invMag;
         _vecWish.set(0, 0, 0);
         _vecWish.addScaledVector(_vecForward, ny * targetStickSpeed);
         _vecWish.addScaledVector(_vecRight, nx * targetStickSpeed);
+        if(xr)_vecWish.addScaledVector(_vecUp,up*invMag*targetStickSpeed);
 
         const curSpeed = this.shipVel.length();
         const isSlowing = targetStickSpeed < curSpeed * 0.95 || stickRetroBrake;
@@ -5454,7 +5469,7 @@ export class SpaceEngine {
         this.shipVel.y = THREE.MathUtils.damp(this.shipVel.y, _vecWish.y, dampRate, dt);
         this.shipVel.z = THREE.MathUtils.damp(this.shipVel.z, _vecWish.z, dampRate, dt);
       } else if (this.flightAssist) {
-        const stopLambda = preSpeed > 50_000 ? 4.4 : 1.45;
+        const stopLambda = xr ? 4.8 : preSpeed > 50_000 ? 4.4 : 1.45;
         this.shipVel.x = THREE.MathUtils.damp(this.shipVel.x, 0, stopLambda, dt);
         this.shipVel.y = THREE.MathUtils.damp(this.shipVel.y, 0, stopLambda, dt);
         this.shipVel.z = THREE.MathUtils.damp(this.shipVel.z, 0, stopLambda, dt);

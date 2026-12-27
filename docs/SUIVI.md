@@ -3,6 +3,12 @@
 
 ## 27 décembre 2026
 
+### Aurore et poste de pilotage VR
+
+- Le croiseur rebelle appelé en renfort arrive de trois quarts. Sa coque de 288 m intègre des galeries éclairées, deux baies, six tuyères et des batteries jumelées. Les adversaires de classe croiseur utilisent une variante à la taille de leur collision. Les plans personnels sont conservés.
+- En VR, le siège, les poignées et le réticule partagent le même recentrage. Y recentre le siège. Le stick gauche règle la vitesse et la dérive, le droit oriente le nez. La gâchette gauche avec poussée avant active le boost. Le grip gauche hors manche freine. Le stick doit revenir au neutre entre deux crans.
+- Vérification automatisée du centrage à 72, 90 et 120 Hz simulés. À valider dans le casque avec une rotation physique, une saisie des deux manches et un combat rapproché.
+
 ### Matières et lumière
 
 - Bruit périodique pour métal, pierre et ponts. Deux textures linéaires de 128 × 128 par famille, partagées et filtrées à distance. Les normales donnent le relief, les canaux rouge et vert de la seconde carte pilotent occlusion et rugosité. Les finitions détaillées existantes sont conservées.

@@ -10,6 +10,7 @@
  */
 
 import * as THREE from 'three';
+import { buildAurora } from './aurora';
 import { buildCustomSpacecraft } from './customShipBuilder';
 import { SHIP_CLASSES, type ShipClassId } from './enemyShipGenerator';
 import {
@@ -467,6 +468,13 @@ export class FleetEscortVisuals {
       arrivalDir.set(0, 0, -1).applyQuaternion(playerQuat);
     }
 
+    // A crossing approach exposes the full length instead of foreshortening
+    // both bows into a single rectangle directly along the line of sight.
+    if(!spec.isOwned){
+      _right.set(1,0,0).applyQuaternion(playerQuat);
+      _fwd.set(0,0,-1).applyQuaternion(playerQuat);
+      arrivalDir.copy(_right).multiplyScalar(-.91).addScaledVector(_fwd,-.42).normalize();
+    }
     const startPos = endPos.clone().addScaledVector(arrivalDir, -1100);
     _lookMat.lookAt(_zero, arrivalDir, _worldUp);
     const arrivalQuat = new THREE.Quaternion().setFromRotationMatrix(_lookMat);
@@ -475,7 +483,7 @@ export class FleetEscortVisuals {
     if (this.units.has(spec.shipId)) {
       this.removeUnit(spec.shipId);
     }
-    const assembly = this.buildAssembly(spec.blueprint, 0x71c9);
+    const assembly = spec.isOwned ? this.buildAssembly(spec.blueprint, 0x71c9) : buildAurora();
     assembly.group.position.copy(startPos);
     assembly.group.quaternion.copy(arrivalQuat);
     assembly.group.scale.set(0.75, 0.75, 4.2);

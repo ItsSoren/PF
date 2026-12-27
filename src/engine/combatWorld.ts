@@ -17,6 +17,7 @@ import { BeltFragments } from './beltFragments';
 import { CombatTrails } from './combatTrails';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { SpaceAudio } from './audio';
+import { buildAurora } from './aurora';
 import { buildCustomSpacecraft } from './customShipBuilder';
 import {
   type EnemyArch,
@@ -2730,7 +2731,7 @@ export class CombatWorld {
     const shipSeed = hashInt(this.systemSeed ^ Math.imul(this.encounterCounter + 11, 2654435761) ^ rng.int(1, 999999));
     const { blueprint, faction, displayName } = generateEnemyShipSpec(arch, shipSeed);
 
-    const assembly = buildCustomSpacecraft(
+    const assembly = arch==='cruiser' ? buildAurora(true,Math.max(132,17.6*blueprint.scale)) : buildCustomSpacecraft(
       blueprint,
       shipSeed,
       this.renderAssets.plumeTexture,

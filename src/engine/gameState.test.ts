@@ -271,6 +271,21 @@ test('crée un état de jeu par défaut en version 5 avec flotte, ressources, se
   assertEqual(view.fleet, state.fleet, 'vue progression -> flotte');
 });
 
+test('recentrage VR indépendant du framerate et sans dérive de la visée',()=>{
+  const front=new THREE.Vector3(0,0,-1);
+  const recenter=.47;
+  const head=new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0,1,0),-recenter);
+  const rig=new THREE.Quaternion(), ship=new THREE.Quaternion();
+  for(const hz of [72,90,120]){
+    for(let i=0;i<5*hz;i++){
+      ship.setFromEuler(new THREE.Euler(.2*Math.sin(i/hz),i/hz,.3,'YXZ'));
+      computeSeatedHorizonRotation(ship,recenter,true,rig,1/hz,rig);
+      const sight=front.clone().applyQuaternion(head).applyQuaternion(rig);
+      assert(sight.distanceTo(front.clone().applyQuaternion(ship))<1e-6,'le viseur reste sur l’axe du vaisseau');
+    }
+  }
+});
+
 test('textures de relief partagées, normales unitaires et libération au dernier usage',()=>{
   for(const kind of ['stone','deck','plate'] as const){
     const a=surface(new THREE.MeshStandardMaterial(),kind);
@@ -2360,6 +2375,13 @@ test('mappe les manettes WebXR, la rotation crantée, la vignette et la stabilis
   assert(Math.abs(snap1.snapTurnRad + Math.PI / 6) < 1e-4, 'cran de -30° appliqué');
   const snapHold = mapXrGamepadsToFlightInput(sources, prev, { snapTurn: true, snapAngleDeg: 30 }, 0.05);
   assertEqual(snapHold.snapTurnRad, 0, 'délai anti-répétition bloque un second cran immédiat');
+
+  const held=mapXrGamepadsToFlightInput(sources,prev,{snapTurn:true},.6);
+  assertEqual(held.snapTurnRad,0,'un cran par impulsion, même après le délai');
+  mapXrGamepadsToFlightInput([],prev,{snapTurn:true},.1);
+  assert(mapXrGamepadsToFlightInput(sources,prev,{snapTurn:true},.1).snapTurnRad<0,'retour au neutre');
+  const idle=mapXrGamepadsToFlightInput([{handedness:'right',gamepad:{axes:[.9,-.6,0,0]}}],prev,{snapTurn:false},.01);
+  assert(!idle.yaw && !idle.pitch,'le pavé ne prend pas la main sur le stick neutre');
 
   // Motion-sickness comfort vignette
   assertEqual(

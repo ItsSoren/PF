@@ -7,8 +7,10 @@ const labels = ['CIBLE', 'ARME', 'MISSILE', 'FREIN', 'BOOST', 'POURSUITE'] as co
 const neutral = 0x12374b;
 const cyan = 0x63e5ff;
 
+const seatUp=new THREE.Vector3(0,1,0);
 function axis(n: number) {
-  return Math.sign(n) * THREE.MathUtils.clamp((Math.abs(n) - 0.009) / 0.086, 0, 1);
+  const x=THREE.MathUtils.clamp((Math.abs(n)-.015)/.115,0,1);
+  return Math.sign(n)*x*(.42+.58*x);
 }
 
 export class FlightDeck {
@@ -89,7 +91,7 @@ export class FlightDeck {
     this.block(this.group, 0.594, 0.046, 0.105, 0x09131f).position.set(0, -0.324, -0.46);
   }
 
-  private block(parent: THREE.Group, x: number, y: number, z: number, color: number) {
+  private block(parent: THREE.Object3D, x: number, y: number, z: number, color: number) {
     const mesh = new THREE.Mesh(this.box, new THREE.MeshBasicMaterial({ color, toneMapped: false }));
     mesh.scale.set(x, y, z);
     parent.add(mesh);
@@ -106,7 +108,7 @@ export class FlightDeck {
   }
 
   update(frame: XRFrame, space: XRReferenceSpace, seat: THREE.Vector3, input: XrFlightInput,
-    status: CombatTelemetry | undefined, now: number, speed: number) {
+    status: CombatTelemetry | undefined, now: number, speed: number, seatYaw=0) {
     for (const key of this.keys) {
       key.material.color.setHex(neutral);
       key.position.y = -0.293;
@@ -121,11 +123,15 @@ export class FlightDeck {
       hand.seen = true;
       hand.cursor.visible = true;
       const p = pose.transform.position;
-      const point = hand.cursor.position.set(p.x, p.y, p.z).sub(seat);
+      const point = hand.cursor.position.set(p.x, p.y, p.z).sub(seat).applyAxisAngle(seatUp,seatYaw);
       const grip = (source.gamepad.buttons[1]?.value ?? 0) > 0.4;
       const trigger = (source.gamepad.buttons[0]?.value ?? 0) > 0.3;
       const base = hand.stick.position;
-      const near = Math.hypot(point.x - base.x, point.y - base.y - 0.16, point.z - base.z) < 0.105;
+      const near = Math.hypot(point.x - base.x, point.y - base.y - 0.16, point.z - base.z) < 0.128;
+      if(near && grip){
+        if(left) input.brake=false;
+        else input.fireMissile=false;
+      }
       if (grip && !hand.grip && near) {
         hand.held = true;
         hand.origin.copy(point);
@@ -231,7 +237,7 @@ export class FlightDeck {
     const warning = s?.telegraphedAttack;
     ctx.fillText(warning ? warning.label + '  ' + warning.remainingSec + ' s' :
       s?.overheated ? 'SURCHAUFFE' : s?.capitalNotice || (s?.autoPursuitActive ? 'POURSUITE • ' : '') +
-      (s?.lockTargetName || 'Grip : saisir les manches'), 18, 166, 985);
+      (s?.lockTargetName || 'Y  RECENTRER    •    GRIP SUR MANCHE'), 18, 166, 985);
     ctx.textAlign = 'center';
     ctx.font = 'bold 29px monospace';
     ctx.fillStyle = '#80ddff';
