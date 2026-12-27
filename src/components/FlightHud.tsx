@@ -88,6 +88,8 @@ const DESKTOP_WEAPONS: Array<{
 ];
 
 interface FlightHudProps extends OrdersProps {
+  onBoard:()=>void;
+  boardLabel:string;
   telemetry: FlightTelemetry;
   viewportMode?: ViewportLayoutMode;
   zenMode: boolean;
@@ -221,6 +223,7 @@ function FlightHudInner({
   onTriggerHyperspace,
   onGoToLowOrbit,
   onResetOrigin,
+  onBoard, boardLabel,
   campaign, onMission,
   onOverlayOpenChange,
 }: FlightHudProps) {
@@ -2764,6 +2767,11 @@ function FlightHudInner({
             {/* TAB 1: OPTIONS */}
             {menuTab === 'options' && (
               <div className="astraea-scroll min-h-0 flex-1 overflow-y-auto p-5">
+                <button type="button" onClick={()=>{setMenuOpen(false);onBoard();}}
+                  disabled={!!telemetry.webXr?.active || !!telemetry.fleetOps?.transferActive}
+                  className="mb-4 flex min-h-11 w-full items-center justify-between gap-3 rounded-sm border border-sky-300/35 bg-sky-400/10 px-4 py-2 text-left text-xs text-sky-50 disabled:opacity-50">
+                  <span>{boardLabel}</span><kbd className="rounded border border-sky-100/35 px-1.5">5</kbd>
+                </button>
                 <p className="mb-2 flex justify-between text-[11px] uppercase tracking-widest text-sky-200/75">
                   <span>Les voix du Silence</span><span>Vol actif · {Math.floor(activeClock.current/60)} min</span>
                 </p>

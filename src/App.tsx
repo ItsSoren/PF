@@ -1,3 +1,5 @@
+import { DeckControls } from './components/DeckControls';
+import type { ShipInterior } from './engine/shipInterior';
 import { initialCampaign, recordOrder, recordVictory, setMission, stages, type Campaign } from './engine/campaign';
 /**
  * @license
@@ -289,6 +291,9 @@ function AstraeaApp() {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const reticleRef = useRef<TacticalReticleHandle | null>(null);
   const engineRef = useRef<SpaceEngine | null>(null);
+  const [interior,setInterior]=useState<ShipInterior|null>(null);
+  const [mothershipId,setMothershipId]=useState<string|null>(null);
+  const [deckNotice,setDeckNotice]=useState('');
   const relayRef = useRef<TurboWarpCloudClient | null>(null);
   const telemetryRef = useRef<FlightTelemetry>(INITIAL_TELEMETRY);
   const lastJumpCountRef = useRef(0);
@@ -1367,8 +1372,15 @@ function AstraeaApp() {
             hullPct: nextShip.hullPct,
           },
           () => {
-            setGameState(res.state);
-            syncEngineFlagship(res.state);
+            // A transfer spans several frames. Keep new loot, damage and orders
+            // received while the transfer camera is running.
+            const latest=selectFlagship(gameStateRef.current,shipId);
+            if(!latest.ok) {
+              setFleetFeedback({tone:'error',text:latest.error??'Transfert interrompu.'});
+              return;
+            }
+            setGameState(prev=>selectFlagship(prev,shipId).state);
+            syncEngineFlagship(latest.state);
           },
         );
         if (started) {
@@ -1985,6 +1997,50 @@ function AstraeaApp() {
     return undefined;
   },[sceneReady,locateSignal,handleOpenMap,handleOpenEconomy]);
 
+  const aboardCapital = ['cruiser','destroyer','carrier','dreadnought'].includes(activeFleetShip.shipClass);
+  const fighter = interior && !interior.simulation ? gameState.fleet.ships.find(s=>
+    s.shipClass==='fighter' && s.status!=='wreck' && s.hullPct>0 && selectFlagship(gameState,s.id).ok
+  ) : undefined;
+  const parentShip = activeFleetShip.shipClass==='fighter' && mothershipId ?
+    gameState.fleet.ships.find(s=>s.id===mothershipId && s.hullPct>0 && s.status!=='disabled_cruiser') : undefined;
+  const boardLabel = parentShip ? 'Retour à bord · '+parentShip.name :
+    aboardCapital ? 'Explorer les ponts · '+activeFleetShip.name : 'Visiter le croiseur Atlas · simulation';
+  const leaveDeck=useCallback(()=>engineRef.current?.leaveDeck(),[]);
+  const openDeck=useCallback(()=>{
+    if(!sceneReady || interior || telemetry.fleetOps?.transferActive) return;
+    if(parentShip){
+      const res=selectFlagship(gameStateRef.current,parentShip.id);
+      if(!res.ok){setDeckNotice(res.error??'Transfert indisponible'); return;}
+      handleSelectFleetShip(parentShip.id);
+      setMothershipId(null);
+      return;
+    }
+    const deck=engineRef.current?.enterDeck(()=>setInterior(null));
+    if(deck){
+      setInterior(deck);
+      setDeckNotice('');
+    }else{
+      setDeckNotice('Pont indisponible en saut, en transfert ou en VR. La visite d’entraînement exige aussi une zone calme.');
+    }
+  },[sceneReady,interior,telemetry.fleetOps?.transferActive,parentShip,handleSelectFleetShip]);
+  useEffect(()=>{
+    if(!deckNotice)return;
+    const id=window.setTimeout(()=>setDeckNotice(''),4200);
+    return ()=>window.clearTimeout(id);
+  },[deckNotice]);
+  useEffect(()=>{
+    if(interior || zenMode || photoMode || mapOpen || networkOpen || hangarOpen || workshopOpen ||
+       fleetOpen || systemsOpen || repairOpen || economyOpen || factionsTestOpen || hudOverlayOpen) return;
+    const key=(e:KeyboardEvent)=>{
+      if(e.code!=='Digit5'||e.repeat||e.altKey||e.ctrlKey||e.metaKey||e.target instanceof HTMLInputElement||
+        e.target instanceof HTMLTextAreaElement)return;
+      openDeck();
+    };
+    window.addEventListener('keydown',key);
+    return ()=>window.removeEventListener('keydown',key);
+  },[interior,zenMode,photoMode,mapOpen,networkOpen,hangarOpen,workshopOpen,fleetOpen,
+    systemsOpen,repairOpen,economyOpen,factionsTestOpen,hudOverlayOpen,openDeck]);
+
   return (
     <main className="relative h-full w-full overflow-hidden bg-[#03060C]">
       {/* Isolated WebGPU / WebGL2 mount container */}
@@ -2000,7 +2056,7 @@ function AstraeaApp() {
         }`}
       >
       {/* 60 FPS Canvas 2D Holographic Reticle, Gimbal, Lead-Pip & Tactical Brackets */}
-      {sceneReady && !zenMode && !photoMode && !mapOpen && !networkOpen && !hangarOpen && !workshopOpen && !fleetOpen && !systemsOpen && !repairOpen && !economyOpen && !factionsTestOpen && !hudOverlayOpen && (
+      {sceneReady && !interior && !zenMode && !photoMode && !mapOpen && !networkOpen && !hangarOpen && !workshopOpen && !fleetOpen && !systemsOpen && !repairOpen && !economyOpen && !factionsTestOpen && !hudOverlayOpen && (
         <TacticalReticleOverlay ref={reticleRef} />
       )}
 
@@ -2013,9 +2069,20 @@ function AstraeaApp() {
         </div>
       )}
 
+      {deckNotice && <div role="status" className="absolute left-1/2 top-1/3 z-30 w-80 max-w-full -translate-x-1/2 rounded bg-black/90 p-3 text-center text-sm text-amber-100">{deckNotice}</div>}
+      {interior && !contextLost && <DeckControls deck={interior} name={activeFleetShip.name}
+        combat={telemetry.combat} fighter={fighter?.name} onLeave={leaveDeck}
+        onPower={handleSetPowerAllocation} onLaunch={handleToggleCarrierFighters}
+        onSortie={()=>{
+          if(!fighter || interior.simulation) return;
+          setMothershipId(activeFleetShip.id);
+          leaveDeck();
+          handleSelectFleetShip(fighter.id);
+        }}/>}
+
       <MobileFlightControls
         visible={
-          touchControlsVisible &&
+          !interior && touchControlsVisible &&
           !zenMode &&
           !photoMode &&
           !mapOpen &&
@@ -2058,11 +2125,13 @@ function AstraeaApp() {
       />
 
       <FlightHud
+        onBoard={openDeck}
+        boardLabel={boardLabel}
         campaign={campaign}
         onMission={handleMission}
         telemetry={telemetry}
         viewportMode={viewport.mode}
-        zenMode={zenMode || photoMode || mapOpen || networkOpen || hangarOpen || workshopOpen || fleetOpen || systemsOpen || repairOpen || economyOpen || factionsTestOpen}
+        zenMode={!!interior || zenMode || photoMode || mapOpen || networkOpen || hangarOpen || workshopOpen || fleetOpen || systemsOpen || repairOpen || economyOpen || factionsTestOpen}
         photoMode={photoMode}
         touchControlsVisible={touchControlsVisible}
         onlineCount={onlineCount}
@@ -2125,7 +2194,7 @@ function AstraeaApp() {
       />
 
       <MiniRadar
-        visible={!zenMode && !photoMode && !mapOpen && !networkOpen && !hangarOpen && !workshopOpen && !fleetOpen && !systemsOpen && !repairOpen && !economyOpen && !factionsTestOpen && !hudOverlayOpen && telemetry.hyperspacePhase === 'idle'}
+        visible={!interior && !zenMode && !photoMode && !mapOpen && !networkOpen && !hangarOpen && !workshopOpen && !fleetOpen && !systemsOpen && !repairOpen && !economyOpen && !factionsTestOpen && !hudOverlayOpen && telemetry.hyperspacePhase === 'idle'}
         touchLayout={touchControlsVisible || viewport.mode !== 'desktop'}
         viewportMode={viewport.mode}
         getSnapshot={handleGetMapSnapshot}

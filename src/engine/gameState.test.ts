@@ -186,6 +186,7 @@ import {
   tickShipTransfer,
 } from './fleetOps';
 import { MISSIONS, stages, setMission, recordOrder, recordVictory, reward, encounter } from './campaign';
+import { DeckWalk } from './deckWalk';
 import { DESIGNS } from './fleetDesigns';
 import {
   analyzeVoxelConnectivity, decodeShipCode, encodeCloudShipCode,
@@ -267,6 +268,43 @@ test('crée un état de jeu par défaut en version 5 avec flotte, ressources, se
   const view = toPlayerProgressionView(state);
   assertEqual(view.cargo, state.resources, 'vue progression -> ressources');
   assertEqual(view.fleet, state.fleet, 'vue progression -> flotte');
+});
+
+test('visite guidée entre les deux ponts, avec ou sans mouvements réduits',()=>{
+  for(const reduced of [false,true]) for(const hz of [30,60]){
+    const walk=new DeckWalk(reduced);
+    assert(!walk.useLift(),'pas de traversée du plancher');
+    for(const id of ['hangar','reactor','lift','bridge'] as const){
+      walk.route(id);
+      for(let i=0;i<30*hz && walk.goal;i++){
+        walk.step(1/hz);
+        assert(walk.floor>=-11 && walk.floor<=0,'cabine dans la cage');
+        if(walk.floor<-.01 && walk.floor>-10.99) assert(walk.shutter>.99,'portes fermées');
+      }
+      assertEqual(walk.goal,null,'guidage terminé');
+      assertEqual(walk.station,id,'arrivée au poste');
+    }
+    assertEqual(walk.floor,0,'remontée');
+  }
+});
+
+test('la marche manuelle annule le guidage et respecte les cloisons',()=>{
+  const walk=new DeckWalk();
+  walk.route('hangar');
+  walk.keys.add('KeyW');
+  for(let i=0;i<150;i++) walk.step(.05);
+  assertEqual(walk.goal,null,'priorité au pilote');
+  assert(walk.z>=-5.84 && walk.z<-5,'verrière');
+  walk.stop();
+  walk.strafe=1;
+  for(let i=0;i<150;i++) walk.step(.05);
+  assert(walk.x>1 && walk.x<=1.48,'pupitres');
+  walk.route('lift');
+  for(let i=0;i<240;i++) walk.step(.05);
+  assert(walk.useLift(),'départ manuel');
+  assert(!walk.useLift(),'double activation bloquée');
+  for(let i=0;i<70;i++) walk.step(.05);
+  assertEqual(walk.floor,-11,'arrivée au hangar');
 });
 
 test('chaque modèle de série est éditable, connexe et stable après sauvegarde', () => {

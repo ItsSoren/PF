@@ -1,6 +1,17 @@
 # ASTRAEA · Journal de bord
 [Jeu](https://itssoren.github.io/PF/) · [Historique de ce suivi](https://github.com/ItsSoren/PF/commits/main/docs/SUIVI.md) · [Déploiements](https://github.com/ItsSoren/PF/actions)
 
+## 27 décembre 2026
+
+### À bord · première version des ponts
+
+- En vol, touche 5 ou menu Options. Un petit appareil donne accès à la simulation Atlas hors combat. Aucun gain ni déblocage pendant cette visite.
+- Les croiseurs, destroyers, porte-aéronefs et dreadnoughts partagent deux ponts. Le combat continue quand on quitte le siège. Le bouton Reprendre la barre rend immédiatement les commandes.
+- Marche au clavier ou au joystick tactile, regard par glissement. Choisir une destination lance le guidage, tout mouvement manuel l’interrompt. E ou bouton dans la cabine pour changer de pont.
+- La baie commande les chasseurs embarqués. Un chasseur pilotable de la flotte permet un transfert, puis 5 rappelle le bâtiment d’origine durant la session. Le réacteur pilote la répartition d’énergie.
+- Le niveau inférieur est construit à la première descente. Les ponts masqués sont exclus du rendu. Le poste VR reste en mode pilotage.
+- [Campagne et critères de sortie](CAMPAGNE.md). Les temps de jeu sont à mesurer sur des parties complètes.
+
 ## 26 décembre 2026
 
 ### [924d944](https://github.com/ItsSoren/PF/commit/924d944) · Les voix du Silence · [Plan de production](CAMPAGNE.md)
@@ -43,7 +54,7 @@
 | --- | --- | --- |
 | 1 · Stabilité | Journaliser temps d’image, mémoire GPU estimée et pertes WebGL sur le même trajet avant et après combat. | Trois sessions de 20 min, changement de système et retour au hangar. Comparer les temps d’image et les ressources encore allouées. |
 | 2 · Plans de pont | Définir des points de montage par coque, avec masse, puissance et refroidissement. Afficher les conflits avant fabrication. | Un cube plein ne doit pas cumuler vitesse, blindage et armement maximal. Vérifier import, revente et sauvegarde. |
-| 3 · Croiseur explorable | Prototyper une coque de 600 m en coordonnées locales. Relier passerelle, ascenseur, hangar et réacteur. Charger uniquement les pièces voisines et ancrer le joueur au pont mobile. | Faire le trajet à pied pendant un virage, décoller en chasseur et revenir. Tester PC, tactile et casque. |
+| 3 · Croiseur de 600 m | Décliner les deux ponts par coque, ajouter une approche d’appontage manuelle et la marche confortable en XR. | Faire le trajet pendant un virage, décoller et revenir. Tester PC, tactile et casque avec une flotte débloquée. |
 | 4 · Sortie Nullship | Départ depuis le hangar industriel, escorte, pirates et récupération d’une épave. Donner aux factions des silhouettes reconnaissables. | Ramener du butin et financer une amélioration visible. |
 | 5 · Front local | Enchaîner bunker, garnison et bastion avant capture. Sauvegarder les territoires adjacents. | Recharger une partie et retrouver la ligne de front. |
 

@@ -1,3 +1,4 @@
+import { ShipInterior } from './shipInterior';
 import { encounter, type Order } from './campaign';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
@@ -115,6 +116,8 @@ import {
 import type { RemotePilot } from '../multiplayer/turbowarpCloud';
 
 interface RendererLike {
+  autoClear: boolean;
+  clearDepth: () => void;
   domElement: HTMLCanvasElement;
   setSize: (w: number, h: number, updateStyle?: boolean) => void;
   setPixelRatio: (ratio: number) => void;
@@ -707,6 +710,10 @@ export class SpaceEngine {
 
   // WebXR seated cockpit state (inert when no headset session is active)
   private xrRig: THREE.Group | null = null;
+  private interior: ShipInterior | null = null;
+  private interiorExit?: () => void;
+  private capitalHull = false;
+  private vista?: THREE.PerspectiveCamera;
   private flightDeck?: FlightDeck;
   private vrCockpitFrame: VrCockpitFrameRig | null = null;
   private vrVignette: VrComfortVignette | null = null;
@@ -1124,6 +1131,7 @@ export class SpaceEngine {
           this.playerShieldRig.triggerImpact(this.shieldHitLocalScratch, shieldBroken);
         },
         onPlayerDestroyed: () => {
+          this.leaveDeck();
           this.ship.group.visible = false;
           this.autoAlignActive = false;
           this.autoCruiseToTargetActive = false;
@@ -1591,6 +1599,7 @@ export class SpaceEngine {
     this.touchInput.roll = 0;
     this.touchInput.boost = false;
     this.touchInput.brake = false;
+    this.touchInput.fireMissile = false;
     this.touchInput.fireLaser = false;
   }
 
@@ -1698,6 +1707,7 @@ export class SpaceEngine {
   };
 
   private handleKeyDown = (e: KeyboardEvent): void => {
+    if (this.interior || this.mapOpen) return;
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
     const code = e.code;
 
@@ -1771,6 +1781,7 @@ export class SpaceEngine {
   };
 
   private handleBlur = (): void => {
+    this.interior?.stop();
     this.keys.clear();
     this.charKeys.clear();
     this.resetTouchInput();
@@ -1782,6 +1793,7 @@ export class SpaceEngine {
   };
 
   private handlePointerDown = (e: PointerEvent): void => {
+    if (this.interior) return;
     if (e.target !== this.renderer?.domElement) return;
     if (this.photoMode) {
       this.photoPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -1813,6 +1825,7 @@ export class SpaceEngine {
   };
 
   private handlePointerMove = (e: PointerEvent): void => {
+    if (this.interior) return;
     if (this.photoMode) {
       const prev = this.photoPointers.get(e.pointerId);
       if (!prev) return;
@@ -2106,6 +2119,75 @@ export class SpaceEngine {
     this.publishTelemetry(true);
   }
 
+  public enterDeck(onExit:()=>void):ShipInterior | null {
+    if (this.interior || !this.bootComplete || this.disposed || this.graphicsLost ||
+        this.xrSessionActive || this.photoMode || this.transferState.active ||
+        this.hyperspacePhase!=='idle' || !this.combatWorld || this.combatWorld.isDestroyed()) return null;
+    const sim = !this.capitalHull;
+    if (sim && this.lastCombatTelemetry?.inCombat) return null;
+    this.handleBlur();
+    this.queuedMissileFire=false;
+    this.dragPitchInput=this.dragYawInput=0;
+    this.setChargeLaserHold(false);
+    if(!sim){
+      this.autoAlignActive=this.autoCruiseToTargetActive=this.autoPursuitActive=this.cruiseToggle=false;
+      this.combatWorld.setAutoPursuitActive(false);
+    }
+    this.interiorExit=onExit;
+    this.interior=new ShipInterior(sim,this.prefersReducedMotion);
+    this.markActive();
+    return this.interior;
+  }
+
+  public leaveDeck():void {
+    if(!this.interior)return;
+    const previous=this.interior;
+    this.interior=null;
+    this.vista=undefined;
+    previous.dispose();
+    this.handleBlur();
+    this.queuedMissileFire=false;
+    this.lastTime=performance.now();
+    const exit=this.interiorExit;
+    this.interiorExit=undefined;
+    exit?.();
+  }
+
+  private drawDeck(dt:number){
+    const deck=this.interior, renderer=this.renderer;
+    if(!deck || !renderer)return;
+    deck.update(dt,this.camera.aspect,this.lastCombatTelemetry??null,this.systemManager.currentSpec.name);
+    const clear=renderer.autoClear, visible=this.ship.group.visible;
+    const shield=this.playerShieldRig?.mesh;
+    const oldShield=shield?.visible;
+    try{
+      // Render space through the bridge in ship coordinates. Interior depth is
+      // independent of the astronomical far plane. No extra WebGL context.
+      if(deck.floor>-.02){
+        const view=this.vista ??= this.camera.clone(false);
+        if(view.fov!==deck.camera.fov || view.aspect!==deck.camera.aspect){
+          view.fov=deck.camera.fov;
+          view.aspect=deck.camera.aspect;
+          view.updateProjectionMatrix();
+        }
+        view.position.copy(deck.camera.position);
+        view.position.y+=this.shipMetrics.cockpitY;
+        view.position.applyQuaternion(this.shipQuat).add(this.shipLocalPos);
+        view.quaternion.multiplyQuaternions(this.shipQuat,deck.camera.quaternion);
+        this.ship.group.visible=false;
+        if(shield) shield.visible=false;
+        renderer.render(this.scene,view);
+        renderer.autoClear=false;
+        renderer.clearDepth();
+      }
+      renderer.render(deck.scene,deck.camera);
+    } finally {
+      renderer.autoClear=clear;
+      this.ship.group.visible=visible;
+      if(shield && oldShield!==undefined)shield.visible=oldShield;
+    }
+  }
+
   public toggleCameraMode(): void {
     this.cameraMode = this.cameraMode === 'chase' ? 'cockpit' : 'chase';
     this.markActive();
@@ -2195,6 +2277,7 @@ export class SpaceEngine {
   }
 
   public async enterWebXrSession(): Promise<boolean> {
+    if (this.interior) return false;
     if (this.disposed || this.xrSessionActive) return this.xrSessionActive;
     if (!this.renderer?.xr || !this.renderer.setAnimationLoop || !navigator.xr || !this.xrSupported) {
       this.xrStatusLabel = 'Casque VR non détecté';
@@ -2664,6 +2747,7 @@ export class SpaceEngine {
   }
 
   public setTouchInput(partial: Partial<TouchFlightInput>): void {
+    if (this.interior) return;
     Object.assign(this.touchInput, partial);
     if (
       Math.abs(this.touchInput.moveX) > 0.02 ||
@@ -2942,6 +3026,7 @@ export class SpaceEngine {
 
   /** Syncs the active piloted ship class into CombatWorld for rock-paper-scissors counter bonuses. */
   public setActiveShipClass(shipClass: import('./enemyShipGenerator').ShipClassId): void {
+    this.capitalHull = ['cruiser','carrier','destroyer','dreadnought'].includes(shipClass);
     this.combatWorld?.setActiveShipClass(shipClass);
   }
 
@@ -3118,6 +3203,7 @@ export class SpaceEngine {
 
     /** Rebuilds the selected fleet design live in flight. */
   public setShipBlueprint(bp: CustomShipBlueprint): void {
+    this.leaveDeck();
     this.shipBlueprint = bp;
     this.shipMetrics = computeShipMetrics(bp);
     this.shipStats = computeShipStats(this.shipUpgrades, this.shipMetrics);
@@ -3164,6 +3250,7 @@ export class SpaceEngine {
     to: EscortShipDescriptor,
     onSwap?: () => void,
   ): boolean {
+    if (this.interior) return false;
     if (this.hyperspacePhase !== 'idle' || this.transferState.active) return false;
     if (from.shipId === to.shipId) return false;
     this.transferPendingSwap = { from, to, onSwap };
@@ -4272,6 +4359,12 @@ export class SpaceEngine {
     this.lastTime = now;
     this.lastRenderTime = now;
     const dt = Math.min(0.05, Math.max(0.001, rawDt));
+    if (this.interior?.simulation) {
+      // Visit the training ship without advancing the combat or campaign clock.
+      this.drawDeck(dt);
+      this.scheduleNextFrame();
+      return;
+    }
     this.elapsed += dt;
 
     // Closed-loop Automatic Performance & Thermal Governor (runs strictly in 'auto' mode)
@@ -4447,7 +4540,9 @@ export class SpaceEngine {
       this.renderer.info.reset();
     }
 
-    if (this.composer && this.useComposer && !this.isSoftwareGl) {
+    if (this.interior) {
+      this.drawDeck(dt);
+    } else if (this.composer && this.useComposer && !this.isSoftwareGl) {
       if (this.bloomPass) {
         const targetStrength =
           this.hyperspacePhase === 'tunnel'
@@ -4652,7 +4747,7 @@ export class SpaceEngine {
     const up = THREE.MathUtils.clamp(keyUp + this.touchInput.vertical + xrUp, -1, 1);
     const roll = THREE.MathUtils.clamp(keyRoll + this.touchInput.roll, -1, 1);
 
-    const brake = this.keys.has('KeyX') || this.touchInput.brake || xrBrake;
+    const brake = (!!this.interior && !this.interior.simulation) || this.keys.has('KeyX') || this.touchInput.brake || xrBrake;
     this.brakeActive = brake;
 
     const shiftCruise =
@@ -4662,7 +4757,7 @@ export class SpaceEngine {
 
     let pYaw = 0;
     let pPitch = 0;
-    if (this.pointerSteer && !this.isDragging) {
+    if (!this.interior && this.pointerSteer && !this.isDragging) {
       const radius = Math.hypot(this.pointerNdcX, this.pointerNdcY);
       if (radius > 0.055) {
         const t = Math.min(1, (radius - 0.055) / 0.745);
@@ -4674,12 +4769,12 @@ export class SpaceEngine {
 
     // Significantly calmer, progressive touch steering gain for surgical control
     const yawInput = THREE.MathUtils.clamp(
-      this.dragYawInput * 8.2 + pYaw * 0.78 + this.touchInput.steerYaw * 0.56 + (this.gyroEnabled ? this.gyroYaw * 0.72 : 0) + xrYaw * 0.92,
+      this.dragYawInput * 8.2 + pYaw * 0.78 + this.touchInput.steerYaw * 0.56 + (!this.interior && this.gyroEnabled ? this.gyroYaw * 0.72 : 0) + xrYaw * 0.92,
       -1.25,
       1.25,
     );
     const pitchInput = THREE.MathUtils.clamp(
-      this.dragPitchInput * 8.2 + pPitch * 0.72 + this.touchInput.steerPitch * 0.50 + (this.gyroEnabled ? this.gyroPitch * 0.68 : 0) + xrPitch * 0.88,
+      this.dragPitchInput * 8.2 + pPitch * 0.72 + this.touchInput.steerPitch * 0.50 + (!this.interior && this.gyroEnabled ? this.gyroPitch * 0.68 : 0) + xrPitch * 0.88,
       -1.25,
       1.25,
     );
@@ -6599,6 +6694,8 @@ export class SpaceEngine {
     cancelAnimationFrame(this.frameId);
     window.clearTimeout(this.frameId);
     this.unbindEvents();
+    this.interiorExit = undefined;
+    this.leaveDeck();
     this.flightDeck?.dispose();
     this.vrCockpitFrame?.dispose();
     this.vrVignette?.dispose();
