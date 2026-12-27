@@ -1,3 +1,4 @@
+import { detail } from './surfaceDetail';
 import * as THREE from 'three';
 import {
   diffMeters,
@@ -968,12 +969,12 @@ export class ProceduralPlanet {
       const rockMat = new THREE.MeshStandardMaterial({
         color: 0xffffff,
         map: rockAlbedoTex ?? null,
-        bumpMap: rockBumpTex ?? sharedTextures.rockDetailBump,
-        bumpScale: 0.48,
+
         roughness: 0.90,
         metalness: 0.08,
         envMapIntensity: 0.30,
       });
+      detail(rockMat,'stone',.58);
       this.materialsToDispose.push(rockMat);
 
       const rng = new SeededRng(hashIntegers(params.seed, 9123));

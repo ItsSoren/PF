@@ -186,6 +186,7 @@ import {
   tickShipTransfer,
 } from './fleetOps';
 import { MISSIONS, stages, setMission, recordOrder, recordVictory, reward, encounter } from './campaign';
+import { detail as surface } from './surfaceDetail';
 import { DeckWalk } from './deckWalk';
 import { DESIGNS } from './fleetDesigns';
 import {
@@ -268,6 +269,31 @@ test('crée un état de jeu par défaut en version 5 avec flotte, ressources, se
   const view = toPlayerProgressionView(state);
   assertEqual(view.cargo, state.resources, 'vue progression -> ressources');
   assertEqual(view.fleet, state.fleet, 'vue progression -> flotte');
+});
+
+test('textures de relief partagées, normales unitaires et libération au dernier usage',()=>{
+  for(const kind of ['stone','deck','plate'] as const){
+    const a=surface(new THREE.MeshStandardMaterial(),kind);
+    const b=surface(new THREE.MeshStandardMaterial(),kind);
+    assert(a.normalMap===b.normalMap && a.normalMap!==null,'relief partagé');
+    assert(a.aoMap===a.roughnessMap && a.aoMap!==null,'canaux R et G groupés');
+    const data=(a.normalMap as THREE.DataTexture).image.data as Uint8Array;
+    const packed=(a.aoMap as THREE.DataTexture).image.data as Uint8Array;
+    let cavity=false,variation=false;
+    for(let i=0;i<data.length;i+=4){
+      const size=Math.hypot(data[i]-127.5,data[i+1]-127.5,data[i+2]-127.5);
+      assert(Math.abs(size-127.5)<2,'normale unitaire');
+      if(packed[i]<236)cavity=true;
+      if(packed[i+1]!==packed[1])variation=true;
+    }
+    assert(cavity && variation,'occlusion et rugosité variables');
+    let released=0;
+    a.aoMap!.addEventListener('dispose',()=>{released++;});
+    a.dispose();
+    assertEqual(released,0,'encore utilisé');
+    b.dispose();
+    assertEqual(released,1,'une libération par texture');
+  }
 });
 
 test('visite guidée entre les deux ponts, avec ou sans mouvements réduits',()=>{

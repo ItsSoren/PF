@@ -1,3 +1,4 @@
+import { detail as applySurface } from './surfaceDetail';
 import { HullKit } from './hullKit';
 import * as THREE from 'three';
 import { acquireAlloy } from './alloy';
@@ -1093,16 +1094,14 @@ export function buildCustomSpacecraft(
     if (!aoMat.map) aoMat.map=alloy.map;
     if (!pbr) {
       aoMat.roughness = Math.min(.95, aoMat.roughness + wearNorm*.2);
-      if (!isMobile && !lightweight && panelNorm > 0) {
-        aoMat.bumpMap = alloy.map;
-        aoMat.bumpScale = .003*panelNorm;
-      }
+      if (!lightweight) applySurface(aoMat,'plate',.34+.48*panelNorm);
     }
     aoMat.onBeforeCompile = shader => {
       shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>',`
         float edge=1.0-clamp(dot(normal,normalize(vViewPosition)),0.0,1.0);
         outgoingLight+=diffuseColor.rgb*vec3(.033,.048,.075)
-          +vec3(.026,.049,.079)*edge*edge*edge;
+          +mix(vec3(.032,.077,.14),vec3(.24,.18,.11),clamp(normal.y*.5+.5,0.,1.))
+           *edge*edge*edge*edge;
         #include <opaque_fragment>
       `);
     };
@@ -2935,6 +2934,8 @@ export function buildCustomSpacecraft(
     const parts = kit.mesh(trackMat(new THREE.MeshStandardMaterial({
       vertexColors:true, map:alloy.map, metalness:.53, roughness:.42,
     })), 'Modules');
+    if(!lightweight)applySurface(parts.material,'plate',.55);
+    parts.castShadow=parts.receiveShadow=!lightweight;
     mergedGeos.push(parts.geometry);
     root.add(parts);
   }

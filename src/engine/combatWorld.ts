@@ -1,3 +1,4 @@
+import { detail } from './surfaceDetail';
 /**
  * 3D Space & Atmospheric Combat, Mineable Asteroid Belts, Lootable Derelict Wrecks,
  * Homing Missiles, Mining/Tractor Beam, and Salvage Recovery system.
@@ -1142,6 +1143,7 @@ export class CombatWorld {
         emissiveIntensity: 0.26,
       }),
     );
+    if(fShape.hasAttribute('uv')) detail(fMat,'plate',.42);
     this.fighterInst = new THREE.InstancedMesh(fShape, fMat, MAX_ESCORT_UNITS);
     this.fighterInst.frustumCulled = false;
     this.fighterInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -1607,8 +1609,7 @@ export class CombatWorld {
         new THREE.MeshStandardMaterial({
           color: hex,
           map: this.renderAssets.rockAlbedo ?? null,
-          bumpMap: this.renderAssets.rockBump ?? null,
-          bumpScale: 1.15,
+
           roughness: 0.90,
           metalness,
           envMapIntensity: 0.36,
@@ -1621,6 +1622,7 @@ export class CombatWorld {
       silicium: makeAsteroidMat(0x7e9bb2, 0.12),
       plasma: makeAsteroidMat(0x927566, 0.14),
     };
+    for(const rock of Object.values(this.asteroidMats))detail(rock,'stone',.84);
 
     this.syncPoolInstances();
   }
@@ -4178,6 +4180,7 @@ export class CombatWorld {
       roughness: 0.78,
       metalness: 0.55,
     });
+    detail(hullMat,'deck',.72);
     const hullMesh = new THREE.Mesh(hullGeo, hullMat);
     hullMesh.rotation.set(0.24, 0.32, -0.35);
     grp.add(hullMesh);

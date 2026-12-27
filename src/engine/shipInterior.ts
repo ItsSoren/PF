@@ -1,3 +1,5 @@
+import { deckMetal, polishedLane } from './deckLight';
+import { detail } from './surfaceDetail';
 import * as THREE from 'three';
 import { DeckWalk } from './deckWalk';
 import { HullKit } from './hullKit';
@@ -23,10 +25,10 @@ function fittings(parent:THREE.Object3D) {
     for(const parts of [shells,lamps]){
       if(!parts.length) continue;
       const material=parts===lamps?new THREE.MeshBasicMaterial({toneMapped:false}):
-        new THREE.MeshStandardMaterial({roughness:.49,metalness:.33});
+        deckMetal();
       const mesh=new THREE.InstancedMesh(new THREE.BoxGeometry(),material,parts.length);
       const color=new THREE.Color();
-      parts.forEach((v,i)=>{mesh.setMatrixAt(i,v.matrix);mesh.setColorAt(i,color.set(v.color));});
+      parts.forEach((v,i)=>{mesh.setMatrixAt(i,v.matrix);mesh.setColorAt(i,color.set(v.color).multiplyScalar(parts===lamps && (v.color===amber || v.color===blue || v.color===white)?2.4:1));});
       mesh.computeBoundingSphere();
       parent.add(mesh);
     }
@@ -77,7 +79,7 @@ function buildDeck(parent:THREE.Group,lower:boolean){
       box(s*width*.63,H-.15,z,.44,.28,2.01,ink);
       box(s*1.58,H-.18,z,.13,.09,1.65,white,true);
       box(s*1.1,H-.16,z,.12,.23,2,pewter);
-      if(z%4!==1)continue;
+      if(Math.abs(z%4)!==1)continue;
       box(s*(width-.22),H*.5,z,.56,H,.38,ink);
       box(s*(width-.86),H-.95,z,.58,2.4,.4,pewter,false,0,0,s*.76);
       box(s*(width-.42),1.25,z,.15,1.76,.46,accent,true);
@@ -184,7 +186,7 @@ function interceptor(){
     kit.block(s*1.23,.09,1,.45,.17,.81,ink);
     kit.block(s*3.4,1.29,2.1,.16,.19,2.24,orange);
   }
-  return kit.mesh(new THREE.MeshStandardMaterial({vertexColors:true,metalness:.32,roughness:.45}),'Interceptor');
+  return kit.mesh(detail(new THREE.MeshStandardMaterial({vertexColors:true,metalness:.32,roughness:.45}),'plate'),'Interceptor');
 }
 
 export class ShipInterior extends DeckWalk {
@@ -204,7 +206,8 @@ export class ShipInterior extends DeckWalk {
   demoLaunch=false;
   demoPower={weapons:34,shields:33,engines:33};
   private serviceBuilt=false;
-  constructor(readonly simulation:boolean,reduced:boolean){
+  private lane?:ReturnType<typeof polishedLane>;
+  constructor(readonly simulation:boolean,reduced:boolean,private reflections=false){
     super(reduced);
     this.scene.add(this.bridge,this.service,this.lift,new THREE.HemisphereLight(0xe3f2ff,0x6982a5,1.56));
     const key=new THREE.DirectionalLight(0xffead5,2.16);
@@ -232,11 +235,15 @@ export class ShipInterior extends DeckWalk {
   }
   private fitService(){
     buildDeck(this.service,true);
+    if(this.reflections){
+      this.lane=polishedLane();
+      this.service.add(this.lane);
+    }
     this.service.add(this.core,this.reactorLight);
     this.core.position.set(0,3.6,-15.92);
     this.reactorLight.position.set(0,3.4,-12.45);
     const tube=new THREE.Mesh(new THREE.CylinderGeometry(1.22,1.22,7.2,24),
-      new THREE.MeshBasicMaterial({color:0x78edff,toneMapped:false}));
+      new THREE.MeshBasicMaterial({color:new THREE.Color(.46,2.65,4.2)}));
     this.core.add(tube);
     const {box,finish}=fittings(this.core);
     for(let i=0;i<16;i++){
@@ -291,6 +298,12 @@ export class ShipInterior extends DeckWalk {
     this.camera.updateMatrixWorld();
   }
   dispose(){
+    if(this.lane){
+      this.lane.removeFromParent();
+      this.lane.geometry.dispose();
+      this.lane.dispose();
+      this.lane=undefined;
+    }
     const seen=new Set<THREE.BufferGeometry|THREE.Material|THREE.Texture>();
     this.scene.traverse(obj=>{
       if(!(obj instanceof THREE.Mesh)) return;

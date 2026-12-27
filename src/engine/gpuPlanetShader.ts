@@ -1056,7 +1056,7 @@ void main() {
   vec3 limbHaze = uAtmoColor * (fresnel * 0.34 + softFresnel * 0.10 * farHazeMask) * smoothstep(-0.20, 0.42, geomNdl) * hasAtmo;
   limbHaze += sunsetTint * softFresnel * 0.52 * castShadow;
 
-  vec3 col = ambient + direct * ringTransmission(N,L) + skyReflect + iceSss + linLava;
+  vec3 col = ambient + (direct + iceSss) * ringTransmission(N,L) + skyReflect + linLava;
   col = mix(col, hazeTint * (0.14 + 0.86 * dayLitEnv), aerialAmount) + limbHaze;
   // Subtle anti-banding dither in linear space
   float dither = (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) * (0.4 / 255.0);

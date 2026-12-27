@@ -3,6 +3,13 @@
 
 ## 27 décembre 2026
 
+### Matières et lumière
+
+- Bruit périodique pour métal, pierre et ponts. Deux textures linéaires de 128 × 128 par famille, partagées et filtrées à distance. Les normales donnent le relief, les canaux rouge et vert de la seconde carte pilotent occlusion et rugosité. Les finitions détaillées existantes sont conservées.
+- Ombres directionnelles PCF recadrées selon la coque, liseré de Fresnel et transmission diffuse dans la glace depuis l’orbite. Les anneaux filtrent les reflets marins et la lumière diffusée.
+- Sur le pont inférieur, brume intégrée le long du rayon jusqu’aux surfaces métalliques près du cœur. En rendu HDR sur PC, une seule réflexion plane de 384 × 256 couvre le chemin central. Le halo des sources brillantes précède la conversion ACES Filmic. Les modes légers gardent les matériaux, sans passe de miroir ni bloom HDR.
+- Recette à poursuivre sur GPU physique avec une grosse flotte, en VR et lors des rotations en cours de chargement.
+
 ### À bord · première version des ponts
 
 - En vol, touche 5 ou menu Options. Un petit appareil donne accès à la simulation Atlas hors combat. Aucun gain ni déblocage pendant cette visite.

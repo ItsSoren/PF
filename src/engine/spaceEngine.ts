@@ -1066,17 +1066,8 @@ export class SpaceEngine {
     keyLight.castShadow = this.shouldEnableShadows();
     const shadowSize = this.isMobile ? 512 : 1024;
     keyLight.shadow.mapSize.set(shadowSize, shadowSize);
-    keyLight.shadow.camera.near = 20;
-    keyLight.shadow.camera.far = 260;
-    const sBound = 16;
-    keyLight.shadow.camera.left = -sBound;
-    keyLight.shadow.camera.right = sBound;
-    keyLight.shadow.camera.top = sBound;
-    keyLight.shadow.camera.bottom = -sBound;
-    keyLight.shadow.bias = -0.00035;
-    keyLight.shadow.normalBias = 0.022;
-    keyLight.shadow.radius = 3.2;
     this.keyLight = keyLight;
+    this.fitSunShadow();
     this.scene.add(keyLight);
     this.scene.add(keyLight.target);
 
@@ -1280,6 +1271,7 @@ export class SpaceEngine {
   public setInitialShipBlueprint(bp: CustomShipBlueprint): void {
     this.shipBlueprint = bp;
     this.shipMetrics = computeShipMetrics(bp);
+    this.fitSunShadow();
     this.shipStats = computeShipStats(this.shipUpgrades, this.shipMetrics);
   }
 
@@ -2142,7 +2134,7 @@ export class SpaceEngine {
       this.combatWorld.setAutoPursuitActive(false);
     }
     this.interiorExit=onExit;
-    this.interior=new ShipInterior(sim,this.prefersReducedMotion);
+    this.interior=new ShipInterior(sim,this.prefersReducedMotion,this.shouldEnableComposer());
     this.markActive();
     return this.interior;
   }
@@ -2188,7 +2180,19 @@ export class SpaceEngine {
         renderer.autoClear=false;
         renderer.clearDepth();
       }
-      renderer.render(deck.scene,deck.camera);
+      // Only the enclosed service deck can replace the full HDR scene.
+      // Keep the windows on the bridge composited over space.
+      const pass=this.composer?.passes[0];
+      if(deck.floor===-11 && this.useComposer && this.composer && this.bloomPass && pass instanceof RenderPass){
+        const scene=pass.scene, camera=pass.camera, strength=this.bloomPass.strength;
+        try {
+          pass.scene=deck.scene;pass.camera=deck.camera;
+          this.bloomPass.strength=.32;
+          this.composer.render();
+        } finally {
+          pass.scene=scene;pass.camera=camera;this.bloomPass.strength=strength;
+        }
+      } else renderer.render(deck.scene,deck.camera);
     } finally {
       renderer.autoClear=clear;
       this.ship.group.visible=visible;
@@ -2569,6 +2573,23 @@ export class SpaceEngine {
     return Math.min(dpr, cap, Math.sqrt(budget / (width * height)));
   }
 
+  private sunDistance=180;
+  private fitSunShadow(){
+    if(!this.keyLight)return;
+    const shadow=this.keyLight.shadow;
+    const radius=Math.max(9,this.shipMetrics.boundingRadius*1.12);
+    this.sunDistance=Math.max(180,radius*1.5);
+    const cam=shadow.camera;
+    cam.left=cam.bottom=-radius;
+    cam.right=cam.top=radius;
+    cam.near=this.sunDistance-radius*1.22;
+    cam.far=this.sunDistance+radius*1.22;
+    cam.updateProjectionMatrix();
+    shadow.bias=-.00022;
+    shadow.normalBias=1.36*radius/shadow.mapSize.x;
+    shadow.radius=this.isMobile ? 1.65 : 2.85;
+  }
+
   private shouldEnableShadows(): boolean {
     if (this.isSoftwareGl || this.qualityMode === 'eco') return false;
     if (this.qualityMode === 'high') return true;
@@ -2664,9 +2685,9 @@ export class SpaceEngine {
 
       const bloom = new UnrealBloomPass(
         new THREE.Vector2(Math.max(1, width >> bloomShift), Math.max(1, height >> bloomShift)),
-        0.16,
-        0.22,
-        1.45,
+        .21,
+        .34,
+        1.16,
       );
       composer.addPass(bloom);
       composer.addPass(new OutputPass());
@@ -3214,6 +3235,7 @@ export class SpaceEngine {
     this.leaveDeck();
     this.shipBlueprint = bp;
     this.shipMetrics = computeShipMetrics(bp);
+    this.fitSunShadow();
     this.shipStats = computeShipStats(this.shipUpgrades, this.shipMetrics);
     this.combatWorld?.setStats(this.shipStats);
     if (!this.scene || !this.textures) return;
@@ -4264,7 +4286,7 @@ export class SpaceEngine {
     this.emitReticleFrame();
 
     this.keyLight.target.position.copy(this.shipLocalPos);
-    this.keyLight.position.copy(this.shipLocalPos).addScaledVector(this.currentSunDir, 180);
+    this.keyLight.position.copy(this.shipLocalPos).addScaledVector(this.currentSunDir, this.sunDistance);
     this.rimLight.target.position.copy(this.shipLocalPos);
     this.rimLight.position.copy(this.shipLocalPos).addScaledVector(this.currentSunDir, -110);
     this.rimLight.position.y += 42;
@@ -4469,7 +4491,7 @@ export class SpaceEngine {
         this.env.bakeIfNeeded(this.renderer);
       }
       this.keyLight.target.position.copy(this.shipLocalPos);
-      this.keyLight.position.copy(this.shipLocalPos).addScaledVector(this.currentSunDir, 180);
+      this.keyLight.position.copy(this.shipLocalPos).addScaledVector(this.currentSunDir, this.sunDistance);
       this.rimLight.target.position.copy(this.shipLocalPos);
       this.rimLight.position.copy(this.shipLocalPos).addScaledVector(this.currentSunDir, -110);
       this.rimLight.position.y += 42;
@@ -4533,7 +4555,7 @@ export class SpaceEngine {
     this.emitReticleFrame();
 
     this.keyLight.target.position.copy(this.shipLocalPos);
-    this.keyLight.position.copy(this.shipLocalPos).addScaledVector(this.currentSunDir, 180);
+    this.keyLight.position.copy(this.shipLocalPos).addScaledVector(this.currentSunDir, this.sunDistance);
     // Keep spectral rim light counter-opposed to active star relative to spacecraft
     this.rimLight.target.position.copy(this.shipLocalPos);
     this.rimLight.position
@@ -4557,7 +4579,7 @@ export class SpaceEngine {
             ? 0.30
             : this.hyperspacePhase === 'charge'
               ? 0.22
-              : (0.095 + this.currentCruiseBlend * 0.025) * (0.76 + 0.24 * this.currentEclipseFactor) +
+              : (0.185 + this.currentCruiseBlend * 0.045) * (0.76 + 0.24 * this.currentEclipseFactor) +
                 this.reentryHeatLevel * 0.08;
         this.bloomPass.strength = THREE.MathUtils.damp(this.bloomPass.strength, targetStrength, 6, dt);
       }
@@ -6737,6 +6759,7 @@ export class SpaceEngine {
     this.env?.dispose();
     this.textures?.dispose();
     this.envTexture?.dispose();
+    this.keyLight?.shadow.dispose();
     this.releaseComposer();
     if (this.renderer) {
       this.renderer.setAnimationLoop?.(null);

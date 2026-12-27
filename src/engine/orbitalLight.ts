@@ -33,7 +33,7 @@ void main() {
   float facing = clamp(dot(n,v),0.0,1.0);
   float limb = 1.0-facing;
   float lat = abs(d.y);
-  float h = 0.0, sea = 0.0;
+  float h = 0.0, sea = 0.0, frost = 0.0;
   float detail = 1.0-smoothstep(0.02,0.36,vCamDist/max(uRadius,1.0));
   vec3 base;
   vec3 lava = vec3(0.0);
@@ -82,6 +82,7 @@ void main() {
       base = mix(land,water,sea);
       float ice = smoothstep(0.83,0.91,lat + 0.08*drift + max(coast,0.0)*0.52);
       base = mix(base,vec3(0.71,0.82,0.90),ice);
+      frost = ice*.76;
       sea *= 1.0-ice;
       h = max(0.155,h);
     } else if (uBiome < 1.5) {
@@ -96,6 +97,7 @@ void main() {
     } else if (uBiome < 2.5) {
       float crack = smoothstep(0.84,0.99,ridges);
       base = mix(vec3(0.52,0.72,0.84)+h*0.17,vec3(0.017,0.12,0.24),crack*0.88);
+      frost = .56+.44*crack;
       h -= crack*0.055;
     } else {
       // Sedimentary terraces and wind-scoured basalt under the ochre dust.
@@ -121,9 +123,17 @@ void main() {
   vec3 normal = normalize(n - slope*(0.016/(1.0+length(slope)*0.036))*smoothstep(0.02,0.24,facing));
   float day = smoothstep(-0.12,0.24,mu);
   float diffuse = max(0.0,dot(normal,l))*day;
-  vec3 color = base*(vec3(0.010,0.017,0.036) + uSunColor*(1.42*diffuse+0.045*day)*ringTransmission(n,l)) + lava;
+  float transmission = ringTransmission(n,l);
+  float rugged = clamp(length(slope)*.038,0.0,1.0)*(1.0-sea);
+  float cavity = 1.0-.28*rugged*(1.0-smoothstep(-.28,.02,h));
+  vec3 color = base*(vec3(0.010,0.017,0.036)*cavity + uSunColor*(1.42*diffuse+.045*day*cavity)*transmission) + lava;
+  // Thin shelf ice passes blue light at grazing angles, even just past dusk.
+  float wrap = max(0.,(dot(normal,l)+.38)/1.38);
+  float forwardIce = pow(max(dot(-l,v),0.),4.)*limb;
+  color += vec3(.08,.51,.73)*uSunColor*transmission*frost*smoothstep(-.32,.08,mu)
+          *(.26*wrap+.42*forwardIce+.13*limb*limb);
   float glint = pow(max(0.0,dot(reflect(-l,n),v)),55.0);
-  color += sea*day*(glint*vec3(1.0,0.86,0.64) + limb*limb*vec3(0.015,0.095,0.18));
+  color += sea*day*transmission*(glint*vec3(1.0,0.86,0.64) + limb*limb*vec3(0.015,0.095,0.18));
   float dusk = exp2(-mu*mu*62.0);
   float rim = limb*limb;
   float litLimb = smoothstep(-0.24,0.33,mu);
