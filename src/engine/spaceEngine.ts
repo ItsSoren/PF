@@ -1244,6 +1244,14 @@ export class SpaceEngine {
     this.tabHidden = document.hidden;
     this.bootComplete = true;
     this.bindEvents();
+    // Orientation can change during staged boot, before resize listeners exist.
+    // Avoid reallocating render targets on the common unchanged-size path.
+    const mountedWidth = this.mount.clientWidth;
+    const mountedHeight = this.mount.clientHeight;
+    if (mountedWidth && mountedHeight &&
+        (mountedHeight !== this.viewHeight || this.camera.aspect !== mountedWidth / mountedHeight)) {
+      this.handleResize();
+    }
     this.lastTime = performance.now();
     this.lastInputTime = performance.now();
     this.publishTelemetry(true);
