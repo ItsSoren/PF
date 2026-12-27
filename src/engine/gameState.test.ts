@@ -188,6 +188,7 @@ import {
 import { MISSIONS, stages, setMission, recordOrder, recordVictory, reward, encounter } from './campaign';
 import { detail as surface } from './surfaceDetail';
 import { DeckWalk } from './deckWalk';
+import { CapitalEnvelope } from './capitalEnvelope';
 import { DESIGNS } from './fleetDesigns';
 import {
   analyzeVoxelConnectivity, decodeShipCode, encodeCloudShipCode,
@@ -348,6 +349,47 @@ test('la marche manuelle annule le guidage et respecte les cloisons',()=>{
   assertEqual(walk.floor,-11,'arrivée au hangar');
 });
 
+test('la proue et les flancs suivent le cap du méga-croiseur', () => {
+  const shape=new CapitalEnvelope();
+  const pos=new THREE.Vector3(50,-28,600);
+  const hull=computeShipMetrics(DESIGNS.dreadnought[3]);
+  shape.configure(hull);
+  const q=new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0,1,0),Math.PI*.5);
+  shape.align(q);
+  const local=(x:number,y:number,z:number)=>new THREE.Vector3(x,y,z).applyQuaternion(q).add(pos);
+  assert(shape.clearance>2099,'dégagement des patrouilles');
+  assert(shape.crosses(pos,local(0,0,-2600),local(0,0,-1700)),'impact frontal');
+  assert(!shape.crosses(pos,local(1200,0,-2500),local(1200,0,2500)),'survol du flanc');
+  const contact=new THREE.Vector3();
+  assert(shape.separation(pos,local(0,hull.hullOrigin!.y,2010),35,contact),'impact poupe');
+  assert(Math.abs(contact.x-125)<.001 && Math.abs(contact.z)<.001,'réponse dans le repère du jeu');
+  shape.configure(computeShipMetrics(DESIGNS.fighter[3]));
+  assertEqual(shape.clearance,0,'retour au chasseur');
+});
+
+test('le renfort de 3,2 km contourne le pilote en rejoignant sa formation',()=>{
+  let pos={x:690,y:350,z:-3080},vel={x:-19,y:0,z:9};
+  for(let i=0;i<800;i++){
+    const step=stepEscortKinematics({pos,vel,playerPos:{x:0,y:0,z:0},playerForward:{x:0,y:0,z:-1},
+      playerUp:{x:0,y:1,z:0},playerRight:{x:1,y:0,z:0},playerSpeed:0,behavior:'follow',
+      distanceM:320,slotIndex:0,isCapital:true,hullClearanceM:2016,dt:.05});
+    assert(step.distToPlayer>1700,'traversée de la zone réservée');
+    pos=step.pos;vel=step.vel;
+  }
+  assert(pos.z>0,'escorte en position arrière');
+});
+
+test('longueur de coque réelle après transmission du plan de vol', () => {
+  const size = (bp: typeof DESIGNS.fighter[number]) => computeShipMetrics(decodeShipCode(encodeShipCode(bp)));
+  const scout = size(DESIGNS.fighter[3]);
+  const heavy = size(DESIGNS.dreadnought[2]);
+  const flagship = size(DESIGNS.dreadnought[3]);
+  assert(Math.abs(scout.lengthMeters-6.3)<.01, 'microchasseur');
+  assert(heavy.lengthMeters>2200 && heavy.lengthMeters<2400,'méga-croiseur');
+  assert(Math.abs(flagship.lengthMeters-4200)<.01,'forteresse');
+  assert(flagship.camBack>flagship.lengthMeters && flagship.boundingRadius>2100,'caméra et ombres');
+});
+
 test('chaque modèle de série est éditable, connexe et stable après sauvegarde', () => {
   const layouts = new Set<string>();
   for (const list of Object.values(DESIGNS)) for (const ship of list) {
@@ -360,7 +402,7 @@ test('chaque modèle de série est éditable, connexe et stable après sauvegard
     assertEqual(encodeCloudShipCode(ship).length,130,'relais');
     layouts.add(JSON.stringify(ship.top));
   }
-  assertEqual(layouts.size,17,'silhouettes distinctes');
+  assertEqual(layouts.size,21,'silhouettes distinctes');
   assertEqual(encodeShipCode(decodeShipCode('0')),encodeShipCode(DESIGNS.fighter[0]),'ancien code');
 });
 

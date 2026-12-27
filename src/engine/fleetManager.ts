@@ -774,7 +774,8 @@ export function requiredHullPlan(id: ShipClassId): string | null {
 }
 
 export function hullLimit(id: ShipClassId) {
-  return SHIP_CLASSES[id].scaleRange[1];
+  // The last four sizes belong to the player's heavy yard, not the NPC spawn table.
+  return id === 'dreadnought' ? 25 : SHIP_CLASSES[id].scaleRange[1];
 }
 
 export function fitsHull(id: ShipClassId, bp: FleetShipEntry['blueprint']) {

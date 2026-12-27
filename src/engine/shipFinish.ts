@@ -1,0 +1,130 @@
+import { HullKit, type Section } from './hullKit';
+import { SHIP_CUBE_METERS, type CustomShipBlueprint } from './shipBlueprint';
+
+type Port = {x:number; y:number; z:number; radius:number};
+type Occupied = (ix:number,iy:number,iz:number) => boolean;
+
+// Attach hardware to the actual occupied cross sections. This runs once per
+// build and keeps the player's cutouts, split noses and asymmetric layouts.
+export function shipFinish(bp:CustomShipBlueprint, size:number, occupied:Occupied,
+  ports:Port[], simple:boolean) {
+  const shell=new HullKit(), light=new HullKit();
+  const cell=SHIP_CUBE_METERS/size, half=(size-1)/2;
+  const station=(i:number)=>(i-half)*cell;
+  const large=bp.scale>=6, giant=bp.scale>21;
+  const white=0xc6d1d6, dark=0x141d2a, alloy=0x526479, seal=0x070d16, brass=0xcb8951;
+  const paint=bp.primaryColor, stripe=bp.accentColor;
+  let lit=false;
+  // A segmented gimbal around the hot throat. Only faces visible from
+  // outside the bell are emitted. Gaps reveal the recessed metal liner.
+  for(const p of ports){
+    const r=p.radius, count=simple?8:16;
+    const ring=(angle:number,rad:number,z:number):[number,number,number] =>
+      [p.x+Math.cos(angle)*r*rad,p.y+Math.sin(angle)*r*rad,p.z+r*z];
+    for(let i=0;i<count;i++){
+      const a=i*Math.PI*2/count,b=a+Math.PI*1.78/count;
+      const z=1.145+(i%2?.022:0);
+      const f=ring(a,.436,z),g=ring(b,.436,z);
+      shell.face(ring(a,.465,.81),ring(b,.465,.81),g,f,i%4===0?brass:alloy);
+      shell.face(f,g,ring(b,.306,z),ring(a,.306,z),i%4===0?stripe:i%2?white:alloy);
+      shell.face(ring(a,.306,z),ring(b,.306,z),ring(b,.29,.98),ring(a,.29,.98),dark);
+    }
+    if(!simple) shell.lathe(p.x,p.y,[[p.z+r*1.072,.255*r],[p.z+r*1.095,.208*r],
+      [p.z+r*.925,r*.19]],[alloy,seal],20,.24);
+  }
+
+  for(const s of [-1,1]){
+    const sections:{z:number;x:number;low:number;high:number}[]=[];
+    for(let iz=0;iz<size;iz++){
+      for(let j=0;j<size/2;j++){
+        const ix=s<0?j:size-1-j;
+        let lo=-1,hi=-1;
+        for(let iy=0;iy<size;iy++){
+          if(!occupied(ix,iy,iz))continue;
+          if(hi<0)hi=iy;
+          lo=iy;
+        }
+        if(hi<0)continue;
+        sections.push({z:station(iz),x:Math.abs(station(ix))+cell*.4,
+          low:-station(lo)-cell*.45,high:-station(hi)+cell*.45});
+        break;
+      }
+    }
+    if(sections.length<4) continue;
+    if(large){
+      // Alternating hangar slots and broadside armour, each matched to its
+      // own slice. Longer ships have more decks rather than giant windows.
+      for(let i=1;i<sections.length-1;i++){
+        const {x,z,low,high}=sections[i], h=high-low, y=(low+high)*.5;
+        if(h<cell*.84 || x<cell) continue;
+        const w=cell*.45, a=s*(x-w*.25), b=s*(x+w*.57);
+        const bay=(i+(bp.detailSeed??0))%5===0;
+        shell.block(a,y,z,2*w,h*.84,cell*.964,bay?seal:dark);
+        for(const sign of [-1,1]){
+          const c=i%9===2||i%9===3?stripe:i%4===0?(bp.armorColor ?? '#526479'):paint;
+          shell.block(a,y+sign*h*.345,z,w*2.35,h*.31,cell*.91,c);
+          if(!simple) shell.block(b+s*.4*w,y+sign*h*.31,z,.17*w,h*.05,cell*.71,white);
+        }
+        if(bay) {
+          shell.block(b,y,z,w*.94,h*.36,cell*.84,seal);
+          for(const d of [-1,1]){
+            light.block(b+.5*s*w,y+d*h*.147,z,.035,h*.027,cell*.77,0x68ceff);
+            lit=true;
+          }
+        } else {
+          const decks=giant?3:1;
+          for(let d=0;d<decks;d++){
+            const mid=y+(d-(decks-1)*.5)*h*.11;
+            const n=giant?(simple?7:13):4, tx=s*(x+.795*w);
+            for(let k=0;k<n;k++){
+              if((i*3+k+d)%7===0)continue;
+              const za=z+cell*((k+.2)/n-.5),zb=za+cell*.52/n;
+              const dh=Math.min(h*.035,giant?.018:.034);
+              light.face([tx,mid-dh,za],[tx,mid+dh,za],[tx,mid+dh,zb],[tx,mid-dh,zb],
+                (i+k+d)%4 ? 0xffce8a : 0x89e2ff);
+              lit=true;
+            }
+          }
+        }
+      }
+    }
+    if(bp.finStyle<3 || bp.armorGreebles<2)continue;
+    // Swept vented saddles on fast hulls. On capitals these are terraced
+    // shoulders behind the bridge, with short, separate radiator stacks.
+    const maxX=Math.max(...sections.map(t=>t.x));
+    const ix=Math.round(half+s*maxX*(large?.48:.6)/cell);
+    const runs:Section[][]=[];
+    let run:Section[]=[];
+    for(let iz=Math.floor(size*.33); iz<size;iz++){
+      let iy=0;
+      while(iy<size && !occupied(ix,iy,iz)) iy++;
+      if(iy===size){run=[];continue;}
+      if(!run.length)runs.push(run);
+      const y=-station(iy)+cell*.45;
+      run.push([station(iz),cell*.79,y-cell*.72,y+cell*.44]);
+    }
+    const rail=runs.sort((a,b)=>b.length-a.length)[0];
+    if(!rail || rail.length<4 || Math.abs(station(ix))<cell*1.05)continue;
+    const x=station(ix);
+    rail[0][1]*=.28;rail[0][3]-=cell*.53;
+    rail[rail.length-1][1]*=.64;
+    shell.spine(x,rail,paint,.32,dark);
+    const [z,w,,y]=rail[rail.length-2];
+    shell.block(x,y,z,w*1.36,.1,cell*1.85,dark);
+    for(let j=0;j<5;j++)shell.block(x,y+.075,z+cell*(j-2)*.32,w*1.19,.078,cell*.14,j===0?stripe:alloy);
+    for(let j=1;j<rail.length-2;j++){
+      const [rz,rw,,ry]=rail[j];
+      shell.block(x+s*rw*.31,ry,rz,rw*.38,.063,cell*.94,j%5===1?white:stripe);
+    }
+    if(bp.finStyle>=6 && !large) {
+      const fx=Math.abs(x)+w*.67;
+      const lean=bp.finStyle>=11?1.54:.77;
+      const top=y+.73+bp.finStyle*.056;
+      shell.blade(s,[fx,y-.36,z-cell*1.9],[fx+lean,top,z+.1],1.53,.61,.135,(bp.armorColor ?? '#526479'),stripe,true);
+      shell.blade(s,[fx+lean*.8,top-.24,z-.1],[fx+lean,top+.036,z+.085],.74,.65,.107,stripe,white,true);
+      light.block(s*(fx+lean),top,z+.68,.052,.09,.16,s<0?0xff4431:0x58ffc7);
+      lit=true;
+    }
+  }
+  return {shell,lights:lit && bp.hullLights>0 ? light : undefined};
+}

@@ -1,5 +1,5 @@
 import type { ShipClassId } from './enemyShipGenerator';
-import { SHIP_PRESETS, cloneBlueprint, encodeShipCode, type CustomShipBlueprint } from './shipBlueprint';
+import { SHIP_PRESETS, cloneBlueprint, computeShipMetrics, encodeShipCode, type CustomShipBlueprint } from './shipBlueprint';
 
 // Half-beam at each station from bow to stern. B and C denote 11 and 12 cells.
 // A fork opens the bow, a notch separates the aft booms. Each profile is a real
@@ -35,7 +35,10 @@ function design(name: string, scale: number, beam: string, depth: number, seed: 
 }
 
 export const DESIGNS: Record<ShipClassId, readonly CustomShipBlueprint[]> = {
-  fighter: [SHIP_PRESETS.arrow, SHIP_PRESETS.delta, SHIP_PRESETS.catamaran],
+  fighter: [SHIP_PRESETS.arrow, SHIP_PRESETS.delta, SHIP_PRESETS.catamaran,
+    design('Moucheron',.5,'122233333444555677899865',3,0x4572,'CEDAD9 223454 FF5419',-4),
+    design('Martinet',.65,'455443333344456789BCB864',3,0x12cb,'34405A BDCDD5 39EAFF',3),
+  ],
   bomber: [
     design('Bélier',1.8,'233445566789ABBBA9887765',4,0x53b1,'8A949F 262B33 FF6F32',-4),
     design('Orage',2.1,'567776655555677899999888',5,0xb64c,'263446 9AAAB8 F8C14C',6),
@@ -63,6 +66,8 @@ export const DESIGNS: Record<ShipClassId, readonly CustomShipBlueprint[]> = {
   dreadnought: [
     design('Léviathan',18,'345566667777777778888877',7,0x7cb1,'202937 586677 FF5B42',-6),
     design('Citadelle',21,'677888887766666777888888',8,0xf5c2,'686259 26282E FFAD56',5),
+    design('Sidéral',23,'455555444445666789999877',5,0xa2d3,'C7D4D8 1B3041 EF5E23',9),
+    design('Béhémoth',25,'2334445556765556778AA998',7,0x63cf,'54637A 172331 FFB54C',-7),
   ],
 };
 
@@ -74,4 +79,16 @@ export function productionShip(chassis: ShipClassId, index = 0) {
 const codes = new Map(Object.values(DESIGNS).flat().map(bp => [encodeShipCode(bp), bp.presetName]));
 export function productionName(code: string) {
   return codes.get(code);
+}
+
+// Display the occupied hull, including shorter player designs. Cache only immutable yard models.
+const yardLengths = new WeakMap<CustomShipBlueprint,string>();
+export function yardLength(model: CustomShipBlueprint) {
+  let label = yardLengths.get(model);
+  if (!label) {
+    const m = computeShipMetrics(model).lengthMeters;
+    label = (m >= 1000 ? (m / 1000).toFixed(2) + ' km' : m.toFixed(1) + ' m').replace('.', ',');
+    yardLengths.set(model, label);
+  }
+  return label;
 }

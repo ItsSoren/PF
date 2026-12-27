@@ -1177,6 +1177,7 @@ export class SpaceEngine {
     this.combatWorld.setPvpEnabled(this.pvpEnabled);
     this.systemManager.setQualityMode(this.qualityMode, this.isMobile);
     this.combatWorld.setQualityMode(this.qualityMode);
+    this.combatWorld.capitalHull.configure(this.shipMetrics);
     this.combatWorld.setPixelRatio(pixelRatio);
     if (this.latestCargoSnapshot) {
       this.combatWorld.setPlayerCargo(this.latestCargoSnapshot);
@@ -1189,6 +1190,7 @@ export class SpaceEngine {
       maxAniso,
       this.isMobile,
     );
+    this.fleetEscorts.setLeader(this.shipBlueprint);
     this.fleetEscorts.setBehavior(this.escortBehavior);
     this.fleetEscorts.setDistance(this.escortDistanceM);
     this.scene.add(this.fleetEscorts.group);
@@ -1271,6 +1273,8 @@ export class SpaceEngine {
   public setInitialShipBlueprint(bp: CustomShipBlueprint): void {
     this.shipBlueprint = bp;
     this.shipMetrics = computeShipMetrics(bp);
+    this.fleetEscorts?.setLeader(bp);
+    this.combatWorld?.capitalHull.configure(this.shipMetrics);
     this.fitSunShadow();
     this.shipStats = computeShipStats(this.shipUpgrades, this.shipMetrics);
   }
@@ -1302,6 +1306,7 @@ export class SpaceEngine {
       : { x: rng.int(400, 412), y: rng.int(8, 14), z: rng.int(400, 412) };
     this.closestBody = null;
     this.inGasGiant = false;
+    this.fleetEscorts?.clearPatrol();
     this.systemManager.loadSystem(galaxy, sector, system);
     this.env.setGalaxyOffset(galaxy);
     this.applySystemLighting();
@@ -1317,6 +1322,7 @@ export class SpaceEngine {
 
     if (spawnPlanet) {
       this.placeShipAtPlanet(spawnPlanet, 'orbital-arrival', 28);
+      this.fleetEscorts?.startPatrol(this.shipLocalPos,this.shipQuat,this.camera.aspect);
     } else {
       this.floatingOrigin = createCoords(galaxy, sector, system);
       this.shipLocalPos.set(0, 0, 0);
@@ -2454,7 +2460,7 @@ export class SpaceEngine {
       _camOffset.copy(this.camera.position).sub(this.shipLocalPos);
       const curDist = _camOffset.length();
       const baseDist = Math.max(10, this.shipMetrics.camBack * 0.92);
-      this.photoDist = THREE.MathUtils.clamp(curDist > 6 ? curDist : baseDist, 7 * this.shipMetrics.scale, 140 * this.shipMetrics.scale);
+      this.photoDist = THREE.MathUtils.clamp(curDist > 6 ? curDist : baseDist, 7 * this.shipMetrics.scale, Math.max(140 * this.shipMetrics.scale,baseDist));
       _camOffset.applyQuaternion(invShip);
       const len = Math.max(0.001, _camOffset.length());
       this.photoYaw = Math.atan2(_camOffset.x, _camOffset.z) + 0.42;
@@ -2691,9 +2697,9 @@ export class SpaceEngine {
 
       const bloom = new UnrealBloomPass(
         new THREE.Vector2(Math.max(1, width >> bloomShift), Math.max(1, height >> bloomShift)),
-        .21,
-        .34,
-        1.16,
+        .15,
+        .18,
+        1.35,
       );
       composer.addPass(bloom);
       composer.addPass(new OutputPass());
@@ -3241,6 +3247,8 @@ export class SpaceEngine {
     this.leaveDeck();
     this.shipBlueprint = bp;
     this.shipMetrics = computeShipMetrics(bp);
+    this.fleetEscorts?.setLeader(bp);
+    this.combatWorld?.capitalHull.configure(this.shipMetrics);
     this.fitSunShadow();
     this.shipStats = computeShipStats(this.shipUpgrades, this.shipMetrics);
     this.combatWorld?.setStats(this.shipStats);
@@ -3320,7 +3328,7 @@ export class SpaceEngine {
   public startCruiserCall(spec: CallableCruiserSpec, chargeDurationSec?: number): boolean {
     if (this.cruiserCallState.phase === 'charging' || this.hyperspacePhase !== 'idle') return false;
     this.cruiserCallState = startCruiserCallState(spec, chargeDurationSec);
-    this.fleetEscorts?.updateBeacon(true, 0, this.shipLocalPos, this.shipQuat);
+    this.fleetEscorts?.updateBeacon(true, 0, this.shipLocalPos, this.shipQuat, !spec.isOwned);
     this.audio.startCruiserCallCharge(this.cruiserCallState.chargeDurationSec);
     this.markActive();
     this.publishTelemetry(true);
@@ -3407,7 +3415,7 @@ export class SpaceEngine {
         const p =
           this.cruiserCallState.elapsedSec /
           Math.max(1, this.cruiserCallState.chargeDurationSec);
-        this.fleetEscorts?.updateBeacon(true, p, this.shipLocalPos, this.shipQuat);
+        this.fleetEscorts?.updateBeacon(true, p, this.shipLocalPos, this.shipQuat, !this.cruiserCallState.target?.isOwned);
       }
 
       if (tick.justArrived && this.cruiserCallState.target) {
@@ -4153,6 +4161,7 @@ export class SpaceEngine {
         this.camera.lookAt(this.camLook);
       } else if (target.kind === 'galaxy' && target.galaxyRef) {
         const gRef = target.galaxyRef;
+        this.fleetEscorts?.clearPatrol();
         this.systemManager.loadSystem(gRef.galaxy, gRef.sector, gRef.system);
         this.env.setGalaxyOffset(gRef.galaxy);
         this.applySystemLighting();
@@ -4170,6 +4179,7 @@ export class SpaceEngine {
         }
       } else if (target.kind === 'star' && target.neighborRef) {
         // Load the neighboring star's full deterministic star system cleanly (zero-RAM GPU planet shaders)
+        this.fleetEscorts?.clearPatrol();
         this.systemManager.loadSystem(
           target.neighborRef.galaxy,
           target.neighborRef.sector,
@@ -4586,7 +4596,7 @@ export class SpaceEngine {
             ? 0.30
             : this.hyperspacePhase === 'charge'
               ? 0.22
-              : (0.185 + this.currentCruiseBlend * 0.045) * (0.76 + 0.24 * this.currentEclipseFactor) +
+              : (0.145 + this.currentCruiseBlend * 0.058) * (0.76 + 0.24 * this.currentEclipseFactor) +
                 this.reentryHeatLevel * 0.08;
         this.bloomPass.strength = THREE.MathUtils.damp(this.bloomPass.strength, targetStrength, 6, dt);
       }
@@ -5703,6 +5713,7 @@ export class SpaceEngine {
       }
       if (this.pendingCell && (this.cellDwell >= 0.42 || this.shipVel.lengthSq() < 1e22)) {
         this.pendingCell = '';
+        this.fleetEscorts?.clearPatrol();
         this.systemManager.loadSystem(
           this.floatingOrigin.galaxy,
           this.floatingOrigin.sector,
@@ -5873,7 +5884,10 @@ export class SpaceEngine {
         ? THREE.MathUtils.clamp((this.viewHeight - 440) / 610, 0.34, 1)
         : 1;
       backDist *= 1 + (1 - clearance) * 0.23;
-      upDist *= clearance;
+      // Keep the dorsal silhouette in view even with a short viewport. Aim
+      // farther down toward the hull instead of flattening the chase angle.
+      const rise = baseBack * (.085 + .07*(1-clearance));
+      upDist = upDist*clearance + rise;
       // In HUD-free exploration, swing the camera around the ship without
       // rotating the flight vector. Abort the orbit for combat or manual aim.
       const aiming = this.mouseFireLaser || this.keys.has('KeyG') || this.touchInput.fireLaser ||
@@ -5899,7 +5913,8 @@ export class SpaceEngine {
       // Look far ahead of the prow (scaled by ship length!) and elevated above the hull so the
       // spacecraft always sits cleanly in the lower third and NEVER obscures the center aiming reticle.
       const lookForward = Math.max(65, m.lengthMeters * 3.5);
-      const lookUp = (m.camLookUp + climbLift * 0.55) * clearance;
+      const lookUp = (m.camLookUp + climbLift * 0.55) * clearance
+        - rise * (lookForward / backDist) * .79;
       // Blend reciprocal focus distances so the bow stays in frame throughout the pan.
       const focus = 1 / ((1 - orbit) / lookForward + orbit / (backDist * 0.28));
       const lift = THREE.MathUtils.lerp(lookUp, backDist * 0.074, orbit);
@@ -6433,6 +6448,7 @@ export class SpaceEngine {
   public teleportToAlly(ally: RemotePilot): void {
     if (!this.systemManager) return;
     if (!ally.sameSystem && ally.hasCoords) {
+      this.fleetEscorts?.clearPatrol();
       this.systemManager.loadSystem(ally.galaxy, ally.sector, ally.system);
       this.env.setGalaxyOffset(ally.galaxy);
       this.applySystemLighting();

@@ -10,7 +10,7 @@
  */
 
 import * as THREE from 'three';
-import { buildAurora } from './aurora';
+import { buildFlagship, FLAGSHIP_METRES } from './flagship';
 import { buildCustomSpacecraft } from './customShipBuilder';
 import { SHIP_CLASSES, type ShipClassId } from './enemyShipGenerator';
 import {
@@ -18,7 +18,7 @@ import {
   type EscortBehavior,
   stepEscortKinematics,
 } from './fleetOps';
-import type { CustomShipBlueprint } from './shipBlueprint';
+import { getShipAxisScales, SHIP_CUBE_METERS, type CustomShipBlueprint } from './shipBlueprint';
 import type { SpacecraftAssembly } from './shipBuilder';
 import type { SpaceTextureSet } from './textures';
 
@@ -43,6 +43,7 @@ interface LiveEscortUnit {
   vel: THREE.Vector3;
   quat: THREE.Quaternion;
   isCruiserArrival: boolean;
+  hullClearanceM: number;
   arrivalProgress: number; // 0..1 while exiting hyperspace
   arrivalStartPos: THREE.Vector3;
   arrivalEndPos: THREE.Vector3;
@@ -63,7 +64,40 @@ function blueprintSignature(bp: CustomShipBlueprint): string {
   return JSON.stringify(bp);
 }
 
+function overhang(bp: CustomShipBlueprint) {
+  return Math.max(0, getShipAxisScales(bp.scale).sz * SHIP_CUBE_METERS * .63 - 235);
+}
+
 export class FleetEscortVisuals {
+  private leaderOverhang = 0;
+  private patrol?: SpacecraftAssembly;
+  private readonly patrolVelocity = new THREE.Vector3();
+
+  public setLeader(bp: CustomShipBlueprint) {
+    this.leaderOverhang = overhang(bp);
+  }
+
+  // Local world-space traffic, never parented to the camera. The patrol can be
+  // approached or left behind and hands off its actual geometry on a call.
+  public startPatrol(pos: THREE.Vector3, q: THREE.Quaternion, aspect: number) {
+    if (this.units.has('rebel-support-cruiser')) return;
+    const patrol = this.patrol ??= buildFlagship(this.isMobile);
+    const d = 3630 + this.leaderOverhang;
+    patrol.group.position.set(-d*Math.min(.31,aspect*.17),d*.185,-d).applyQuaternion(q).add(pos);
+    patrol.group.quaternion.copy(q).multiply(new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(.065,-1.03,-.44,'YXZ')));
+    this.patrolVelocity.set(0,0,-29).applyQuaternion(patrol.group.quaternion);
+    patrol.updateThrusters(.37,.1,0,{forward:.37,right:0,up:0,pitch:0,yaw:0,roll:0},0);
+    this.group.add(patrol.group);
+  }
+
+  public clearPatrol() {
+    if (!this.patrol) return;
+    this.group.remove(this.patrol.group);
+    this.patrol.dispose();
+    this.patrol = undefined;
+  }
+
   public readonly group = new THREE.Group();
   private readonly units = new Map<string, LiveEscortUnit>();
   private readonly seedInt: number;
@@ -331,6 +365,7 @@ export class FleetEscortVisuals {
       vel: vel.clone(),
       quat: quat.clone(),
       isCruiserArrival: false,
+      hullClearanceM: overhang(desc.blueprint),
       arrivalProgress: 1,
       arrivalStartPos: pos.clone(),
       arrivalEndPos: pos.clone(),
@@ -377,7 +412,7 @@ export class FleetEscortVisuals {
       }
       // Spawn cleanly in formation flanking the player
       const side = idx % 2 === 0 ? -1 : 1;
-      const dist = Math.max(120, this.distanceM * 0.85);
+      const dist = Math.max(120, this.distanceM * 0.85) + this.leaderOverhang + overhang(desc.blueprint);
       const spawnPos = playerPos
         .clone()
         .addScaledVector(_fwd, -dist * 0.7)
@@ -400,6 +435,7 @@ export class FleetEscortVisuals {
     progress01: number,
     playerPos: THREE.Vector3,
     playerQuat: THREE.Quaternion,
+    flagship = false,
   ): void {
     if (!active) {
       this.beaconVisible = false;
@@ -412,11 +448,12 @@ export class FleetEscortVisuals {
       _fwd.set(0, 0, -1).applyQuaternion(playerQuat).normalize();
       _right.set(1, 0, 0).applyQuaternion(playerQuat).normalize();
       _up.set(0, 1, 0).applyQuaternion(playerQuat).normalize();
-      this.beaconPos
-        .copy(playerPos)
-        .addScaledVector(_fwd, 520)
-        .addScaledVector(_right, 230)
-        .addScaledVector(_up, 55);
+      const range = (flagship ? FLAGSHIP_METRES*.96 : 520) + this.leaderOverhang;
+      this.beaconPos.copy(playerPos)
+        .addScaledVector(_fwd, range)
+        .addScaledVector(_right, range*(flagship ? .22 : .44))
+        .addScaledVector(_up, range*.12);
+      this.beaconGroup.scale.setScalar(flagship ? 5 : 1);
       this.beaconDir.copy(_fwd).negate(); // arrives toward the flank vector
       this.beaconVisible = true;
     }
@@ -475,7 +512,12 @@ export class FleetEscortVisuals {
       _fwd.set(0,0,-1).applyQuaternion(playerQuat);
       arrivalDir.copy(_right).multiplyScalar(-.91).addScaledVector(_fwd,-.42).normalize();
     }
-    const startPos = endPos.clone().addScaledVector(arrivalDir, -1100);
+    const clearance = spec.isOwned ? overhang(spec.blueprint) : FLAGSHIP_METRES*.63;
+    // The pilot may have flown past the beacon during the charge.
+    if (endPos.distanceTo(playerPos) < clearance + this.leaderOverhang + 220) {
+      endPos.set(0,0,-(clearance+this.leaderOverhang+820)).applyQuaternion(playerQuat).add(playerPos);
+    }
+    const startPos = endPos.clone().addScaledVector(arrivalDir, -1100-clearance*1.6);
     _lookMat.lookAt(_zero, arrivalDir, _worldUp);
     const arrivalQuat = new THREE.Quaternion().setFromRotationMatrix(_lookMat);
 
@@ -483,7 +525,12 @@ export class FleetEscortVisuals {
     if (this.units.has(spec.shipId)) {
       this.removeUnit(spec.shipId);
     }
-    const assembly = spec.isOwned ? this.buildAssembly(spec.blueprint, 0x71c9) : buildAurora();
+    const assembly = spec.isOwned ? this.buildAssembly(spec.blueprint, 0x71c9)
+      : this.patrol ?? buildFlagship(this.isMobile);
+    if (!spec.isOwned) {
+      this.patrol = undefined;
+      assembly.group.getObjectByName('Batteries et renforts')!.visible=true;
+    }
     assembly.group.position.copy(startPos);
     assembly.group.quaternion.copy(arrivalQuat);
     assembly.group.scale.set(0.75, 0.75, 4.2);
@@ -501,6 +548,7 @@ export class FleetEscortVisuals {
       vel: arrivalDir.clone().multiplyScalar(680),
       quat: arrivalQuat,
       isCruiserArrival: true,
+      hullClearanceM: clearance,
       arrivalProgress: 0,
       arrivalStartPos: startPos,
       arrivalEndPos: endPos,
@@ -509,6 +557,7 @@ export class FleetEscortVisuals {
     });
 
     // Launch shockwave + wake streak FX at the exit tear
+    this.arrivalFxGroup.scale.setScalar(spec.isOwned ? 1 : 4.2);
     this.arrivalFxGroup.position.copy(endPos);
     this.arrivalFxGroup.quaternion.copy(arrivalQuat);
     this.arrivalFxGroup.visible = true;
@@ -527,6 +576,16 @@ export class FleetEscortVisuals {
     playerVel: THREE.Vector3,
   ): void {
     this.elapsed += dt;
+    if (this.patrol) {
+      const patrol = this.patrol.group;
+      patrol.position.addScaledVector(this.patrolVelocity,dt);
+      const d2=patrol.position.distanceToSquared(playerPos);
+      if (d2>32000*32000) this.clearPatrol();
+      else {
+        const fittings=patrol.getObjectByName('Batteries et renforts');
+        if(fittings)fittings.visible=d2<12000*12000;
+      }
+    }
     const playerSpeed = playerVel.length();
     _fwd.set(0, 0, -1).applyQuaternion(playerQuat).normalize();
     _right.set(1, 0, 0).applyQuaternion(playerQuat).normalize();
@@ -595,6 +654,7 @@ export class FleetEscortVisuals {
         playerSpeed,
         behavior: this.behavior,
         distanceM: this.distanceM,
+        hullClearanceM: unit.hullClearanceM + this.leaderOverhang,
         slotIndex: slotIdx,
         isCapital: unit.isCapital,
         dt,
@@ -626,6 +686,10 @@ export class FleetEscortVisuals {
   }
 
   public shiftOrigin(ox: number, oy: number, oz: number): void {
+    if(this.patrol) {
+      const p=this.patrol.group.position;
+      p.x-=ox; p.y-=oy; p.z-=oz;
+    }
     for (const unit of this.units.values()) {
       unit.pos.x -= ox;
       unit.pos.y -= oy;
@@ -652,6 +716,7 @@ export class FleetEscortVisuals {
   }
 
   public dispose(): void {
+    this.clearPatrol();
     for (const unit of this.units.values()) {
       this.group.remove(unit.assembly.group);
       unit.assembly.dispose();

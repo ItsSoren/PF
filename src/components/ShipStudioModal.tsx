@@ -1052,7 +1052,7 @@ export function ShipStudioModal({
     scene.add(holder);
     shipHolderRef.current = holder;
 
-    const camera = new THREE.PerspectiveCamera(42, 16 / 9, 0.4, 3400);
+    const camera = new THREE.PerspectiveCamera(42, 16 / 9, 0.4, 26000);
     const textures = createSpaceTextures(3572294, maxAnisoRef.current);
     texturesRef.current = textures;
 
@@ -1174,7 +1174,7 @@ export function ShipStudioModal({
         setHardware({draft,blasterCount:asm.weaponHardpoints?.length ?? 0,turretCount:asm.turretGroups?.length ?? 0});
         const m = computeShipMetrics(draft);
         const diag = Math.hypot(m.widthMeters, m.heightMeters, m.lengthMeters);
-        orbitRef.current.dist = Math.max(10, Math.min(1100, Math.max(15.5, diag * 1.18)));
+        orbitRef.current.dist = Math.max(10, Math.min(12000, Math.max(15.5, diag * 1.48)));
         const deckObj = holder.parent?.getObjectByName('hangarDeck');
         if (deckObj) {
           const gScale = Math.max(1, Math.min(28, diag / 14));
@@ -1277,7 +1277,7 @@ export function ShipStudioModal({
   };
   const handleZoom = (delta: number) => {
     const step = delta * Math.max(1, orbitRef.current.dist / 22);
-    orbitRef.current.dist = Math.max(8, Math.min(1400, orbitRef.current.dist + step));
+    orbitRef.current.dist = Math.max(8, Math.min(16000, orbitRef.current.dist + step));
   };
 
   const applyDensityPreset = useCallback((level: number) => {

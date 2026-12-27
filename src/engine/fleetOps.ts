@@ -92,6 +92,7 @@ export interface EscortKinematicInput {
   distanceM: number;
   slotIndex: number;
   isCapital: boolean;
+  hullClearanceM?: number;
   dt: number;
 }
 
@@ -240,7 +241,7 @@ export function resolveCallableCruiser(
     ok: true,
     cruiser: {
       shipId: 'rebel-support-cruiser',
-      name: generated.displayName,
+      name: 'Astérion · 3,2 km',
       shipClass: 'cruiser',
       blueprint: generated.blueprint,
       subsystems: createFullSubsystems(),
@@ -364,7 +365,8 @@ export function stepEscortKinematics(input: EscortKinematicInput): EscortKinemat
   } = input;
 
   const dt = Math.max(0.001, Math.min(0.1, input.dt));
-  const targetDist = clampEscortDistance(input.distanceM) * (isCapital ? 1.35 : 1.0);
+  const targetDist = clampEscortDistance(input.distanceM) * (isCapital ? 1.35 : 1.0)
+    + Math.max(0, input.hullClearanceM ?? 0);
 
   const rx = playerPos.x - pos.x;
   const ry = playerPos.y - pos.y;
@@ -431,6 +433,32 @@ export function stepEscortKinematics(input: EscortKinematicInput): EscortKinemat
         desiredVelY = vel.y * 0.15;
         desiredVelZ = vel.z * 0.15;
       }
+    }
+  }
+
+  // A kilometre-scale hull must go around the leader when joining from
+  // ahead. Bleed radial speed before the turn and transfer it to the tangent.
+  const gap = input.hullClearanceM ?? 0;
+  if (gap>0 && distToPlayer>.01) {
+    const x=rx/distToPlayer,y=ry/distToPlayer,z=rz/distToPlayer;
+    const radial=x*desiredVelX+y*desiredVelY+z*desiredVelZ;
+    const allowed=(distToPlayer-gap)*.46;
+    if (radial>allowed) {
+      desiredVelX-=radial*x; desiredVelY-=radial*y; desiredVelZ-=radial*z;
+      if (behavior==='follow') {
+        let lateral=Math.hypot(desiredVelX,desiredVelY,desiredVelZ);
+        if(lateral<.05) {
+          const dot=playerRight.x*x+playerRight.y*y+playerRight.z*z;
+          desiredVelX=sideSign*(playerRight.x-dot*x);
+          desiredVelY=sideSign*(playerRight.y-dot*y);
+          desiredVelZ=sideSign*(playerRight.z-dot*z);
+          lateral=Math.hypot(desiredVelX,desiredVelY,desiredVelZ);
+        }
+        const k=Math.hypot(lateral,Math.max(0,radial-Math.max(0,allowed)))/Math.max(.05,lateral);
+        desiredVelX*=k; desiredVelY*=k; desiredVelZ*=k;
+      }
+      const closing=Math.max(-480-playerSpeed,allowed);
+      desiredVelX+=closing*x;desiredVelY+=closing*y;desiredVelZ+=closing*z;
     }
   }
 

@@ -17,6 +17,7 @@ import { BeltFragments } from './beltFragments';
 import { CombatTrails } from './combatTrails';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { SpaceAudio } from './audio';
+import { CapitalEnvelope } from './capitalEnvelope';
 import { buildAurora } from './aurora';
 import { buildCustomSpacecraft } from './customShipBuilder';
 import {
@@ -778,6 +779,9 @@ export class CombatWorld {
   private subsystems: ShipSubsystems = createFullSubsystems();
   private subsystemEffects: ComputedSubsystemEffects = computeSubsystemEffects(this.subsystems);
   private lastShipQuat = new THREE.Quaternion();
+  public readonly capitalHull = new CapitalEnvelope();
+  private readonly separation = new THREE.Vector3();
+  private readonly previousMissile = new THREE.Vector3();
   private subsystemHitSeq = 0;
   private lastSubsystemHitId: SubsystemId | null = null;
   private lastSubsystemHitNotice = '';
@@ -2479,7 +2483,7 @@ export class CombatWorld {
       );
       const cruiserPos = playerPos
         .clone()
-        .addScaledVector(fwd, cruiserDist)
+        .addScaledVector(fwd, cruiserDist + this.capitalHull.clearance)
         .addScaledVector(right, rng.range(-55, 55))
         .addScaledVector(up, rng.range(-20, 38));
       if (!this.isInsidePlanet(cruiserPos, planetCtx, 420)) {
@@ -2503,7 +2507,7 @@ export class CombatWorld {
     const spaceCount = 2;
     for (let i = 0; i < spaceCount; i++) {
       const spreadAngle = (i - (spaceCount - 1) * 0.5) * 0.34 + rng.range(-0.08, 0.08);
-      const dist = rng.range(260, 440);
+      const dist = this.capitalHull.clearance + rng.range(260, 440);
       const vert = rng.range(-48, 56);
       const pos = playerPos
         .clone()
@@ -2528,7 +2532,7 @@ export class CombatWorld {
     this.activeFormation = AI_FORMATIONS[beat%AI_FORMATIONS.length];
     const capital = (a:EnemyArch) => ['carrier','cruiser','destroyer','dreadnought'].includes(a);
     const target = ships[0];
-    const active = this.enemies.find(e => e.arch === target && e.hp>0 && e.pos.distanceToSquared(origin)<2400**2);
+    const active = this.enemies.find(e => e.arch === target && e.hp>0 && e.pos.distanceToSquared(origin)<(2400+clearance)**2);
     if (active) {
       this.setManualTarget(active.id);
       return true;
@@ -2536,7 +2540,7 @@ export class CombatWorld {
     let deployed = false;
     for (let i=0; i<ships.length; i++) {
       const arch=ships[i], heavy=capital(arch);
-      const near=this.enemies.filter(e => e.pos.distanceToSquared(origin)<2200**2 && e.hp>0);
+      const near=this.enemies.filter(e => e.pos.distanceToSquared(origin)<(2200+clearance)**2 && e.hp>0);
       if (near.length>=7 || this.enemies.length>=18 || (heavy && near.some(e=>e.isCapital))) break;
       const lane = i===0 ? 0 : i===1 ? -1 : 1;
       const point = new THREE.Vector3(flank*(lane*(beat%3===0 ? 130 : 94)+24),
@@ -2609,7 +2613,7 @@ export class CombatWorld {
       );
       const cPos = playerPos
         .clone()
-        .addScaledVector(fwd, capDist)
+        .addScaledVector(fwd, capDist + this.capitalHull.clearance)
         .addScaledVector(right, rng.range(-48, 48))
         .addScaledVector(up, rng.range(-18, 36));
       if (!this.isInsidePlanet(cPos, planetCtx, 360)) {
@@ -2642,7 +2646,7 @@ export class CombatWorld {
     const toAdd = Math.max(1, Math.min(3, 4 - existing));
     for (let i = 0; i < toAdd; i++) {
       const spread = (i - (toAdd - 1) * 0.5) * 0.34 + rng.range(-0.08, 0.08);
-      const dist = rng.range(185, 310);
+      const dist = this.capitalHull.clearance + rng.range(185, 310);
       const pos = playerPos
         .clone()
         .addScaledVector(fwd, Math.cos(spread) * dist)
@@ -2687,7 +2691,7 @@ export class CombatWorld {
 
     for (let i = 0; i < cappedCount; i++) {
       const ang = (i - (cappedCount - 1) * 0.5) * 0.42 + rng.range(-0.12, 0.12);
-      const horiz = rng.range(680, 1120);
+      const horiz = this.capitalHull.clearance + rng.range(680, 1120);
       const altOffset = rng.range(40, 210);
       const targetAlt = Math.max(220, playerAlt + altOffset);
       const dirFromCenter = upDir
@@ -3227,6 +3231,7 @@ export class CombatWorld {
     rng: DetRng,
     heading: THREE.Vector3,
   ): void {
+    if(this.capitalHull.clearance) playerPos=playerPos.clone().addScaledVector(heading,this.capitalHull.clearance);
     // Never spawn floating asteroids in low planetary orbit, atmospheres, or gas giants
     // unless the ship is actually inside a visible planetary ring or an open deep-space field.
     const allowAsteroids =
@@ -4333,6 +4338,7 @@ export class CombatWorld {
     } = params;
     this.carrierCapacity = Math.max(0, Math.min(MAX_ESCORT_FIGHTERS, fighterBayCapacity));
     this.lastShipQuat.copy(shipQuat);
+    if(this.capitalHull.clearance)this.capitalHull.align(shipQuat);
     this.elapsed += dt;
 
     // Decay HUD feedback timers
@@ -4530,7 +4536,7 @@ export class CombatWorld {
           chargeDir.lerp(assistOrigin, 0.72).normalize();
         }
       }
-      _v1.copy(shipPos).addScaledVector(_fwd, 5.2 * shipScale);
+      _v1.copy(shipPos).addScaledVector(_fwd, Math.max(5.2*shipScale,this.capitalHull.clearance+12));
       this.spawnBolt(
         _v1,
         chargeDir,
@@ -4707,7 +4713,7 @@ export class CombatWorld {
         const targetVec = _v4.copy(this.gimbalSmoothedPoint).sub(_v1);
         if (targetVec.lengthSq() > 1e-4) {
           targetVec.normalize();
-          boltDir.copy(_fwd).lerp(targetVec, 0.56).normalize();
+          boltDir.copy(_fwd).lerp(targetVec, this.capitalHull.clearance ? 1 : .56).normalize();
         }
       }
 
@@ -4814,7 +4820,7 @@ export class CombatWorld {
       const launchSide = this.missileAmmo % 2 === 0 ? 1 : -1;
       _v1
         .copy(shipPos)
-        .addScaledVector(_fwd, 5.4 * shipScale)
+        .addScaledVector(_fwd, Math.max(5.4*shipScale,this.capitalHull.clearance+12))
         .addScaledVector(_right, launchSide * 1.8 * shipScale)
         .addScaledVector(_up, -1.25 * shipScale);
       const locked = activeLock && this.lockProgress >= 0.92;
@@ -5270,16 +5276,21 @@ export class CombatWorld {
   public resolveShipCollisions(shipPos: THREE.Vector3, shipVel: THREE.Vector3, shipRadius: number): boolean {
     let hit = false;
     const checkObstacle = (obsPos: THREE.Vector3, obsRadius: number) => {
-      const minDist = obsRadius + shipRadius;
-      _v1.copy(shipPos).sub(obsPos);
-      const dSq = _v1.lengthSq();
-      if (dSq >= minDist * minDist) return;
-      const dist = Math.sqrt(Math.max(0.0001, dSq));
-      if (dist < 0.01) _v1.set(0, 1, 0);
-      else _v1.divideScalar(dist);
-
-      // Push ship cleanly outside obstacle surface
-      const overlap = minDist - dist;
+      let overlap: number;
+      if (this.capitalHull.clearance) {
+        if(!this.capitalHull.separation(shipPos,obsPos,obsRadius,this.separation))return;
+        overlap=this.separation.length();
+        _v1.copy(this.separation).normalize().negate();
+      } else {
+        const minDist = obsRadius + shipRadius;
+        _v1.copy(shipPos).sub(obsPos);
+        const dSq = _v1.lengthSq();
+        if (dSq >= minDist * minDist) return;
+        const dist = Math.sqrt(dSq);
+        if (dist < 0.01) _v1.set(0, 1, 0);
+        else _v1.divideScalar(dist);
+        overlap = minDist - dist;
+      }
       shipPos.addScaledVector(_v1, overlap + 0.5);
 
       // Reflect inward velocity along contact normal so ship bounces/slides cleanly instead of clipping inside
@@ -5440,7 +5451,7 @@ export class CombatWorld {
     inHyperspace: boolean,
   ): void {
     let activeShootersThisFrame = 0;
-    const aggroDist = this.threatLevel === 'pirate' ? 1650 : 1020;
+    const aggroDist = (this.threatLevel === 'pirate' ? 1650 : 1020) + this.capitalHull.clearance;
 
     for (let i = this.enemies.length - 1; i >= 0; i--) {
       const e = this.enemies[i];
@@ -5700,6 +5711,9 @@ export class CombatWorld {
       e.vel.lerp(desiredDir.multiplyScalar(targetSpeed), 1 - Math.exp(-turnRate * dt));
       e.pos.addScaledVector(e.vel, dt);
 
+      if(this.capitalHull.clearance && this.capitalHull.separation(shipPos,e.pos,e.radius+20,this.separation)){
+        e.pos.add(this.separation);
+      }
       // Keep clear of planet interior
       if (planetCtx.center && planetCtx.radiusMeters > 0) {
         const dCenter = e.pos.distanceTo(planetCtx.center);
@@ -5917,7 +5931,8 @@ export class CombatWorld {
         const closest = path.closestPointToPoint(shipPos, true, _v2);
         const largeHull = this.activePlayerShipClass === 'cruiser' || this.activePlayerShipClass === 'carrier' ||
           this.activePlayerShipClass === 'destroyer' || this.activePlayerShipClass === 'dreadnought';
-        const hit = closest.distanceToSquared(shipPos) <= (largeHull ? 32 : 12) ** 2;
+        const hit = this.capitalHull.clearance ? this.capitalHull.crosses(shipPos,path.start,path.end)
+          : closest.distanceToSquared(shipPos) <= (largeHull ? 32 : 12) ** 2;
         if (hit) {
           const braced = largeHull && this.shield > 0 && shipVel.lengthSq() < 65 ** 2;
           this.capitalNotice = braced ? 'Blindage stabilisé • impact réduit' : 'Impact du canon lourd';
@@ -6249,6 +6264,7 @@ export class CombatWorld {
       } else {
         // Enemy bolt vs player ship (swept check, passes exact impact direction for 3D hex shield ripple)
         if (
+          this.capitalHull.clearance ? this.capitalHull.crosses(shipPos,b.prevPos,b.pos) :
           this.segHitsSphere(
             b.prevPos.x,
             b.prevPos.y,
@@ -6411,7 +6427,9 @@ export class CombatWorld {
         }
       } else {
         if (
-          this.segHitsSphere(prevX, prevY, prevZ, m.pos.x, m.pos.y, m.pos.z, shipPos.x, shipPos.y, shipPos.z, 16)
+          this.capitalHull.clearance ?
+            this.capitalHull.crosses(shipPos,this.previousMissile.set(prevX,prevY,prevZ),m.pos) :
+            this.segHitsSphere(prevX, prevY, prevZ, m.pos.x, m.pos.y, m.pos.z, shipPos.x, shipPos.y, shipPos.z, 16)
         ) {
           this.spawnExplosion(m.pos, 24, 0xef4444, true);
           this.cameraShakeImpulse = Math.max(this.cameraShakeImpulse, 0.95);

@@ -180,6 +180,17 @@ export function getShipAxisScales(scale: number): ShipAxisScales {
   if (s <= 1.15) {
     return { sx: s, sy: s, sz: s };
   }
+  // The final four values of the existing six-bit scale field are heavy yards.
+  // Interpolate from the original hull envelope, including fractional previews.
+  if (s > 21) {
+    const base = getShipAxisScales(21);
+    const t = (s - 21) / 4;
+    return {
+      sx: base.sx + (132 - base.sx) * t,
+      sy: base.sy + (64 - base.sy) * t,
+      sz: base.sz + (4200 / SHIP_CUBE_METERS - base.sz) * t,
+    };
+  }
   const excess = s - 1.15;
   const sleekT = Math.min(
     1,
@@ -1666,6 +1677,7 @@ export interface CustomShipMetrics {
   widthMeters: number;
   heightMeters: number;
   lengthMeters: number;
+  hullOrigin?: {x:number;y:number;z:number};
   /** Physical metrics derived directly from sculpted shape, volume, inertia & scale. */
   massTons: number;
   inertiaFactor: number;
@@ -1846,6 +1858,11 @@ export function computeShipMetrics(bp: CustomShipBlueprint): CustomShipMetrics {
     widthMeters,
     heightMeters,
     lengthMeters,
+    hullOrigin: {
+      x:(minX+maxX+1-G)*cellX*.5,
+      y:(G-1-minY-maxY)*cellY*.5,
+      z:(minZ+maxZ+1-G)*cellZ*.5,
+    },
     massTons,
     inertiaFactor,
     slenderness,

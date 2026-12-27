@@ -2,6 +2,7 @@ import { detail as applySurface } from './surfaceDetail';
 import { HullKit } from './hullKit';
 import * as THREE from 'three';
 import { acquireAlloy } from './alloy';
+import { shipFinish } from './shipFinish';
 import { engineOptics } from './engineOptics';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
@@ -53,6 +54,7 @@ const CUSTOM_PLUME_VERT = /* glsl */ `
 #include <common>
 #include <logdepthbuf_pars_vertex>
 uniform vec2 uTurnBend;
+uniform vec2 uExtent;
 varying float vT;
 varying float vAngle;
 varying vec3 vViewPos;
@@ -64,9 +66,11 @@ void main() {
   vec3 bent = position;
   bent.x += uTurnBend.x * vT * vT;
   bent.y += uTurnBend.y * vT * vT;
-  vec4 mvPos = modelViewMatrix * vec4(bent, 1.0);
+  vec3 stretch = uExtent.xxy;
+  vec3 nozzle = vec3(length(instanceMatrix[0].xyz),length(instanceMatrix[1].xyz),length(instanceMatrix[2].xyz));
+  vec4 mvPos = modelViewMatrix * instanceMatrix * vec4(bent*stretch, 1.0);
   vViewPos = mvPos.xyz;
-  vViewNormal = normalize(normalMatrix * normal);
+  vViewNormal = normalize(normalMatrix * (normal/max(nozzle*stretch, vec3(.0001))));
   gl_Position = projectionMatrix * mvPos;
   #include <logdepthbuf_vertex>
 }
@@ -394,7 +398,7 @@ function buildSculptedAerospaceHull(
   const creaseCos = [0.96, 0.88, 0.74, 0.54][smoothLevel] ?? 0.74;
   const panelNorm = Math.max(0, Math.min(1, (bp.panelDetail ?? 5) / 7));
   // Scale plating by hull class, preserving the user's density control.
-  const tileMeters = (5.0 - panelNorm * 2.85) * (isCapitalOpt ? .66 : 1);
+  const tileMeters = (5.0 - panelNorm * 2.85) * (bp.scale > 21 ? .29 : isCapitalOpt ? .55 : .86);
 
   const sdf3 = new Float32Array(PAD * PAD * PAD);
   const sIdx = (x: number, y: number, z: number) => (y * PAD + z) * PAD + x;
@@ -1093,14 +1097,16 @@ export function buildCustomSpacecraft(
     aoMat.vertexColors = true;
     if (!aoMat.map) aoMat.map=alloy.map;
     if (!pbr) {
+      // The unbaked finish must retain diffuse contrast even without an environment cube.
+      aoMat.metalness = Math.min(.60,aoMat.metalness);
       aoMat.roughness = Math.min(.95, aoMat.roughness + wearNorm*.2);
-      if (!lightweight) applySurface(aoMat,'plate',.34+.48*panelNorm);
+      if (!lightweight) applySurface(aoMat,'plate',.46+.54*panelNorm);
     }
     aoMat.onBeforeCompile = shader => {
       shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>',`
         float edge=1.0-clamp(dot(normal,normalize(vViewPosition)),0.0,1.0);
         outgoingLight+=diffuseColor.rgb*vec3(.033,.048,.075)
-          +mix(vec3(.032,.077,.14),vec3(.24,.18,.11),clamp(normal.y*.5+.5,0.,1.))
+          +mix(vec3(.038,.108,.225),vec3(.32,.23,.145),clamp(normal.y*.5+.5,0.,1.))
            *edge*edge*edge*edge;
         #include <opaque_fragment>
       `);
@@ -1200,7 +1206,7 @@ export function buildCustomSpacecraft(
   const mainNozzleInnerGeo = trackProto(new THREE.CylinderGeometry(0.31, 0.25, 0.46, 14, 1, true));
   mainNozzleInnerGeo.rotateX(Math.PI / 2);
   const mainThermalRingGeo = trackProto(new THREE.TorusGeometry(0.27, 0.025, 7, 16));
-  const mainCoreDiscGeo = trackProto(new THREE.CircleGeometry(0.24, 12));
+  const mainCoreDiscGeo = trackProto(new THREE.CircleGeometry(0.208, 16));
 
   // Sub-thruster, pipe, tank, turret, radar & armor primitives
   const subBarrelGeo = trackProto(new THREE.CylinderGeometry(0.82, 1.0, 1.0, 10));
@@ -1713,6 +1719,7 @@ export function buildCustomSpacecraft(
         uTime: { value: 0 }, uPower: { value: 0.4 }, uCruise: { value: 0 },
         uColor: { value: thrusterColor.clone() }, uIsCore: { value: 0.0 },
         uTurnBend: { value: new THREE.Vector2(0, 0) },
+        uExtent: { value: new THREE.Vector2(1, .48) },
       },
     }),
   );
@@ -1728,6 +1735,7 @@ export function buildCustomSpacecraft(
         uTime: { value: 0 }, uPower: { value: 0.4 }, uCruise: { value: 0 },
         uColor: { value: thrusterColor.clone() }, uIsCore: { value: 1.0 },
         uTurnBend: { value: new THREE.Vector2(0, 0) },
+        uExtent: { value: new THREE.Vector2(1, .48) },
       },
     }),
   );
@@ -1739,7 +1747,13 @@ export function buildCustomSpacecraft(
   plumeOuterGeo.rotateX(Math.PI / 2);
   plumeOuterGeo.translate(0, 0, 0.5);
 
-  const plumeGroups: THREE.Group[] = [];
+  // Two static instance buffers per ship. Throttle only changes two uniforms.
+  const jets = new THREE.InstancedMesh(plumeOuterGeo,plumeOuterMat,mainEngineAnchors.length);
+  const cores = new THREE.InstancedMesh(plumeCoreGeo,plumeCoreMat,mainEngineAnchors.length);
+  const jetMatrix = new THREE.Matrix4();
+  let nozzleIndex = 0;
+  jets.renderOrder = cores.renderOrder = 3;
+  jets.name = 'Sillages'; cores.name = 'Chambres ioniques';
   const cowl=trackProto(new THREE.CylinderGeometry(.459,.483,.077,lightweight?12:24,1,true));
   cowl.rotateX(Math.PI/2);
   const lip=trackProto(new THREE.RingGeometry(.305,.362,lightweight?12:24));
@@ -1787,18 +1801,14 @@ export function buildCustomSpacecraft(
       stamp(buckets.bayStrip, mainThermalRingGeo, eng.x, eng.y, eng.z + 0.72 * r, 0, 0, 0, r * 1.18, r * 1.18, r);
     }
 
-    const pg = new THREE.Group();
-    pg.position.set(eng.x, eng.y, eng.z + 1.02 * r);
-    const outer = new THREE.Mesh(plumeOuterGeo, plumeOuterMat);
-    outer.scale.set(r * 1.12, r * 1.12, 3.6 * r);
-    const core = new THREE.Mesh(plumeCoreGeo, plumeCoreMat);
-    core.scale.set(r * 0.85, r * 0.85, 2.5 * r);
-    pg.add(outer, core);
-    bodyRoot.add(pg);
-    plumeGroups.push(pg);
+    const outlet = eng.z+1.092*r;
+    jets.setMatrixAt(nozzleIndex,jetMatrix.makeScale(.99*r,.99*r,3.35*r).setPosition(eng.x,eng.y,outlet));
+    cores.setMatrixAt(nozzleIndex,jetMatrix.makeScale(.76*r,.76*r,2.38*r).setPosition(eng.x,eng.y,outlet));
+    nozzleIndex++;
   }
+  bodyRoot.add(jets,cores);
   const optics = engineOptics(bodyRoot, mainEngineAnchors.map(eng => ({
-    x: eng.x, y: eng.y, z: eng.z + 1.22 * eng.radius, radius: 1.22 * eng.radius,
+    x: eng.x, y: eng.y, z: eng.z + 1.22 * eng.radius, radius: .91 * eng.radius,
   })), thrusterColor);
 
   // Secondary rear sub-thrusters (checked against AABB registry; throttled on capital hulls!)
@@ -2913,6 +2923,25 @@ export function buildCustomSpacecraft(
   attachMerged(buckets.tailBar, tailBarMat, 2);
   attachMerged(buckets.bayStrip, bayStripMat, 2);
 
+  // Additional vents, louvres and ceramic engine petals share a single finish.
+  const trim = shipFinish(bp,SHIP_GRID,isOcc,mainEngineAnchors,lightweight || isMobile);
+  const armour = trim.shell.mesh(trackMat(new THREE.MeshStandardMaterial({
+    vertexColors:true, map:alloy.map, roughness:.49, metalness:.39, emissive:0x04070c,
+  })), 'Cuirasses et déflecteurs');
+  if(!lightweight)applySurface(armour.material,'plate',.49);
+  armour.castShadow=allowShadows;
+  armour.receiveShadow=true;
+  mergedGeos.push(armour.geometry);
+  bodyRoot.add(armour);
+  if(trim.lights){
+    const windows = trim.lights.mesh(trackMat(new THREE.MeshBasicMaterial({
+      vertexColors:true,color:new THREE.Color(2.15,2.15,2.15),side:THREE.DoubleSide,
+    })), 'Feux et coursives');
+    windows.renderOrder=2;
+    mergedGeos.push(windows.geometry);
+    bodyRoot.add(windows);
+  }
+
   // One hard-surface batch for all fitted modules. Coordinates are in metres
   // on the root, never multiplied a second time by the ship's axis scales.
   if (bp.modules?.length) {
@@ -2975,9 +3004,8 @@ export function buildCustomSpacecraft(
 
       const powerLen = Math.max(0.36, 0.48 + thrustT * 2.55 + cruiseT * 2.85 - brakeFactor * 0.32);
       const flare = 0.96 + thrustT * 0.42 + cruiseT * 0.48;
-      for (let i = 0; i < plumeGroups.length; i++) {
-        plumeGroups[i].scale.set(flare, flare, powerLen);
-      }
+      plumeOuterMat.uniforms.uExtent.value.set(flare,powerLen);
+      plumeCoreMat.uniforms.uExtent.value.set(flare,powerLen);
 
       if (strobeSpriteMat) {
         const pulse = Math.pow(Math.max(0, Math.sin(elapsed * 3.8)), 10);
@@ -2991,6 +3019,7 @@ export function buildCustomSpacecraft(
       hull.ceramic.dispose();
       hull.accent.dispose();
       canopyGeos.forEach((g) => g.dispose());
+      jets.dispose(); cores.dispose();
       plumeCoreGeo.dispose();
       plumeOuterGeo.dispose();
       mergedGeos.forEach((g) => g.dispose());

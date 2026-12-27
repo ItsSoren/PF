@@ -17,7 +17,7 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import { DESIGNS } from '../engine/fleetDesigns';
+import { DESIGNS, yardLength } from '../engine/fleetDesigns';
 import { useEffect, useMemo, useState } from 'react';
 import { SHIP_CLASSES, type ShipClassId } from '../engine/enemyShipGenerator';
 import {
@@ -1136,7 +1136,7 @@ export function FleetManagementModal({
                           {offer.commandCost} PC
                         </span>
                         <span className="font-telemetry text-[11px] text-sky-200/60">
-                          {offer.lengthRangeLabel}
+                          {models[selected].scale > 21 ? 'Méga-croiseur · ' : 'Longueur · '}{yardLength(models[selected])}
                         </span>
                         {offer.isCarrier && (
                           <span className="font-telemetry text-[10.5px] text-emerald-300">
@@ -1153,7 +1153,9 @@ export function FleetManagementModal({
                               <path fill={model.primaryColor} d={model.top.map((v,k) => v ? `M${k%24} ${Math.floor(k/24)}h1v1h-1Z` : '').join('')}/>
                               <path fill={model.accentColor} d="M11 9h2v11h-2Z"/>
                             </svg>
-                            {model.presetName}
+                            <span className="text-left">{model.presetName}
+                              <span className="block text-[10px] tabular-nums text-sky-200/75">{yardLength(model)}</span>
+                            </span>
                           </button>
                         ))}
                       </div>
