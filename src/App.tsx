@@ -2127,6 +2127,7 @@ function AstraeaApp() {
       <FlightHud
         onBoard={openDeck}
         boardLabel={boardLabel}
+        aboard={!!interior}
         campaign={campaign}
         onMission={handleMission}
         telemetry={telemetry}

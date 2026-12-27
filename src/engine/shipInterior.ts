@@ -137,7 +137,7 @@ function buildDeck(parent:THREE.Group,lower:boolean){
     }
     box(0,.49,-6.8,3.9,.98,.91,ink);
     box(0,1.08,-6.8,4.13,.25,.83,steel);
-    box(0,1.25,-6.85,3.24,.42,.18,ink);
+    box(0,1.31,-6.45,3.24,.42,.18,ink);
     box(0,.62,-6.29,3.6,.025,.05,blue,true);
     screen(parent,0,3.12,3.67,2.9,.6)('PASSERELLE','01    /    COMMANDEMENT');
   }else{
@@ -212,8 +212,8 @@ export class ShipInterior extends DeckWalk {
     this.scene.add(key);
     this.service.position.y=-11;
     buildDeck(this.bridge,false);
-    this.panel=screen(this.bridge,0,1.26,-6.745,3.1,.39);
-    this.enginePanel=screen(this.service,0,.59,-12.91,2.83,.57);
+    this.panel=screen(this.bridge,0,1.32,-6.345,3.1,.39);
+    this.enginePanel=screen(this.service,0,.59,-12.91,2.46,.51);
     const {box,finish}=fittings(this.lift);
     box(0,-.13,14,3.6,.25,4.15,pewter);
     box(0,3.22,14,3.6,.25,4.15,steel);

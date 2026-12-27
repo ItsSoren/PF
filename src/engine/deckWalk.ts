@@ -2,7 +2,7 @@ export const stations = {
   bridge: { name:'Passerelle', z:-3, lower:false },
   lift: { name:'Ascenseur', z:14, lower:false },
   hangar: { name:'Hangar', z:1, lower:true },
-  reactor: { name:'Réacteur', z:-11, lower:true },
+  reactor: { name:'Réacteur', z:-9.35, lower:true },
 };
 export type Station = keyof typeof stations;
 const clamp = (x:number,a:number,b:number) => Math.max(a,Math.min(x,b));

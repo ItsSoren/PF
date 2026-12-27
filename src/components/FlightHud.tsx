@@ -90,6 +90,7 @@ const DESKTOP_WEAPONS: Array<{
 interface FlightHudProps extends OrdersProps {
   onBoard:()=>void;
   boardLabel:string;
+  aboard:boolean;
   telemetry: FlightTelemetry;
   viewportMode?: ViewportLayoutMode;
   zenMode: boolean;
@@ -223,7 +224,7 @@ function FlightHudInner({
   onTriggerHyperspace,
   onGoToLowOrbit,
   onResetOrigin,
-  onBoard, boardLabel,
+  onBoard, boardLabel, aboard,
   campaign, onMission,
   onOverlayOpenChange,
 }: FlightHudProps) {
@@ -3453,7 +3454,7 @@ function FlightHudInner({
       )}
 
       {/* Discreet recovery button when Cinema/Zen mode hides all HUD */}
-      {zenMode && !photoMode && (
+      {zenMode && !photoMode && !aboard && (
         <button
           type="button"
           {...tapProps(onToggleZen)}
