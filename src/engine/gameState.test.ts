@@ -102,10 +102,12 @@ import {
   UNIFIED_SHIP_CODE_REGEX,
 } from './shipBlueprint';
 import * as THREE from 'three';
+import { FlightDeck } from './flightDeck';
 import type { MapSnapshot } from './types';
 import {
   computeComfortVignetteIntensity,
   computeSeatedHorizonRotation,
+  createEmptyXrFlightInput,
   createXrControllerPrevState,
   DEFAULT_VR_COMFORT_SETTINGS,
   mapXrGamepadsToFlightInput,
@@ -2364,6 +2366,69 @@ test('rétablit le paquet v3 PvP/combat par défaut et harmonise la regex shipCo
   assertEqual(decoded.fireSeq, 17, 'fireSeq préservé');
   assertEqual(decoded.hitSlot, 4, 'hitSlot préservé');
   assertEqual(decoded.hitDmg, 35, 'hitDmg préservé');
+});
+
+test('VR · précision, descente et retour au neutre après un virage fin',()=>{
+  const prev=createXrControllerPrevState();
+  const keys=(pressed:boolean)=>[{}, {}, {},{pressed}];
+  const left={handedness:'left',gamepad:{axes:[0,0],buttons:keys(true)}};
+  const right={handedness:'right',gamepad:{axes:[0,0,.92,0],buttons:keys(true)}};
+  const sample=()=>mapXrGamepadsToFlightInput([left,right],prev,{snapTurn:true},.1);
+  const a=sample();
+  assert(a.precision && a.vertical===-1 && !a.recenter,'deux clics indépendants');
+  assert(a.yaw<-.7 && !a.snapTurnRad,'visée continue');
+  right.gamepad.buttons=left.gamepad.buttons=keys(false);
+  assert(!sample().snapTurnRad,'pas de cran en relâchant R3');
+  right.gamepad.axes[2]=0;sample();right.gamepad.axes[2]=.96;
+  assert(sample().snapTurnRad<0,'cran réarmé au neutre');
+});
+
+test('VR · rayon après recentrage, verrouillage des gâchettes et manches physiques',()=>{
+  const before=Object.getOwnPropertyDescriptor(globalThis,'document');
+  if(!before)Object.defineProperty(globalThis,'document',{configurable:true,value:{
+    createElement:()=>({getContext:()=>({fillText(){},fillRect(){}})})
+  }});
+  const deck=new FlightDeck();
+  try{
+    const origin=new THREE.Vector3(.05,1.3,-.08);
+    const yaw=.73,up=new THREE.Vector3(0,1,0);
+    const pose=(p:THREE.Vector3,q=new THREE.Quaternion())=>({transform:{
+      position:p.clone().applyAxisAngle(up,-yaw).add(origin),
+      orientation:new THREE.Quaternion().setFromAxisAngle(up,-yaw).multiply(q)
+    }});
+    const grip={},ray={};
+    const right={handedness:'right',gripSpace:grip,targetRaySpace:ray,
+      gamepad:{buttons:[{value:0},{value:0}]}};
+    const start=new THREE.Vector3(.19,-.17,-.1);
+    const aim=(x:number,y:number,z:number)=>pose(start,new THREE.Quaternion().setFromUnitVectors(
+      new THREE.Vector3(0,0,-1),new THREE.Vector3(x,y,z).sub(start).normalize()));
+    let pointing=aim(-.235,-.293,-.451);
+    let hand=pose(start),lost=false;
+    const frame={session:{inputSources:[right]},getPose:(s:unknown)=>lost?null:s===grip?hand:pointing} as unknown as XRFrame;
+    const prev=createXrControllerPrevState();
+    const tick=(trigger:number,squeeze=0)=>{
+      right.gamepad.buttons[0].value=trigger;right.gamepad.buttons[1].value=squeeze;
+      const i=mapXrGamepadsToFlightInput([right],prev,{snapTurn:false},.014,createEmptyXrFlightInput());
+      deck.update(frame,{} as XRReferenceSpace,origin,i,undefined,10,0,yaw);
+      return i;
+    };
+    const a=tick(1);assert(a.cycleTarget&&!a.fireLaser,'rayon sur cible');
+    pointing=aim(.19,-.17,-1);const b=tick(1);
+    assert(!b.cycleTarget&&!b.fireLaser,'pas de tir parasite en sortant du panneau');
+    lost=true;tick(1);lost=false;assert(!tick(1).fireLaser,'perte du suivi');
+    tick(0);assert(tick(1).fireLaser,'tir après relâchement');
+    tick(0);hand=pose(new THREE.Vector3(.32,-.275,-.29));
+    assert(!tick(0,1).fireMissile,'la prise du manche ne lance pas de missile');
+    hand=pose(new THREE.Vector3(.42,-.275,-.22));
+    const turn=tick(0,1);assert(turn.yaw<0 && turn.pitch>0,'manche droit');
+    assertEqual(tick(0).yaw,0,'retour au neutre');
+    hand=pose(new THREE.Vector3(-.047,-.293,-.451));
+    assert(tick(1).fireMissile && !tick(1).fireMissile,'touche missile en contact direct');
+    deck.reset();assert(!tick(1).fireLaser,'sécurité après recentrage');
+  }finally{
+    deck.dispose();
+    if(!before)Reflect.deleteProperty(globalThis,'document');
+  }
 });
 
 // 29. Prompt 26 — WebXR seated cockpit controls, snap turn & anti-motion-sickness comfort

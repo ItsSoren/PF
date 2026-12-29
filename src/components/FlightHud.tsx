@@ -1,3 +1,4 @@
+import { CockpitPreview } from './CockpitPreview';
 import { CampaignBoard, type OrdersProps } from './CampaignBoard';
 import { MISSIONS, ORDERS, stages, reward } from '../engine/campaign';
 import { Bridge } from './Bridge';
@@ -3182,8 +3183,12 @@ function FlightHudInner({
                                 </div>
 
                                 <p className="text-[10px] leading-snug text-sky-200/55">
-                                  Manettes : stick gauche poussée/dérive, stick droit visée, gâchettes boost &amp; tir, poignées frein &amp; missile.
+                                  Stick gauche pour voler, droit pour viser. Maintiens le stick droit enfoncé pour les manœuvres fines à 35 m/s maximum.
+                                  <br/>X pour monter, clic du stick gauche pour descendre, Y pour recentrer le siège.
+                                  <br/>A change de cible, B change d’arme. Gâchette gauche pour accélérer, droite pour tirer. Poignée gauche pour freiner, droite pour lancer un missile.
+                                  <br/>Saisis un manche avec la poignée ou pointe une touche avec la manette et appuie sur la gâchette. Les écrans latéraux changent de page.
                                 </p>
+                                {!xrActive && <CockpitPreview telemetry={telemetry} />}
                               </div>
                             )}
                           </>

@@ -724,6 +724,11 @@ export class SpaceEngine {
   private vrComfortSettings: VrComfortSettings = loadVrComfortSettings();
   private xrPrevShipVisible = true;
   private xrInitialFramesPending = 0;
+  private xrTargetWorld = new THREE.Vector3();
+  private xrViewerQuat = new THREE.Quaternion();
+  private xrInputsArmed = false;
+  private xrResetSeat = () => this.recenterWebXrSeat();
+  private xrReference: XRReferenceSpace | null = null;
   private xrSeatHeadOffset = new THREE.Vector3(0, 0, 0);
   private xrYawRecenterRad = 0;
   private xrStabilizedRigQuat = new THREE.Quaternion();
@@ -2271,18 +2276,13 @@ export class SpaceEngine {
 
   public recenterWebXrSeat(): void {
     if (!this.xrSessionActive) return;
-    if (
-      Number.isFinite(this.camera.position.x) &&
-      Number.isFinite(this.camera.position.y) &&
-      Number.isFinite(this.camera.position.z)
-    ) {
-      this.xrSeatHeadOffset.copy(this.camera.position);
-    }
-    _xrHeadEuler.setFromQuaternion(this.camera.quaternion, 'YXZ');
-    if (Number.isFinite(_xrHeadEuler.y)) {
-      this.xrYawRecenterRad = -_xrHeadEuler.y;
-    }
-    this.xrInitialFramesPending = 0;
+    // The local XR camera is rewritten during rendering. Sample the centre
+    // of the eyes on the next tracked frame instead of reading a stale eye.
+    this.xrInitialFramesPending=1;
+    this.xrInputsArmed=false;
+    this.flightDeck?.reset();
+    this.angVel.set(0,0,0);
+    this.queuedMissileFire=false;
     this.markActive();
   }
 
@@ -2329,7 +2329,8 @@ export class SpaceEngine {
       this.combatWorld?.setAutoPursuitActive(false);
       this.xrSessionActive = true;
       this.xrStatusLabel = 'Session VR active (cockpit assis)';
-      this.xrInitialFramesPending = 2;
+      this.xrInitialFramesPending = 1;
+      this.xrInputsArmed=false;
       this.xrSeatHeadOffset.set(0, 0, 0);
       this.xrYawRecenterRad = 0;
       this.xrStabilizedRigQuat.copy(this.shipQuat);
@@ -2367,6 +2368,8 @@ export class SpaceEngine {
       this.renderer.xr.enabled = true;
       this.renderer.xr.setReferenceSpaceType('local');
       await this.renderer.xr.setSession(session);
+      this.xrReference=this.renderer.xr.getReferenceSpace();
+      this.xrReference?.addEventListener('reset',this.xrResetSeat);
       this.renderer.setAnimationLoop((time, xrFrame) => this.tickXr(time, xrFrame));
       this.markActive();
       this.publishTelemetry(true);
@@ -2396,6 +2399,8 @@ export class SpaceEngine {
       this.xrSession.removeEventListener('end', this.handleXrSessionEnd);
       this.xrSession = null;
     }
+    this.xrReference?.removeEventListener('reset',this.xrResetSeat);
+    this.xrReference=null;
     const wasActive = this.xrSessionActive;
     this.xrSessionActive = false;
     this.xrFlightInput = createEmptyXrFlightInput();
@@ -4237,6 +4242,25 @@ export class SpaceEngine {
     this.elapsed += dt;
 
     if (this.xrSession) {
+      const space=this.renderer.xr?.getReferenceSpace();
+      const pose=_xrFrame && space ? _xrFrame.getViewerPose(space) : null;
+      if(!pose || this.xrSession.visibilityState!=='visible'){
+        if(this.xrInputsArmed){
+          this.xrInputsArmed=false;
+          this.flightDeck?.reset();
+          this.angVel.set(0,0,0);
+          this.queuedMissileFire=false;
+        }
+        return;
+      }
+      if(this.xrInitialFramesPending){
+        const {position:p,orientation:q}=pose.transform;
+        this.xrSeatHeadOffset.set(p.x,p.y,p.z);
+        _xrHeadEuler.setFromQuaternion(this.xrViewerQuat.set(q.x,q.y,q.z,q.w),'YXZ');
+        this.xrYawRecenterRad=-_xrHeadEuler.y;
+        this.xrInitialFramesPending=0;
+        this.xrStabilizedRigQuat.copy(this.shipQuat);
+      }
       mapXrGamepadsToFlightInput(
         this.xrSession.inputSources,
         this.xrControllerPrevState,
@@ -4244,14 +4268,20 @@ export class SpaceEngine {
         dt,
         this.xrFlightInput,
       );
-      const space = this.renderer.xr?.getReferenceSpace();
-      if (_xrFrame && space && this.vrComfortSettings.cockpitFrame && !this.xrInitialFramesPending) {
+      // A held trigger or squeeze at session start/resume is not a new order.
+      if(!this.xrInputsArmed){
+        const i=this.xrFlightInput;
+        this.xrInputsArmed=!i.fireLaser&&!i.boost&&!i.brake&&!this.xrControllerPrevState.prevFireMissile;
+        i.fireLaser=i.boost=i.brake=i.fireMissile=i.cycleWeapon=i.cycleTarget=false;
+        i.snapTurnRad=0;
+      }
+      if (_xrFrame && space && this.vrComfortSettings.cockpitFrame && this.xrInputsArmed && !this.xrFlightInput.recenter) {
         this.flightDeck?.update(_xrFrame, space, this.xrSeatHeadOffset, this.xrFlightInput,
           this.lastCombatTelemetry, now, this.shipVel.length(),this.xrYawRecenterRad);
       }
       if (this.xrFlightInput.recenter) {
-        this.flightDeck?.reset();
         this.recenterWebXrSeat();
+        this.xrFlightInput=createEmptyXrFlightInput();
       }
       if (this.xrFlightInput.cycleTarget) {
         this.cycleEnemyTarget();
@@ -4314,6 +4344,13 @@ export class SpaceEngine {
       this.renderer.info.reset();
     }
 
+    // Respawns and ship changes can replace the exterior while in the headset.
+    this.ship.group.visible=false;
+    if(this.flightDeck && this.vrComfortSettings.cockpitFrame){
+      const lock=this.lastCombatTelemetry?.lockTargetId;
+      const found=lock && this.combatWorld?.findTargetPosition(lock,this.xrTargetWorld);
+      this.flightDeck.track(found?this.xrTargetWorld:null,!!this.lastCombatTelemetry?.lockedOn);
+    }
     // Stereo WebXR requires direct renderer.render (EffectComposer is bypassed during VR).
     this.renderer.render(this.scene, this.camera);
     const t4 = performance.now();
@@ -4347,13 +4384,6 @@ export class SpaceEngine {
       _xrRigQuatTarget,
     );
     this.xrStabilizedRigQuat.copy(_xrRigQuatTarget);
-
-    if (this.xrInitialFramesPending > 0) {
-      this.xrInitialFramesPending -= 1;
-      if (this.xrInitialFramesPending === 0) {
-        this.recenterWebXrSeat();
-      }
-    }
 
     _xrSeatOffsetWorld.copy(this.xrSeatHeadOffset).applyQuaternion(_xrRigQuatTarget);
     this.xrRig.position.copy(_xrCockpitAnchor).sub(_xrSeatOffsetWorld);
@@ -4790,6 +4820,7 @@ export class SpaceEngine {
     const xrPitch = this.xrSessionActive ? this.xrFlightInput.pitch : 0;
 
     const xr=this.xrSessionActive;
+    const precision=xr && this.xrFlightInput.precision;
     const fwd = xr ? xrFwd : THREE.MathUtils.clamp(keyFwd + this.touchInput.moveY + xrFwd, -1, 1);
     const right = xr ? xrRight : THREE.MathUtils.clamp(keyRight + this.touchInput.moveX + xrRight, -1, 1);
     const up = xr ? xrUp : THREE.MathUtils.clamp(keyUp + this.touchInput.vertical + xrUp, -1, 1);
@@ -4798,9 +4829,9 @@ export class SpaceEngine {
     const brake = xr ? xrBrake : (!!this.interior && !this.interior.simulation) || this.keys.has('KeyX') || this.touchInput.brake || xrBrake;
     this.brakeActive = brake;
 
-    const shiftCruise = xr ? xrBoost :
+    const shiftCruise = xr ? xrBoost && !precision :
       this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.touchInput.boost || xrBoost;
-    const fastModeActive = (xr ? xrBoost && fwd>.1 : this.speedMode === 'fast' || this.cruiseToggle || shiftCruise) && !brake;
+    const fastModeActive = (xr ? shiftCruise && fwd>.1 : this.speedMode === 'fast' || this.cruiseToggle || shiftCruise) && !brake;
     const cruiseActive = fastModeActive;
 
     let pYaw = 0;
@@ -4816,12 +4847,12 @@ export class SpaceEngine {
     }
 
     // Significantly calmer, progressive touch steering gain for surgical control
-    const yawInput = xr ? xrYaw*.72 : THREE.MathUtils.clamp(
+    const yawInput = xr ? xrYaw*(precision?.22:.72) : THREE.MathUtils.clamp(
       this.dragYawInput * 8.2 + pYaw * 0.78 + this.touchInput.steerYaw * 0.56 + (!this.interior && this.gyroEnabled ? this.gyroYaw * 0.72 : 0) + xrYaw * 0.92,
       -1.25,
       1.25,
     );
-    const pitchInput = xr ? xrPitch*.63 : THREE.MathUtils.clamp(
+    const pitchInput = xr ? xrPitch*(precision?.20:.63) : THREE.MathUtils.clamp(
       this.dragPitchInput * 8.2 + pPitch * 0.72 + this.touchInput.steerPitch * 0.50 + (!this.interior && this.gyroEnabled ? this.gyroPitch * 0.68 : 0) + xrPitch * 0.88,
       -1.25,
       1.25,
@@ -5055,8 +5086,8 @@ export class SpaceEngine {
       const pwrTurnMult = this.combatWorld?.getPowerEngineMultipliers().turnMult ?? 1;
       const angRate = (cruiseActive ? 0.98 : 1.48) * this.shipStats.turnMult * subTurnMult * pwrTurnMult;
       const rollRate = 1.32 * this.shipStats.turnMult * subTurnMult * pwrTurnMult;
-      const pitchLambda = Math.abs(pitchInput) < 0.02 ? 12.5 : 10.5;
-      const yawLambda = Math.abs(yawInput) < 0.02 ? 12.5 : 10.5;
+      const pitchLambda = Math.abs(pitchInput) < 0.02 ? (xr?24:12.5) : 10.5;
+      const yawLambda = Math.abs(yawInput) < 0.02 ? (xr?24:12.5) : 10.5;
       this.angVel.x = THREE.MathUtils.damp(this.angVel.x, pitchInput * angRate, pitchLambda, dt);
       this.angVel.y = THREE.MathUtils.damp(this.angVel.y, yawInput * angRate, yawLambda, dt);
       this.angVel.z = THREE.MathUtils.damp(this.angVel.z, xr ? 0 : roll * rollRate - yawInput * 0.14, 7.6, dt);
@@ -5450,7 +5481,7 @@ export class SpaceEngine {
             safeApproachCap,
           )
         : slowFlightCap;
-      const targetStickSpeed = Math.min(rawStickSpeed, stickCap,xr ? maxSpeed : Infinity);
+      const targetStickSpeed = Math.min(precision ? 35*stickMoveMag : rawStickSpeed, stickCap,xr ? maxSpeed : Infinity);
 
       if (stickMoveMag > 0.001) {
         const invMag = 1 / Math.max(0.0001,stickNorm);

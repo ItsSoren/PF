@@ -121,6 +121,7 @@ export function createXrControllerPrevState(): XrControllerPrevState {
 }
 
 export interface XrFlightInput {
+  precision: boolean;
   moveX: number;
   moveY: number;
   vertical: number;
@@ -139,6 +140,7 @@ export interface XrFlightInput {
 
 export function createEmptyXrFlightInput(): XrFlightInput {
   return {
+    precision: false,
     moveX: 0,
     moveY: 0,
     vertical: 0,
@@ -194,7 +196,7 @@ function isBtnPressed(
 /**
  * Maps WebXR controller gamepads into cockpit flight & combat controls.
  * - Left stick: throttle/strafe (push up = forward)
- * - Left trigger: boost · Left grip: brake · Left X: ascend · Left Y / stick click: recenter seat
+ * - Left trigger: boost · Left grip: brake · Left X: ascend · Left Y: recenter seat · stick click: descend
  * - Right stick: pitch & yaw (or 30° comfort snap-turn when enabled)
  * - Right trigger: fire laser · Right grip: fire missile · Right A/B: cycle target/weapon
  */
@@ -205,6 +207,7 @@ export function mapXrGamepadsToFlightInput(
   dt: number,
   out: XrFlightInput = createEmptyXrFlightInput(),
 ): XrFlightInput {
+  out.precision = false;
   out.moveX = 0;
   out.moveY = 0;
   out.vertical = 0;
@@ -248,6 +251,7 @@ export function mapXrGamepadsToFlightInput(
   let rawCycleWeapon = false;
   let rawRecenter = false;
   let snapDir = 0;
+  let stickX=0;
 
   if (leftPad) {
     const stick = readStickAxes(leftPad, deadzone);
@@ -258,13 +262,16 @@ export function mapXrGamepadsToFlightInput(
     if (isBtnPressed(leftPad, 4, 0.5)) {
       out.vertical = 1;
     }
-    rawRecenter = isBtnPressed(leftPad, 5, 0.5) || isBtnPressed(leftPad, 3, 0.6);
+    if(isBtnPressed(leftPad,3,.6))out.vertical-=1;
+    rawRecenter = isBtnPressed(leftPad, 5, 0.5);
   }
 
   if (rightPad) {
     const stick = readStickAxes(rightPad, deadzone);
     out.pitch = -stick.y;
-    if (opts.snapTurn) {
+    stickX=stick.x;
+    out.precision=isBtnPressed(rightPad,3,.6);
+    if (opts.snapTurn && !out.precision) {
       if (stick.x > 0.55) snapDir = -1;
       else if (stick.x < -0.55) snapDir = 1;
     } else {
@@ -284,7 +291,8 @@ export function mapXrGamepadsToFlightInput(
     }
   }
   // A held stick must not keep rotating the entire ship. Rearm near neutral.
-  if (!opts.snapTurn || !rightPad || Math.abs(readStickAxes(rightPad, deadzone).x)<.28) prevState.prevSnapDir=0;
+  if (!opts.snapTurn || !rightPad || Math.abs(stickX)<.28) prevState.prevSnapDir=0;
+  else if(out.precision)prevState.prevSnapDir=stickX>0?-1:1;
   else if (snapDir) prevState.prevSnapDir=snapDir;
 
   out.fireMissile = rawMissile && !prevState.prevFireMissile;
@@ -310,7 +318,7 @@ export function mapXrGamepadsToFlightInput(
     out.brake ||
     out.cycleWeapon ||
     out.cycleTarget ||
-    out.recenter;
+    out.recenter || out.precision;
 
   return out;
 }
@@ -421,43 +429,20 @@ export function createVrCockpitRigFrame(accentHex = 0x38bdf8): VrCockpitFrameRig
   const geos: THREE.BufferGeometry[] = [];
   const mats: THREE.Material[] = [];
 
-  const frameMat = new THREE.MeshStandardMaterial({
-    color: 0x161f2c,
-    roughness: 0.64,
-    metalness: 0.58,
-  });
-  const trimMat = new THREE.MeshStandardMaterial({
-    color: 0x0f1722,
-    roughness: 0.5,
-    metalness: 0.45,
-  });
-  const glowMat = new THREE.MeshStandardMaterial({
-    color: accentHex,
-    emissive: accentHex,
-    emissiveIntensity: 0.55,
-    roughness: 0.35,
-    metalness: 0.1,
-  });
-  mats.push(frameMat, trimMat, glowMat);
-
-  const addBox = (
-    w: number,
-    h: number,
-    d: number,
-    x: number,
-    y: number,
-    z: number,
-    rx: number,
-    ry: number,
-    rz: number,
-    mat: THREE.Material,
-  ) => {
-    const geo = new THREE.BoxGeometry(w, h, d);
-    geos.push(geo);
-    const mesh = new THREE.Mesh(geo, mat);
-    mesh.position.set(x, y, z);
-    mesh.rotation.set(rx, ry, rz);
-    group.add(mesh);
+  const body=new HullKit(), marks=new HullKit();
+  const frameMat=0x304257, trimMat=0x0f1722, glowMat=accentHex;
+  // Bake all fixed fittings into the same two opaque batches for both eyes.
+  const box=new THREE.BoxGeometry();
+  const addBox=(w:number,h:number,d:number,x:number,y:number,z:number,
+    rx:number,ry:number,rz:number,mat:number)=>{
+    const kit=mat===glowMat?marks:body;
+    const rot=new THREE.Euler(rx,ry,rz,'YXZ');
+    const point=(i:number):[number,number,number]=>{
+      const v=new THREE.Vector3().fromBufferAttribute(box.attributes.position,box.index!.getX(i));
+      v.multiply(new THREE.Vector3(w,h,d)).applyEuler(rot);
+      return [v.x+x,v.y+y,v.z+z];
+    };
+    for(let i=0;i<36;i+=6)kit.face(point(i),point(i+1),point(i+4),point(i+2),mat);
   };
 
   // Lower glare-shield console bar + subtle horizon indicator strip (never occludes forward center view)
@@ -466,7 +451,7 @@ export function createVrCockpitRigFrame(accentHex = 0x38bdf8): VrCockpitFrameRig
 
   // Left & right angled canopy A-pillars (high peripheral anchors)
   for (const side of [-1, 1] as const) {
-    addBox(0.036, 0.86, 0.055, side * 0.56, 0.14, -0.52, -0.44, 0, side * 0.22, frameMat);
+    addBox(0.036, 0.86, 0.055, side * 0.56, 0.14, -0.52, 0.44, 0, side * 0.22, frameMat);
     // Lateral canopy sill rails
     addBox(0.042, 0.05, 0.88, side * 0.58, -0.26, -0.26, 0, 0, 0, frameMat);
     // Armrest HOTAS side bolsters
@@ -477,7 +462,7 @@ export function createVrCockpitRigFrame(accentHex = 0x38bdf8): VrCockpitFrameRig
 
   // A continuous coaming under the instruments, receding footwell and
   // recessed switch guards. Metres in the pilot's seat frame.
-  const body=new HullKit(), marks=new HullKit();
+
   const graphite=0x182637, alloy=0x52667c, rubber=0x080f19;
   body.spine(0,[[-1.24,.34,-.76,-.44],[-.72,.5,-.83,-.345],[-.46,.32,-.8,-.35],[-.39,.26,-.77,-.39]],graphite,.2,rubber);
   body.block(0,-.224,-.606,.59,.19,.055,rubber);
@@ -499,6 +484,25 @@ export function createVrCockpitRigFrame(accentHex = 0x38bdf8): VrCockpitFrameRig
     body.block(.57*s,.22,-.1,.045,.58,.085,graphite);
     marks.block(.544*s,.22,-.1,.004,.21,.012,0x58abdb);
   }
+  addBox(.96,.036,.08,0,.53,-.34,.18,0,0,frameMat);
+  for(const s of [-1,1]){
+    // Recessed instrument cowls, thumb guards and amber index stripes.
+    const yaw=-s*.70;
+    const rim=(u:number,v:number,w:number,h:number,d:number,color:number)=>{
+      const p=new THREE.Vector3(u,v,-.009).applyEuler(new THREE.Euler(-.25,yaw,0,'YXZ'));
+      addBox(w,h,d,.398*s+p.x,-.175+p.y,-.464+p.z,-.25,yaw,0,color);
+    };
+    for(const edge of [-1,1]){
+      rim(0,.098*edge,.25,.012,.038,alloy);
+      rim(.12*edge,0,.009,.19,.027,graphite);
+    }
+    for(let j=0;j<3;j++)rim(s*(.087-j*.014),.098,.008,.006,.04,0xffa535);
+    addBox(.012,.83,.013,.539*s,.14,-.502,.44,0,s*.22,alloy);
+    for(let j=0;j<5;j++){
+      addBox(.009,.051,.056,s*(.092+.091*j),-.296,-.458,-.56,0,0,graphite);
+    }
+  }
+  box.dispose();
   const tub=body.mesh(detail(new THREE.MeshStandardMaterial({vertexColors:true,metalness:.28,
     roughness:.74,emissive:0x080e17}),'plate',.38),'Cockpit');
   const legends=marks.mesh(new THREE.MeshBasicMaterial({vertexColors:true,toneMapped:false}),'Repères');
@@ -506,8 +510,6 @@ export function createVrCockpitRigFrame(accentHex = 0x38bdf8): VrCockpitFrameRig
     group.add(mesh);geos.push(mesh.geometry);mats.push(mesh.material);
   }
 
-  // Overhead canopy arch bar
-  addBox(0.92, 0.036, 0.055, 0, 0.55, -0.28, 0.18, 0, 0, frameMat);
 
   return {
     group,
@@ -529,7 +531,8 @@ const VR_VIGNETTE_VERT = /* glsl */ `
 varying vec2 vUv;
 void main() {
   vUv = uv;
-  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  // Fill each eye's viewport, independently of headset FOV and IPD.
+  gl_Position = vec4(position.xy,0.,1.);
 }
 `;
 
@@ -554,7 +557,7 @@ void main() {
 `;
 
 export function createVrComfortVignetteMesh(): VrComfortVignette {
-  const geo = new THREE.PlaneGeometry(2.4, 2.4);
+  const geo = new THREE.PlaneGeometry(2, 2);
   const mat = new THREE.ShaderMaterial({
     vertexShader: VR_VIGNETTE_VERT,
     fragmentShader: VR_VIGNETTE_FRAG,
