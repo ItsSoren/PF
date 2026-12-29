@@ -713,6 +713,78 @@ export class SpaceEngine {
   private interior: ShipInterior | null = null;
   private interiorExit?: () => void;
   private capitalHull = false;
+  public requestVrCruiser?:()=>string;
+  private xrBridge?:ShipInterior;
+  private xrWalking=false;
+  private xrWalkTurn=0;
+  private xrWalkRequest=false;
+  private readonly xrWalkInput=createEmptyXrFlightInput();
+  private readonly xrWalkQuat=new THREE.Quaternion();
+
+  private clearXrBridge(){
+    this.xrWalking=this.xrWalkRequest=false;
+    this.xrWalkTurn=0;
+    this.xrBridge?.scene.removeFromParent();
+    this.xrBridge?.dispose();
+    this.xrBridge=undefined;
+    if(this.vrCockpitFrame)this.vrCockpitFrame.aft.visible=true;
+  }
+
+  private updateVrWalk(pose:XRViewerPose,dt:number){
+    const deck=this.xrBridge;
+    if(!deck)return;
+    const input=this.xrFlightInput;
+    if(this.xrWalkRequest){
+      this.xrWalkRequest=false;
+      this.xrWalking=true;
+      this.autoAlignActive=this.autoCruiseToTargetActive=this.autoPursuitActive=this.cruiseToggle=false;
+      this.combatWorld?.setAutoPursuitActive(false);
+      this.angVel.set(0,0,0);
+      this.queuedMissileFire=false;
+      this.flightDeck?.reset();
+      this.xrInputsArmed=false;
+    }
+    if(!this.xrWalking)return;
+    if(input.cycleWeapon||this.combatWorld?.isDestroyed()){
+      this.xrWalking=false;
+      this.xrWalkTurn=0;
+      deck.stop();
+      this.recenterWebXrSeat();
+    }else if(this.xrInputsArmed){
+      if(input.cycleTarget)deck.useLift();
+      this.xrWalkTurn+=input.snapTurnRad+input.yaw*1.35*dt;
+      const q=pose.transform.orientation;
+      _xrHeadEuler.setFromQuaternion(this.xrViewerQuat.set(q.x,q.y,q.z,q.w),'YXZ');
+      deck.setVrMotion(input.moveX,input.moveY,this.xrWalkTurn+this.xrYawRecenterRad+_xrHeadEuler.y);
+    }else deck.stop();
+    // Never pass walking axes or buttons to propulsion, gunnery or ship rotation.
+    Object.assign(input,this.xrWalkInput);
+    input.brake=true;
+  }
+
+  private placeVrBridge(dt:number){
+    if(!this.xrRig||!this.vrCockpitFrame)return;
+    if(!this.capitalHull||!this.vrComfortSettings.cockpitFrame){
+      if(this.xrBridge)this.clearXrBridge();
+      return;
+    }
+    if(!this.xrBridge){
+      const deck=this.xrBridge=new ShipInterior(false,true,false);
+      // The XR scene already supplies the sun and fill lights.
+      for(const child of [...deck.scene.children])if(child instanceof THREE.Light)deck.scene.remove(child);
+      deck.addVrSigns();
+      deck.z=-4.5;
+      this.xrRig.add(deck.scene);
+      this.vrCockpitFrame.aft.visible=false;
+    }
+    const deck=this.xrBridge;
+    if(!this.xrWalking){
+      deck.lower=false;deck.travel=0;deck.x=0;deck.z=-4.5;deck.stop();
+    }
+    deck.update(dt,1,this.lastCombatTelemetry??null,this.systemManager.currentSpec.name);
+    deck.scene.rotation.y=-this.xrYawRecenterRad-this.xrWalkTurn;
+    deck.scene.position.copy(deck.camera.position).negate().applyQuaternion(deck.scene.quaternion).add(this.xrSeatHeadOffset);
+  }
   private vista?: THREE.PerspectiveCamera;
   private flightDeck?: FlightDeck;
   private vrCockpitFrame: VrCockpitFrameRig | null = null;
@@ -2361,6 +2433,16 @@ export class SpaceEngine {
       if (!this.flightDeck && this.vrCockpitFrame) {
         this.flightDeck = new FlightDeck();
         this.flightDeck.onPursuit = () => this.toggleAutoPursuit();
+      this.flightDeck.onCruiser=()=>{
+        if(this.transferState.active||this.hyperspacePhase!=='idle')return 'TRANSFERT INDISPONIBLE';
+        return this.requestVrCruiser?.()??'FLOTTE INDISPONIBLE';
+      };
+      this.flightDeck.onWalk=()=>{
+        if(!this.xrBridge)return 'PONTS · VAISSEAU CAPITAL REQUIS';
+        if(this.transferState.active||this.hyperspacePhase!=='idle'||this.combatWorld?.isDestroyed())return 'ACCÈS BLOQUÉ';
+        this.xrWalkRequest=true;
+        return '';
+      };
         this.vrCockpitFrame.group.add(this.flightDeck.group);
       }
       this.camera.near = 0.045;
@@ -2401,6 +2483,7 @@ export class SpaceEngine {
     }
     this.xrReference?.removeEventListener('reset',this.xrResetSeat);
     this.xrReference=null;
+    this.clearXrBridge();
     const wasActive = this.xrSessionActive;
     this.xrSessionActive = false;
     this.xrFlightInput = createEmptyXrFlightInput();
@@ -4264,18 +4347,20 @@ export class SpaceEngine {
       mapXrGamepadsToFlightInput(
         this.xrSession.inputSources,
         this.xrControllerPrevState,
-        { snapTurn: this.vrComfortSettings.snapTurn, snapAngleDeg: 30, deadzone: 0.16 },
+        { snapTurn: this.xrWalking || this.vrComfortSettings.snapTurn, snapAngleDeg: 30, deadzone: 0.16 },
         dt,
         this.xrFlightInput,
       );
       // A held trigger or squeeze at session start/resume is not a new order.
       if(!this.xrInputsArmed){
         const i=this.xrFlightInput;
-        this.xrInputsArmed=!i.fireLaser&&!i.boost&&!i.brake&&!this.xrControllerPrevState.prevFireMissile;
+        this.xrInputsArmed=!i.fireLaser&&!i.boost&&!i.brake&&!this.xrControllerPrevState.prevFireMissile&&
+          Math.abs(i.moveX)+Math.abs(i.moveY)+Math.abs(i.pitch)+Math.abs(i.yaw)+Math.abs(i.vertical)<.08;
+        i.moveX=i.moveY=i.pitch=i.yaw=i.vertical=0;
         i.fireLaser=i.boost=i.brake=i.fireMissile=i.cycleWeapon=i.cycleTarget=false;
         i.snapTurnRad=0;
       }
-      if (_xrFrame && space && this.vrComfortSettings.cockpitFrame && this.xrInputsArmed && !this.xrFlightInput.recenter) {
+      if (!this.xrWalking && _xrFrame && space && this.vrComfortSettings.cockpitFrame && this.xrInputsArmed && !this.xrFlightInput.recenter) {
         this.flightDeck?.update(_xrFrame, space, this.xrSeatHeadOffset, this.xrFlightInput,
           this.lastCombatTelemetry, now, this.shipVel.length(),this.xrYawRecenterRad);
       }
@@ -4283,6 +4368,7 @@ export class SpaceEngine {
         this.recenterWebXrSeat();
         this.xrFlightInput=createEmptyXrFlightInput();
       }
+      this.updateVrWalk(pose,dt);
       if (this.xrFlightInput.cycleTarget) {
         this.cycleEnemyTarget();
       }
@@ -4385,6 +4471,8 @@ export class SpaceEngine {
     );
     this.xrStabilizedRigQuat.copy(_xrRigQuatTarget);
 
+    if(this.xrWalking)_xrRigQuatTarget.multiply(this.xrWalkQuat.setFromAxisAngle(_xrSnapAxis,this.xrWalkTurn));
+    this.placeVrBridge(dt);
     _xrSeatOffsetWorld.copy(this.xrSeatHeadOffset).applyQuaternion(_xrRigQuatTarget);
     this.xrRig.position.copy(_xrCockpitAnchor).sub(_xrSeatOffsetWorld);
     this.xrRig.quaternion.copy(_xrRigQuatTarget);
@@ -4395,7 +4483,7 @@ export class SpaceEngine {
     if (this.vrCockpitFrame) {
       this.vrCockpitFrame.group.position.copy(this.xrSeatHeadOffset);
       this.vrCockpitFrame.group.rotation.y=-this.xrYawRecenterRad;
-      this.vrCockpitFrame.group.visible = this.vrComfortSettings.cockpitFrame;
+      this.vrCockpitFrame.group.visible = !this.xrWalking && this.vrComfortSettings.cockpitFrame;
     }
 
     if (this.vrVignette) {
@@ -6788,6 +6876,7 @@ export class SpaceEngine {
     this.unbindEvents();
     this.interiorExit = undefined;
     this.leaveDeck();
+    this.clearXrBridge();
     this.flightDeck?.dispose();
     this.vrCockpitFrame?.dispose();
     this.vrVignette?.dispose();

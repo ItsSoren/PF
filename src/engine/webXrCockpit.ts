@@ -413,6 +413,7 @@ export function computeSeatedHorizonRotation(
 }
 
 export interface VrCockpitFrameRig {
+  aft: THREE.Group;
   group: THREE.Group;
   dispose: () => void;
 }
@@ -498,21 +499,59 @@ export function createVrCockpitRigFrame(accentHex = 0x38bdf8): VrCockpitFrameRig
     }
     for(let j=0;j<3;j++)rim(s*(.087-j*.014),.098,.008,.006,.04,0xffa535);
     addBox(.012,.83,.013,.539*s,.14,-.502,.44,0,s*.22,alloy);
-    for(let j=0;j<5;j++){
-      addBox(.009,.051,.056,s*(.092+.091*j),-.296,-.458,-.56,0,0,graphite);
+    // Raised shoulder rails, padded harness and seat sides.
+    body.block(.25*s,-.39,.075,.08,.54,.24,graphite);
+    body.block(.195*s,-.345,.147,.06,.47,.045,rubber);
+    body.block(.195*s,-.24,.115,.045,.072,.026,alloy);
+    marks.block(.195*s,-.24,.099,.037,.014,.006,0xff9348);
+    body.block(.54*s,.53,.19,.075,.055,1.04,alloy);
+    marks.block(.522*s,.499,.19,.009,.006,.93,0x68dff6);
+  }
+  body.block(0,-.415,.20,.46,.54,.125,rubber);
+  body.block(0,-.63,0,.51,.12,.52,graphite);
+  body.block(0,-.91,0,.45,.5,.46,rubber);
+  body.block(0,-1.16,-.1,1.34,.08,1.7,graphite);
+  body.block(0,.565,.24,1.18,.05,.97,graphite);
+  box.dispose();
+  // Compact hulls have a pressure bulkhead. Capital hulls open onto the bridge.
+  const aft=new THREE.Group(), shell=new HullKit(), strips=new HullKit();
+  group.add(aft);
+  shell.block(0,-.32,1.58,1.64,1.92,.1,graphite);
+  shell.block(0,.60,1.12,1.64,.12,1.11,graphite);
+  shell.block(0,-1.16,1.1,1.64,.1,1.12,rubber);
+  for(const s of [-1,1]){
+    shell.block(.74*s,-.31,.86,.14,1.91,1.56,graphite);
+    shell.block(.683*s,-.69,-.27,.13,.98,.84,graphite);
+    shell.block(.206*s,-.34,1.48,.402,1.62,.09,alloy);
+    shell.block(.206*s,-.34,1.417,.36,1.54,.05,graphite);
+    shell.block(.469*s,-.34,1.41,.102,1.81,.22,rubber);
+    strips.block(.467*s,.11,1.294,.026,.64,.012,0x71ddff);
+    strips.block(.205*s,-.12,1.382,.36,.027,.02,0xffab45);
+    for(let i=0;i<5;i++){
+      const z=.2+i*.298;
+      shell.block(.63*s,-.31,z,.108,1.78,.056,alloy);
+      shell.block(0,.524,z,1.34,.064,.058,rubber);
+      strips.block(.59*s,.37,z,.036,.154,.064,0x96edff);
+      strips.block(.59*s,-.99,z,.036,.045,.064,0xff9738);
+      shell.block(.566*s,-.43,z,.08,.34,.244,rubber);
+      for(let j=0;j<6;j++)shell.block(.52*s,-.32-j*.045,z,.018,.018,.20,alloy);
     }
   }
-  box.dispose();
+  for(const mesh of [shell.mesh(new THREE.MeshStandardMaterial({vertexColors:true,metalness:.28,roughness:.65,emissive:0x0b121e}),'Cloison'),
+    strips.mesh(new THREE.MeshBasicMaterial({vertexColors:true,toneMapped:false}),'Balises')]){
+    aft.add(mesh);geos.push(mesh.geometry);mats.push(mesh.material);
+  }
+  aft.position.y=-.065;
   const tub=body.mesh(detail(new THREE.MeshStandardMaterial({vertexColors:true,metalness:.28,
     roughness:.74,emissive:0x080e17}),'plate',.38),'Cockpit');
   const legends=marks.mesh(new THREE.MeshBasicMaterial({vertexColors:true,toneMapped:false}),'Repères');
   for(const mesh of [tub,legends]){
-    group.add(mesh);geos.push(mesh.geometry);mats.push(mesh.material);
+    mesh.position.y=-.065;group.add(mesh);geos.push(mesh.geometry);mats.push(mesh.material);
   }
 
 
   return {
-    group,
+    group, aft,
     dispose: () => {
       for (const g of geos) g.dispose();
       for (const m of mats) m.dispose();

@@ -2368,6 +2368,21 @@ test('rétablit le paquet v3 PvP/combat par défaut et harmonise la regex shipCo
   assertEqual(decoded.hitDmg, 35, 'hitDmg préservé');
 });
 
+test('VR · marche orientée par le casque et accès aux deux ponts',()=>{
+  const deck=new DeckWalk(true);
+  deck.z=-4.5;
+  deck.setVrMotion(0,1,Math.PI);
+  for(let i=0;i<230;i++)deck.step(.05);
+  assert(deck.station==='lift' && deck.useLift(),'ascenseur arrière accessible');
+  for(let i=0;i<10;i++)deck.step(.05);
+  deck.setVrMotion(0,1,0);
+  for(let i=0;i<170;i++)deck.step(.05);
+  assertEqual(deck.station,'hangar','hangar accessible');
+  for(let i=0;i<148;i++)deck.step(.05);
+  assertEqual(deck.station,'reactor','réacteur accessible');
+  assertEqual(deck.eye,-11+1.66,'pas de balancement VR');
+});
+
 test('VR · précision, descente et retour au neutre après un virage fin',()=>{
   const prev=createXrControllerPrevState();
   const keys=(pressed:boolean)=>[{}, {}, {},{pressed}];
@@ -2402,7 +2417,7 @@ test('VR · rayon après recentrage, verrouillage des gâchettes et manches phys
     const start=new THREE.Vector3(.19,-.17,-.1);
     const aim=(x:number,y:number,z:number)=>pose(start,new THREE.Quaternion().setFromUnitVectors(
       new THREE.Vector3(0,0,-1),new THREE.Vector3(x,y,z).sub(start).normalize()));
-    let pointing=aim(-.235,-.293,-.451);
+    let pointing=aim(-.047,-.358,-.451);
     let hand=pose(start),lost=false;
     const frame={session:{inputSources:[right]},getPose:(s:unknown)=>lost?null:s===grip?hand:pointing} as unknown as XRFrame;
     const prev=createXrControllerPrevState();
@@ -2422,8 +2437,13 @@ test('VR · rayon après recentrage, verrouillage des gâchettes et manches phys
     hand=pose(new THREE.Vector3(.42,-.275,-.22));
     const turn=tick(0,1);assert(turn.yaw<0 && turn.pitch>0,'manche droit');
     assertEqual(tick(0).yaw,0,'retour au neutre');
-    hand=pose(new THREE.Vector3(-.047,-.293,-.451));
+    hand=pose(new THREE.Vector3(.464,-.361,-.291));
     assert(tick(1).fireMissile && !tick(1).fireMissile,'touche missile en contact direct');
+    tick(0);hand=pose(new THREE.Vector3(-.406,-.361,-.365));
+    assert(tick(1).boost,'pupitre gauche');
+    tick(0);hand=pose(new THREE.Vector3(.406,-.361,-.365));
+    let swaps=0;deck.onCruiser=()=>{swaps++;return 'TRANSFERT';};
+    tick(1);tick(1);assertEqual(swaps,1,'pupitre droit sans répétition');
     deck.reset();assert(!tick(1).fireLaser,'sécurité après recentrage');
   }finally{
     deck.dispose();

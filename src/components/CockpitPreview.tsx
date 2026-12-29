@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
+import { ShipInterior } from '../engine/shipInterior';
 import { FlightDeck } from '../engine/flightDeck';
 import { createVrCockpitRigFrame } from '../engine/webXrCockpit';
 import type { FlightTelemetry } from '../engine/types';
 
-export function CockpitPreview({telemetry}:{telemetry:FlightTelemetry}) {
+export function CockpitPreview({telemetry,capital}:{telemetry:FlightTelemetry;capital:boolean}) {
   const [snapshot,setSnapshot]=useState<FlightTelemetry|null>(null);
   const dialog=useRef<HTMLDialogElement>(null);
   const canvas=useRef<HTMLCanvasElement>(null);
@@ -25,11 +26,20 @@ export function CockpitPreview({telemetry}:{telemetry:FlightTelemetry}) {
     frame.group.visible=true;
     frame.group.add(deck.group);
     deck.preview(snapshot);
+    const bridge=capital?new ShipInterior(false,true,false):undefined;
+    if(bridge){
+      frame.aft.visible=false;
+      bridge.addVrSigns();
+      bridge.z=-4.5;
+      bridge.update(0,1,snapshot.combat??null,'Passerelle');
+      bridge.scene.position.copy(bridge.camera.position).negate();
+      scene.add(bridge.scene);
+    }
     const light=new THREE.DirectionalLight(0xffdfbd,3.2);
     light.position.set(-2,3,1);
     scene.add(frame.group,light,new THREE.HemisphereLight(0xbeeaff,0x5979ba,1.8));
     const camera=new THREE.PerspectiveCamera(76,1,.025,90);
-    let yaw=0,pitch=-.29;
+    let yaw=0,pitch=-.38;
     const render=()=>{
       camera.rotation.set(pitch,yaw,0,'YXZ');
       renderer.render(scene,camera);
@@ -51,21 +61,22 @@ export function CockpitPreview({telemetry}:{telemetry:FlightTelemetry}) {
     };
     view.onpointermove=e=>{
       if(!view.hasPointerCapture(e.pointerId))return;
-      yaw=THREE.MathUtils.clamp(yaw+(e.clientX-x)*.004,-1.3,1.3);
-      pitch=THREE.MathUtils.clamp(pitch+(e.clientY-y)*.004,-1,.45);
+      yaw+=(e.clientX-x)*.005;
+      pitch=THREE.MathUtils.clamp(pitch+(e.clientY-y)*.004,-1.42,1.38);
       x=e.clientX;y=e.clientY;
       render();
     };
     return ()=>{
       observer.disconnect();
       view.onpointerdown=view.onpointermove=null;
+      bridge?.dispose();
       deck.dispose();
       frame.dispose();
       renderer.dispose();
-      renderer.forceContextLoss();
+      if(!view.isConnected)renderer.forceContextLoss();
       modal.close();
     };
-  },[snapshot]);
+  },[snapshot,capital]);
   return <>
     <button type="button" className="w-full rounded border border-sky-300/35 bg-sky-400/10 py-2 text-xs text-sky-100 hover:bg-sky-400/20"
       onClick={()=>{setError(false);setSnapshot(telemetry)}}>Aperçu du cockpit</button>

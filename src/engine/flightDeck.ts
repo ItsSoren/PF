@@ -4,19 +4,26 @@ import { HullKit } from './hullKit';
 import { paintInstrument } from './instruments';
 import type { XrFlightInput } from './webXrCockpit';
 
-const labels = ['CIBLE', 'ARME', 'MISSILE', 'FREIN', 'BOOST', 'POURSUITE'] as const;
+const labels = ['CIBLE','ARME','MISSILE','FREIN','BOOST','POURSUITE','PONTS','CROISEUR'] as const;
 const neutral = 0xacdbeb;
 const cyan = 0x63e5ff;
 
 const seatUp=new THREE.Vector3(0,1,0);
 const warning=0xffac5a;
 const keyY=-.293, keyZ=-.451, tilt=-.56;
-const keyPlane=new THREE.Matrix4().makeRotationX(tilt).setPosition(0,keyY,keyZ);
-const keyInverse=keyPlane.clone().invert();
+// Local centres of the three angled switch banks. Hit testing uses the same matrices.
+const banks=[
+  {ids:[0,1],x:0,y:keyY,z:keyZ,yaw:0,pitch:tilt},
+  {ids:[3,4,5],x:-.406,y:-.296,z:-.365,yaw:.91,pitch:-.75},
+  {ids:[6,7,2],x:.406,y:-.296,z:-.365,yaw:-.91,pitch:-.75},
+].map(b=>{
+  const matrix=new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(b.pitch,b.yaw,0,'YXZ')).setPosition(b.x,b.y,b.z);
+  return {...b,matrix,inverse:matrix.clone().invert()};
+});
 const gripShape= (n:number) => Math.sign(n)*Math.min(1,Math.abs(n));
 function legends(){
   const c=document.createElement('canvas');
-  c.width=1536; c.height=128;
+  c.width=256*labels.length; c.height=128;
   const g=c.getContext('2d')!;
   g.font='bold 44px monospace';g.textAlign='center';
   labels.forEach((name,i)=>{
@@ -30,7 +37,7 @@ function legends(){
   return t;
 }
 function axis(n: number) {
-  const x=THREE.MathUtils.clamp((Math.abs(n)-.015)/.115,0,1);
+  const x=THREE.MathUtils.clamp((Math.abs(n)-.021)/.135,0,1);
   return Math.sign(n)*x*(.42+.58*x);
 }
 
@@ -98,13 +105,15 @@ export class FlightDeck {
     const geo=new THREE.BoxGeometry(.087,.048,.036);
     const uv=geo.getAttribute('uv'),norm=geo.getAttribute('normal');
     for(let j=0;j<uv.count;j++){
-      if(norm.getZ(j)>.9)uv.setXY(j,(i+.004+uv.getX(j)*.992)/6,uv.getY(j));
-      else uv.setXY(j,(i+.01)/6,.03);
+      if(norm.getZ(j)>.9)uv.setXY(j,(i+.004+uv.getX(j)*.992)/labels.length,uv.getY(j));
+      else uv.setXY(j,(i+.01)/labels.length,.03);
     }
     const key=new THREE.Mesh(geo,new THREE.MeshBasicMaterial({map:this.legend,color:neutral,toneMapped:false}));
     this.group.add(key);
-    key.position.set((i - 2.5) * .094,keyY,keyZ);
-    key.rotation.x = tilt;
+    const bank=banks.find(b=>b.ids.includes(i))!;
+    key.position.set((bank.ids.indexOf(i)-(bank.ids.length-1)/2)*.094,0,0).applyMatrix4(bank.matrix);
+    key.rotation.set(bank.pitch,bank.yaw,0,'YXZ');
+    key.userData.rest=key.position.clone();
     return key;
   });
   private hands = [-1, 1].map(side => {
@@ -128,11 +137,17 @@ export class FlightDeck {
     cursor.visible = false;
     this.group.add(cursor);
     return { stick, cap, cursor, body:grip, held:false, grip:false, trigger:false, key:-1, blocked:false, gripBlocked:false,
-      origin: new THREE.Vector3(), seen: false };
+      smooth:new THREE.Vector2(), last:0, origin: new THREE.Vector3(), seen: false };
   });
 
   constructor() {
-    this.sight.position.z = -38;
+    this.group.position.y=-.065;
+    this.sight.position.set(0,.065,-38);
+    for(const bank of banks.slice(1)){
+      const tray=this.block(this.group,.294,.064,.035,0x182331);
+      tray.position.set(0,0,-.031).applyMatrix4(bank.matrix);
+      tray.rotation.set(bank.pitch,bank.yaw,0,'YXZ');
+    }
     this.target.visible=false;
     this.group.add(this.sight,this.target);
     this.screen.width = 1024;
@@ -188,14 +203,14 @@ export class FlightDeck {
     this.target.material.color.setHex(locked?0x82ffaf:warning);
   }
 
-  // The key strip and the two angled screens have fixed seat-local planes.
-  // Three analytic intersections per hand, no scene traversal or GPU picking.
+  // Five analytic intersections per hand, no scene traversal.
   private pick(origin:THREE.Vector3, direction?:THREE.Vector3) {
     let best=Infinity, id=-1;
-    for(let i=0;i<3;i++){
-      const inv=i===0?keyInverse:this.wings[i-1].inverse;
+    for(let i=0;i<banks.length+2;i++){
+      const bank=banks[i];
+      const inv=bank?bank.inverse:this.wings[i-banks.length].inverse;
       const p=this.panelPoint.copy(origin).applyMatrix4(inv);
-      const front=i===0?.018:0;
+      const front=bank?.018:0;
       let d=Math.abs(p.z-front);
       if(direction){
         const normal=this.surfaceDir.copy(direction).transformDirection(inv);
@@ -205,12 +220,13 @@ export class FlightDeck {
         p.addScaledVector(normal,d);
       }else if(d>.049)continue;
       if(d>=best)continue;
-      if(!i){
-        if(Math.abs(p.y)>.033||Math.abs(p.x)>=.282)continue;
-        id=Math.floor(p.x/.094+3);
+      if(bank){
+        const index=Math.floor(p.x/.094+bank.ids.length/2);
+        if(Math.abs(p.y)>.031||index<0||index>=bank.ids.length)continue;
+        id=bank.ids[index];
       }else{
         if(Math.abs(p.x)>.112||Math.abs(p.y)>.088)continue;
-        id=labels.length+i-1;
+        id=labels.length+i-banks.length;
       }
       best=d;
       if(direction)this.hit.copy(origin).addScaledVector(direction,d);
@@ -223,7 +239,7 @@ export class FlightDeck {
     status: CombatTelemetry | undefined, now: number, speed: number, seatYaw=0) {
     for (const key of this.keys) {
       key.material.color.setHex(neutral);
-      key.position.y=keyY; key.position.z=keyZ;
+      key.position.copy(key.userData.rest);
     }
     for (const hand of this.hands) hand.seen=false;
     for(let i=0;i<frame.session.inputSources.length;i++){
@@ -249,11 +265,14 @@ export class FlightDeck {
       if(!grip)hand.gripBlocked=false;
       const p=(pose??ray)!.transform.position;
       const point=this.local.set(p.x,p.y,p.z).sub(seat).applyAxisAngle(seatUp,seatYaw);
+      point.y-=this.group.position.y;
       const base=hand.stick.position;
-      const near=!!pose && Math.hypot(point.x-base.x,point.y-base.y-.16,point.z-base.z)<.119;
+      const near=!!pose && Math.hypot(point.x-base.x,point.y-base.y-.16,point.z-base.z)<.15;
       if(grip && !hand.grip && near && !hand.gripBlocked && hand.key<0){
         hand.held=true;
         hand.origin.copy(point);
+        hand.smooth.set(0,0);hand.last=now;
+        this.pulse(source.gamepad,.28);
       }
       hand.grip=grip;
       if(!grip)hand.held=false;
@@ -264,7 +283,11 @@ export class FlightDeck {
       }
       hand.cap.material.color.setHex(hand.held?warning:near?0xffffff:cyan);
       if(hand.held){
-        const x=axis(point.x-hand.origin.x),z=axis(point.z-hand.origin.z);
+        const alpha=1-Math.exp(-THREE.MathUtils.clamp(now-hand.last,5,50)/48);
+        hand.last=now;
+        hand.smooth.x+=(axis(point.x-hand.origin.x)-hand.smooth.x)*alpha;
+        hand.smooth.y+=(axis(point.z-hand.origin.z)-hand.smooth.y)*alpha;
+        const x=hand.smooth.x,z=hand.smooth.y;
         if(left){input.moveX=x;input.moveY=-z;}
         else{input.snapTurnRad=0;input.yaw=-x;input.pitch=z;}
         input.active=true;
@@ -275,6 +298,7 @@ export class FlightDeck {
         if(hover<0 && ray){
           const {position:a,orientation:q}=ray.transform;
           this.rayStart.set(a.x,a.y,a.z).sub(seat).applyAxisAngle(seatUp,seatYaw);
+          this.rayStart.y-=this.group.position.y;
           this.aimQuat.set(q.x,q.y,q.z,q.w);
           this.rayDir.set(0,0,-1).applyQuaternion(this.aimQuat).applyAxisAngle(seatUp,seatYaw);
           hover=this.pick(this.rayStart,this.rayDir);
@@ -286,6 +310,7 @@ export class FlightDeck {
       if(hover>=0 && hover<labels.length)this.keys[hover].material.color.setHex(0xffffff);
       const pressed=trigger&&!hand.trigger&&!hand.blocked;
       if(pressed){
+        if(hover>=0)this.pulse(source.gamepad,.16);
         hand.key=hover;
         if(hover>=labels.length){
           const wing=this.wings[hover-labels.length];
@@ -303,10 +328,11 @@ export class FlightDeck {
       input.active=true;
       if(hand.key>=labels.length)continue;
       const key=this.keys[hand.key];
-      key.position.y=keyY-.004;
-      key.position.z=keyZ-.007;
+      key.position.copy(key.userData.rest);key.translateZ(-.006);
       key.material.color.setHex(warning);
       switch(labels[hand.key]){
+        case 'PONTS': if(pressed)this.notify(this.onWalk?.()??'');break;
+        case 'CROISEUR': if(pressed)this.notify(this.onCruiser?.()??'');break;
         case 'CIBLE': if(pressed)input.cycleTarget=true;break;
         case 'ARME': if(pressed)input.cycleWeapon=true;break;
         case 'MISSILE': if(pressed)input.fireMissile=true;break;
@@ -335,6 +361,15 @@ export class FlightDeck {
     }
   }
 
+  private pulse(pad:Gamepad,strength:number){
+    const motor=(pad as unknown as {hapticActuators?:{pulse?:(a:number,b:number)=>Promise<boolean>}[]}).hapticActuators?.[0];
+    try{void motor?.pulse?.(strength,32)?.catch(()=>{});}catch{/* Optional on WebXR devices. */}
+  }
+  onWalk?:()=>string;
+  onCruiser?:()=>string;
+  private notice='';
+  private until=0;
+  notify(msg:string){this.notice=msg;this.until=performance.now()+3600;this.nextPaint=0;}
   onPursuit?: () => void;
 
   private paint(s: CombatTelemetry | undefined, speed: number) {
@@ -364,7 +399,7 @@ export class FlightDeck {
     const target=s?.lockTargetName;
     ctx.fillStyle=danger||s?.overheated?'#592422':'#102938';ctx.fillRect(0,148,1024,62);
     ink(18,191,danger?danger.label+' · '+danger.remainingSec.toFixed(1)+' s':s?.overheated?'SURCHAUFFE':
-      s?.capitalNotice||(target?target+(this.range?' · '+dist:''):'A  CIBLE    B  ARME    Y  RECENTRER'),
+      (performance.now()<this.until?this.notice:'')||s?.capitalNotice||(target?target+(this.range?' · '+dist:''):'A  CIBLE    B  ARME    Y  RECENTRER'),
       danger||s?.overheated?amber:white,34,target?704:980);
     if(target)ink(747,191,s?.lockedOn?'VERROUILLÉ':'LOCK '+Math.round(100*(s?.lockProgress??0))+' %',s?.lockedOn?mint:amber,32,260);
     ink(18,245,s?.autoPursuitActive?'POURSUITE ACTIVE':'PILOTAGE MANUEL',blue,26,407);

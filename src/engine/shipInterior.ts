@@ -233,6 +233,11 @@ export class ShipInterior extends DeckWalk {
     }
     finish();
   }
+  addVrSigns(){
+    screen(this.bridge,0,.85,-6.24,3.2,.38)('B   /   REPRENDRE LES COMMANDES','ASCENSEUR À L’ARRIÈRE    ·    STICK GAUCHE POUR MARCHER');
+    screen(this.lift,0,1.78,15.75,2.4,.65,true)('A   /   CHANGER DE PONT','01  PASSERELLE    ·    02  HANGAR ET RÉACTEUR');
+    screen(this.service,0,2.64,-12.9,2.45,.42)('B   /   RETOUR AU SIÈGE','02   /   RÉACTEUR');
+  }
   private fitService(){
     buildDeck(this.service,true);
     if(this.reflections){

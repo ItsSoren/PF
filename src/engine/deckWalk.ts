@@ -42,6 +42,13 @@ export class DeckWalk {
     if(this.station) return stations[this.station].name;
     return this.lower ? (this.z<-2 ? 'Maintenance' : 'Soute') : 'Coursive';
   }
+  // Head-relative locomotion with bounded speed, independent of headset pitch.
+  setVrMotion(right:number,forward:number,heading:number){
+    this.yaw=heading;
+    const gain=.39/Math.max(1,Math.hypot(right,forward));
+    this.forward=forward*gain;
+    this.strafe=right*gain;
+  }
   stop(){this.keys.clear();this.forward=this.strafe=0;this.goal=null;}
   route(to:Station){if(this.travel) return; this.stop(); this.goal=to;}
   useLift(){

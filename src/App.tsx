@@ -521,6 +521,7 @@ function AstraeaApp() {
       reticleRef.current?.draw(frame);
     });
     engineRef.current = engine;
+      engine.requestVrCruiser=()=>vrCruiserRef.current();
     engine.setCombatCallbacks({
       onLootCollected: (gain) => {
         setGameState((prev) => {
@@ -1433,6 +1434,17 @@ function AstraeaApp() {
 
   const triggerQuickShipSwitchRef = useRef<() => void>(() => {});
   const triggerCruiserCallRef = useRef<() => void>(() => {});
+  const vrCruiserRef=useRef<()=>string>(()=>'FLOTTE INDISPONIBLE');
+  vrCruiserRef.current=()=>{
+    const state=gameStateRef.current;
+    const active=getActiveFleetShip(state.fleet);
+    if(active.shipClass==='cruiser')return 'CROISEUR AUX COMMANDES · PONTS POUR SORTIR';
+    const cruisers=state.fleet.ships.filter(s=>s.shipClass==='cruiser');
+    const ship=cruisers.find(s=>s.hullPct>0&&s.status!=='disabled_cruiser'&&selectFlagship(state,s.id).ok);
+    if(!ship)return cruisers.length?'CROISEUR INDISPONIBLE · VOIR FLOTTE':'ACQUÉRIR UN CROISEUR DANS FLOTTE';
+    handleSelectFleetShip(ship.id);
+    return 'TRANSFERT · '+ship.name;
+  };
   triggerQuickShipSwitchRef.current = handleQuickSwitchShip;
   triggerCruiserCallRef.current = handleToggleCruiserCall;
 
@@ -2126,7 +2138,7 @@ function AstraeaApp() {
 
       <FlightHud
         onBoard={openDeck}
-        boardLabel={boardLabel}
+        boardLabel={boardLabel} aboardCapital={aboardCapital}
         aboard={!!interior}
         campaign={campaign}
         onMission={handleMission}

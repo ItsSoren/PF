@@ -91,6 +91,7 @@ const DESKTOP_WEAPONS: Array<{
 interface FlightHudProps extends OrdersProps {
   onBoard:()=>void;
   boardLabel:string;
+  aboardCapital?:boolean;
   aboard:boolean;
   telemetry: FlightTelemetry;
   viewportMode?: ViewportLayoutMode;
@@ -225,7 +226,7 @@ function FlightHudInner({
   onTriggerHyperspace,
   onGoToLowOrbit,
   onResetOrigin,
-  onBoard, boardLabel, aboard,
+  onBoard, boardLabel, aboard, aboardCapital,
   campaign, onMission,
   onOverlayOpenChange,
 }: FlightHudProps) {
@@ -3187,8 +3188,10 @@ function FlightHudInner({
                                   <br/>X pour monter, clic du stick gauche pour descendre, Y pour recentrer le siège.
                                   <br/>A change de cible, B change d’arme. Gâchette gauche pour accélérer, droite pour tirer. Poignée gauche pour freiner, droite pour lancer un missile.
                                   <br/>Saisis un manche avec la poignée ou pointe une touche avec la manette et appuie sur la gâchette. Les écrans latéraux changent de page.
+                                  <br/>À gauche, frein, boost et poursuite. À droite, missile, transfert vers un croiseur de ta flotte et accès aux ponts des vaisseaux capitaux.
+                                  <br/>Sur les ponts, avance au stick gauche dans la direction du regard et tourne au stick droit. Ascenseur au fond derrière toi (A). B te ramène aux commandes. Le combat continue.
                                 </p>
-                                {!xrActive && <CockpitPreview telemetry={telemetry} />}
+                                {!xrActive && <CockpitPreview telemetry={telemetry} capital={!!aboardCapital} />}
                               </div>
                             )}
                           </>
